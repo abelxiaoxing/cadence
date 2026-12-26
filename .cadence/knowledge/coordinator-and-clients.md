@@ -48,8 +48,10 @@ Anchors: `src/cadence-mode.ts#DialogGuard`, `src/cadence-mode.ts#cadenceDispatch
 Only the local final-answer save receipt on the same view can trigger design Send, not a read.
 WebUI saves answers via `cadence-design-edit` (anchored to `head`, keeping `submitted: false` if disconnected) and then submits via `cadence-send(intent:"design")`, which verifies revision, branch and answers before marking the batch submitted and admitting the turn.
 Capture its revision before preparation retires that viewer; dispatch with this Send's returned ticket.
+A blocked or definitely refused submission may be retried only by explicit action on the same still-current receipt.
+Recheck the view and revision and issue a new command; unknown outcomes are observation-only.
 
-Anchors: `web/src/components/workspace/chat/use-design-session.ts#editDesign`, `web/src/components/workspace/chat/use-design-auto-send.ts#designRequest.current()`, `web/src/app/use-app-connection.ts#prepareSend`
+Anchors: `web/src/components/workspace/chat/use-design-session.ts#editDesign`, `web/src/components/workspace/chat/use-design-auto-send.ts#retryDesign`, `web/src/app/use-send-handoff.ts#useSendHandoff`
 
 ### Design Send and recovered commands do not own the composer draft
 
@@ -57,7 +59,7 @@ Design Send takes no draft or images, even for identical text.
 Put back appends only the refused design text.
 A composer receipt clears only its captured `entry`; recovered commands own no entry, so their receipts unlock but never clear the draft.
 
-Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
+Anchors: `web/src/components/workspace/chat/use-chat-session.ts#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
 
 ## Activity and Agent Panel
 

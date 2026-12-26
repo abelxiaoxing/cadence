@@ -9,20 +9,23 @@ Pending phases (`connecting`/`updating`) show a `busy` dot with visually hidden 
 
 Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/layout/StatusItem.tsx#ConnectionStatus`, `test/web/stale-banner.test.tsx#expectReady`, `test/web/statusbar.test.tsx#commitConnection`
 
-### Footer and workflow activity
+### Topbar, responsive chrome and notifications
 
-`AppStatusBar` shows connection/latency, known usage, running replies and active runs.
-Desktop `ChatComposer` adds folder, Git and cost.
-Mobile uses the shell folder picker and inline workflow controls even if the starting turn is off-page.
-Mobile chat and child transcripts skip the desktop deck and Git polling.
-A timed workflow replaces the displayed clock, not `replyClock` activity tracking.
-Explain stops at the history tooltip, Send preparation and `historyPlaceholder`.
+`AppStatusBar` shows connection, usage, replies and runs in the desktop topbar (cache share informational) or mobile sheet; history keeps disclosure, filter, count and archive on one row.
+Desktop `ChatComposer` adds folder, Git and cost; `ConversationTitle` projects the visible header into the topbar (inert on preview).
+Mobile uses shell folder picking and inline workflow controls without the deck or Git polling; timed workflows replace the displayed clock, not `replyClock`, and explanations stop at history tooltips, Send prep and `historyPlaceholder`.
+The first eligible Send may ask notification permission once; only hidden authenticated pages notify on design choices or busy-to-idle transitions.
+
+Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-legacy-task-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
+
+### ExecutionDeck and subagent views
 
 `ExecutionDeck` numbers agents in recorded order and follows the selected context.
 Titles expand `WorkflowRecord` steps and diagnostics without reading child transcripts.
-Only steps open `WorkflowAgentView`; Back returns to the original chat or task.
+Step rows show assignment and status, revealing model details on expansion; live reads refresh automatically and only failed reads offer retry.
+Only steps open `WorkflowAgentView`; Back returns to the originating chat or task.
 
-Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-app-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
+Anchors: `web/src/components/workspace/ExecutionDeck.tsx#ExecutionDeck`, `web/src/components/workspace/WorkflowAgentView.tsx#AgentView`
 
 ### An unauthenticated refusal returns to the password page once; a fresh return or forbidden one keeps the button
 

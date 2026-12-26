@@ -64,7 +64,8 @@ cadence server install   # 선택 사항: WebUI와 부팅 서비스
 ### 브라우저
 
 1. 출력된 링크를 한 번 엽니다(`cadence token-link --reveal`로 다시 출력).
-2. 오른쪽 아래 버튼으로 작업 폴더를 고릅니다.
+2. 시작 화면에서 작업 폴더를 고릅니다.
+   데스크톱에서는 메시지 입력창에서, 모바일에서는 제목 메뉴에서 폴더를 바꿀 수 있습니다.
 3. `/cadence [목표]`를 보내고 필요한 설계 선택에 답한 뒤, 실시간 워크플로 카드와 **Subagents** 도크에서 진행을 확인합니다.
    이미지는 붙여넣기나 드롭으로 추가합니다([자세히](docs/conversation-mode.md#images-in-the-webui)).
 

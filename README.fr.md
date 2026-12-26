@@ -61,7 +61,8 @@ Le jeton donne accès à votre espace de travail : gardez le lien privé.
 ### Navigateur
 
 1. Ouvrez une fois le lien affiché (`cadence token-link --reveal` le réaffiche).
-2. Choisissez un dossier de travail avec le bouton en bas à droite.
+2. Choisissez un dossier de travail sur l'écran d'accueil.
+   Changez de dossier depuis la zone de message sur ordinateur ou le menu du titre sur mobile.
 3. Envoyez `/cadence [objectif]`, répondez aux éventuels choix de conception, puis suivez la carte de workflow en direct et le dock **Subagents**.
    Images par collage ou glisser-déposer ([détails](docs/conversation-mode.md#images-in-the-webui)).
 

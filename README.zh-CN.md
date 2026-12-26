@@ -63,7 +63,8 @@ cadence server install   # 可选的 WebUI 与开机服务
 1. 打开普通地址（例如 `http://127.0.0.1:17423`）并输入访问口令。
    同一浏览器、同一地址、令牌未变且 Cookie 有效时，最长一年内无需重新输入，重启服务后也继续有效。
    原有私有链接仍可使用（`cadence token-link --reveal` 可再次打印）。
-2. 用右下角按钮选择工作文件夹。
+2. 在欢迎页选择工作文件夹。
+   桌面端可在输入框切换文件夹，移动端可在标题菜单切换。
 3. 发送 `/cadence [目标]`，回答澄清设计问题，并在实时工作流卡片与 **Subagents** 面板中跟进。
    图片可粘贴或拖入（[详情](docs/conversation-mode.md#images-in-the-webui)）。
 

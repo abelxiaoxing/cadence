@@ -61,7 +61,8 @@ Das Token gewährt Zugriff auf deinen Arbeitsbereich: Link nicht weitergeben.
 ### Browser
 
 1. Den ausgegebenen Link einmal öffnen (`cadence token-link --reveal` zeigt ihn erneut).
-2. Mit der Schaltfläche unten rechts einen Arbeitsordner wählen.
+2. Einen Arbeitsordner auf dem Startbildschirm wählen.
+   Ordner lassen sich am Desktop über das Eingabefeld oder mobil über das Titelmenü wechseln.
 3. `/cadence [Ziel]` senden, eventuelle Rückfragen klären und die Live-Workflow-Karte sowie das **Subagents**-Dock verfolgen.
    Bilder per Einfügen oder Ziehen ([Details](docs/conversation-mode.md#images-in-the-webui)).
 

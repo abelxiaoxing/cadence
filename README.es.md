@@ -61,7 +61,8 @@ El token da acceso a tu espacio de trabajo: mantén el enlace privado.
 ### Navegador
 
 1. Abre una vez el enlace mostrado (`cadence token-link --reveal` lo vuelve a mostrar).
-2. Elige una carpeta de trabajo con el botón inferior derecho.
+2. Elige una carpeta de trabajo en la pantalla de bienvenida.
+   Cambia de carpeta desde el cuadro de mensaje en escritorio o desde el menú del título en móvil.
 3. Envía `/cadence [objetivo]`, responde a las decisiones de diseño si las hay y sigue la tarjeta de flujo en vivo y el dock **Subagents**.
    Imágenes pegadas o arrastradas ([detalles](docs/conversation-mode.md#images-in-the-webui)).
 

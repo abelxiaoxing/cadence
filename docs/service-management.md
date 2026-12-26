@@ -127,7 +127,7 @@ Check the current instance before deciding whether to stop it.
 `associations-unreadable` means the project records or a required recovery receipt could not be verified, even if the projects directory is missing.
 Project-specific `stop --workspace <path>` remains scoped to that owner.
 While the unified entry is running, a stopped associated project's ordinary/Cadence conversation history, mode and workflow records remain readable via pure readonly readers; this does not start the project, mutate disk or resume interrupted work.
-Its page stays quiet about the stopped or not-yet-started service: the status bar shows only the connection dot and latency figure, as when the project is ready, with no stopped statement on screen; the item's name for screen readers still says the service is stopped or not started.
+Its page stays quiet about the stopped or not-yet-started service: the desktop top bar (and mobile details sheet) shows only the connection dot and latency figure, as when the project is ready, with no stopped statement on screen; the item's name for screen readers still says the service is stopped or not started.
 The explanation stays at the action points: the disabled **Rename** and **Archive** actions' tooltip reads "Rename and archive need the execution service; it starts with your next Send.", and a Send that prepares execution announces "Preparing execution for this Send…" (see [Conversation mode](conversation-mode.md)).
 Send the next message directly; a new owner connection does not clear the conversation or auto-execute saved proposals.
 Selecting or browsing an independent running owner does not make whole-workbench Stop manage it; explicit Send preparation does.
@@ -344,7 +344,7 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
   In `status`, `actions:false` can describe an empty unscoped owner model slot.
   It does not disable conversation Send; the WebUI session reports workbench availability independently and each Send checks its own conversation model.
   Neither flag is permission to start a delivery.
-- Disconnect this page (the WebUI More menu), browser close and Pi quit detach clients; admitted work continues.
+- Closing the browser tab or quitting Pi detaches the client; admitted work continues.
   Use the client's **Cancel** for a run or management **stop** for the service.
 - Stop closes admission and waits original processes, credential writes, history writes, already-started publication continuations, owned networking and listener closure before releasing fences.
   Checks, native process outcomes and human review remain separate facts.

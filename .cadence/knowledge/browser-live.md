@@ -9,17 +9,17 @@ On ordinary attachments (`scope === null`), `WS_PATH` carries `watch`, `pong`, `
 `WorkspaceObserver` accelerates only the last watched tail; displaced readers poll until restored.
 No watch or listener means no stream.
 Dirty events nudge reads; connected polling backs off to 30s (history without `fs.watch`: 4s).
+A shorter positive cadence wakes a sleeping `useWorkbench` read without canceling a pending read or polling a hidden tab.
 
 Anchors: `src/service/http.ts#ServiceHttpServer`, `src/service/workbench-stream.ts#WorkbenchStreamHub`, `web/src/client/observer.ts#WorkspaceObserver`, `test/workbench-stream.test.ts`
 
 ### Live tail projection avoids disk rescans and preserves secondary redaction
 
 `Conversations` refreshes `prepareLiveBase` only on structural boundaries and pushes leading+40ms/80ms `projectLiveTail` frames via `projectChatStep`.
-`OwnerModelContext.viewRedactionLiterals` caches literals by `lstatSync` fingerprints of `authPath`/`modelsPath` while merging live worker credentials.
-`ConversationReader.applyLive` adopts unsettled command-to-entry handoffs.
-Older HTTP reads cannot roll back a newer live tail or cache it as current.
-Branch changes and settled reads remain authoritative.
-Dirty events cover structural jumps and watched terminal writes.
+`OwnerModelContext.viewRedactionLiterals` caches `authPath`/`modelsPath` fingerprints and merges live worker credentials.
+`ConversationReader.applyLive` adopts unsettled command-to-entry handoffs using shared capture command ID and worker sequence; HTTP wins ties on the same command.
+Newer events may shorten text, while older snapshots cannot roll back or cache over newer tails.
+Branch changes, settled reads and dirty events remain authoritative.
 
 Anchors: `src/service/conversation-records.ts#ConversationRecords`, `src/service/pi-sessions.ts#projectChatStep`, `src/service/model-context.ts#OwnerModelContext`, `web/src/client/conversation-reader.ts#ConversationReader`
 
@@ -38,7 +38,7 @@ Anchors: `web/src/client/conversation-cache.ts#WorkbenchViewCache`, `web/src/Wor
 
 `AppSidebar` keeps one persistent `TaskSidebar` keyed by `projectId`, resetting `useConversationCommands` and workflow `stopping` on `commandScope` and clearing rows on `signInRequired`.
 Genuine roster failures fold into one compact `.lp-degraded` disclosure without printing "Not read yet" in `lp-count`; active workflow subagents surface in the bottom `ExecutionDeck` rather than a sidebar dock (`AgentDock` remains as a standalone type/test module).
-In-flight rename/archive rows use an inline `.working-spin` (reserving `.session-note` for `unknown`), and hover actions overlay with `--row-mask-bg`.
+In-flight rename/archive rows use an inline `.working-spin` (reserving `.session-note` for `unknown`), and row actions live inside an in-flow `.session-options` `<details>` disclosure.
 
 Anchors: `web/src/app/AppSidebar.tsx#AppSidebar`, `web/src/components/workspace/TaskSidebar.tsx#TaskSidebar`, `web/src/components/workspace/ExecutionDeck.tsx#ExecutionDeck`, `web/src/components/workspace/ConversationRow.tsx#ConversationRow`
 
@@ -74,12 +74,12 @@ Only a current reader isolates `stale`; access refusal retires the whole scope.
 
 Anchors: `src/service/gateway-stream.ts#GatewayStreamHub`, `web/src/client/gateway-stream.ts#useGatewayStream`, `web/src/client/observer.ts#WorkspaceObserver`, `web/src/components/workspace/workflow/WorkflowCard.tsx`, `test/gateway-stream.test.ts`
 
-### Streaming conversation search and BFS/fuzzy file lookup
+### File lookup
 
-`conversation-search` streams Pi JSONL via `fs/promises`, enforces `utf8Bytes(query) <= 200`, skips inline base64 images, redacts before matching, emits `ChatStep.id`-aligned `stepId`, and bounds concurrency (`LIMITS.searchReaders = 2`).
-`searchUserFiles` uses BFS (`"substring"` for `FilesPanel`, Top-100 `"fuzzy"` for `@` and Command Palette).
+`searchUserFiles` uses BFS (`"substring"` for `FilesPanel`, Top-100 `"fuzzy"` for `@`).
+Conversation filtering matches sidebar titles locally, not message bodies.
 
-Anchors: `src/service/conversation-search.ts#searchConversations`, `src/service/user-files.ts#searchUserFiles`, `web/src/components/workspace/CommandPalette.tsx#CommandPalette`, `web/src/rich/search-highlight.ts#applySearchHighlight`, `test/conversation-search.test.ts`
+Anchors: `src/service/user-files.ts#searchUserFiles`, `web/src/components/workspace/chat/use-chat-tools.ts#searchProjectFiles`, `web/src/components/workspace/sidebar/use-sidebar-projection.ts#useSidebarProjection`
 
 ### Workspace reading: highlighting, ANSI, Brotli and Markdown export
 

@@ -61,7 +61,8 @@ O token dá acesso ao seu workspace: mantenha o link privado.
 ### Navegador
 
 1. Abra o link exibido uma vez (`cadence token-link --reveal` mostra de novo).
-2. Escolha uma pasta de trabalho no botão inferior direito.
+2. Escolha uma pasta de trabalho na tela de boas-vindas.
+   Troque de pasta pela caixa de mensagem no desktop ou pelo menu do título no celular.
 3. Envie `/cadence [objetivo]`, responda às escolhas de design se houver e acompanhe o cartão de fluxo ao vivo e o dock **Subagents**.
    Imagens por colar ou arrastar ([detalhes](docs/conversation-mode.md#images-in-the-webui)).
 

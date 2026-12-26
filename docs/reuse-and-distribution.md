@@ -34,7 +34,8 @@ No version bump, dependency install or publication is implied by this redesign.
 
 ## Folder-first browser entry
 
-The browser opens directly on conversations, with folder selection and recent folders in the lower-right statusbar, not a separate workbench/project home.
+The browser opens directly on conversations.
+Open recent folders from the folder button in the message box on desktop or from the title menu on mobile.
 First use asks for a folder in that same interface; later visits restore the last available selection, while complete conversation links keep their own destination.
 `web/src/Workbench.tsx` composes directory routing and the shared conversation shell without importing the upstream session/execution service.
 The Cadence-owned gateway uses the existing authentication, public codecs, private-files discipline and independently coordinated project owners.

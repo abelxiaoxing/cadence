@@ -21,6 +21,9 @@ Anchors: `test/web/theme-shipped.test.tsx#browserStylesheet`, `test/web/theme.te
 
 A selected reasoning level sits on the selected model card, not directly on the menu.
 Compose menu, card and button fills before measuring the label, including the opaque menu fallback.
+Check action glyphs against the actual fill, including Stop's translucent resting and hover tints.
+Agent labels use their context fill; timeline graphics and text have different contrast thresholds.
+Keep browser theme metadata, PWA launch colors and prism base colors aligned with `--bg-canvas`.
 Workspace font roles must reach the elements that render status text, including right-inspector error and truncation paragraphs and the centre preview layer's notes on `var(--bg)`, in source and canonical CSS.
 
 Anchors: `web/src/styles/composer.css#.model-item.current`, `web/src/styles/layout.css#.workbench-right-body .inspector-note`, `web/src/styles/files.css#.file-preview-layer .inspector-note`, `test/web/theme.test.tsx#pressed level`

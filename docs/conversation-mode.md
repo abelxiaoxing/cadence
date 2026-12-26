@@ -3,7 +3,9 @@
 In a trusted Pi terminal or a WebUI conversation in an explicitly selected project, enter `/cadence <goal>` once (or `/cadence` to discuss the goal).
 Cadence stays enabled for the entire conversation, including after a goal finishes.
 Continue using normal messages; do not repeat the command for clarification or another goal.
-Type `退出 Cadence` or `exit cadence` (in Pi also `/cadence exit`) to leave the mode explicitly; in the browser the mode switch beside **Send** sets whether your next message uses Cadence without sending immediately: turning it on enters Cadence when you send your next message, and turning it off exits Cadence and sends your next message as an ordinary turn.
+Type `退出 Cadence` or `exit cadence` (in Pi also `/cadence exit`) to leave the mode explicitly.
+In the browser, select **Chat** or **Cadence** beside **Send**.
+The selection takes effect on your next Send, not when you select the mode.
 Leaving, closing Pi/browser and switching conversations detach; they do not cancel accepted work.
 Browser conversation mode is retained by the project owner, not by a browser-only toggle, and works without a live Pi terminal.
 
@@ -20,6 +22,8 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Choose an option, or select **Other idea**, type your answer and select **Use this answer**.
    Open **View trade-offs** for reasons, costs and acceptance.
    Submitting the final answer sends your choices in one atomic request — proceeding directly to implementation for `next:"deliver"` or continuing discussion for `next:"discuss"`, without sending your chat draft or attachments.
+   If your choices were saved but not sent, select **Retry sending choices** when available.
+   A result that is still unconfirmed is checked, not sent again.
 3. On delivery admission, the owner binds one immutable execution agreement (goal, selected outcomes and choices, design, checks, setup/build/links, delivery policy, model and role bindings) and starts implementation immediately.
    You can inspect the readonly execution agreement anytime inside the workflow card.
    By default one Engineer works on code, tests, helpers and fixtures together.
@@ -94,6 +98,8 @@ A queued message that is still waiting can be withdrawn; a steer is in the model
 If the reply fails, is stopped or the service restarts first, a waiting message is not delivered and nothing sends it later: the conversation says which messages were left, and you send one again if you still want it.
 Stopping the reply stops all of it, including what was sent into it.
 In the browser, type while the reply runs: **Enter** steers, **Alt+Enter** queues, and the two buttons beside Stop do the same.
+While the `@` file list is open, **Enter** inserts the highlighted path and never sends a message, even when the list is empty or loading.
+**Esc** closes the list; **Shift+Enter** adds a line break.
 Waiting messages are listed under the conversation with a control to withdraw each one, or to withdraw it and put its text back into the message box; a message left undelivered offers its text back the same way.
 
 ## Resume a sent conversation on another device
@@ -473,9 +479,23 @@ The message box starts at one line and grows as you type unless you set its heig
 On desktop, hover over or focus the Git branch beside the folder to see changed files (●), untracked files (?), and commits ahead (↑) or behind (↓) the locally recorded upstream.
 Select the branch to list changes in the conversation folder, then select a file to inspect staged and unstaged differences.
 Refresh reads the local workspace again without fetching, staging or changing files.
-Open the command palette with **Ctrl+K** (**Cmd+K** on macOS).
-Use **Tab** and **Shift+Tab** to move between controls, **Left** and **Right** on the tabs to switch search areas, and **Up** and **Down** in the search field to choose a result.
-**Enter** opens it; **Escape** closes the palette.
+On desktop the top bar shows the conversation title; the folder is in the composer.
+Latency, context limits and cache hit rate appear directly in the desktop top bar when available.
+Under **More** (mobile: **Preferences**), switch language or toggle between Obsidian (default) and Soft Mint.
+Use **Alt+N** for a new conversation, **Ctrl+B** for history, **Ctrl+Shift+B** for the inspector (use **⌘** instead of **Ctrl** on Mac), and **/** outside an editor to focus your draft.
+Star a conversation to keep it in **Favorites** in this browser.
+Automatic short labels do not rename the underlying Pi session.
+Use the conversation outline to jump to a question or a heading in the current reply.
+File references with line numbers open the corresponding preview when available.
+Code blocks support line numbers and an expanded reading view.
+To save the current conversation, choose **More → Export conversation as Markdown** (mobile: open the title menu and look under **Actions**).
+The same message box moves from the welcome screen to float above the conversation.
+Scroll up to read with a compact box, click it to keep writing, or use the down arrow to return to the latest reply.
+Drafts and attachments keep the box open.
+Stop remains available during a reply.
+Desktop notifications are enabled by default when your browser allows them.
+On your first send, the browser may ask for permission; you can change it in the site's browser settings.
+While the tab is hidden, Cadence can notify you when a task finishes or design choices need your input.
 In the model picker, use the scope tabs to switch between the filtered and full lists.
 **Tab** moves focus rather than switching lists.
 On mobile, the composer has two rows: model and Cadence controls above, attachments, text and Send below.

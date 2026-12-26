@@ -4,17 +4,17 @@
 
 ### Keep `App.tsx` a thin composition shell; place shell features under `web/src/app/`
 
-`App.tsx` wires navigation, connection, rosters, shell slots and top-level dialogs, and must not accumulate feature state or document-level effects inline.
-Extract orthogonal shell concerns into focused `web/src/app/` hooks or leaf components: keyboard shortcuts (`use-app-shortcuts.ts`), document title and background notifications (`AppNotifications.tsx`), command palette state (`use-app-palette.ts`), and cross-project cache/settlement sync (`use-app-cache-sync.ts`).
-Keep each hook's return surface narrow so callers pass stable callbacks instead of broad mutable bags.
+`App.tsx` wires navigation, connection, rosters, shell slots and dialogs without inline feature state or document effects.
+Extract shell concerns into narrow `web/src/app/` hooks/leaves so callers pass stable callbacks: shortcuts (`use-app-shortcuts.ts`), title/notifications (`AppNotifications.tsx`), and cache/settlement sync (`use-app-cache-sync.ts`).
+`AppConversation` binds branch/draft to chat; `useGuardedNavigation` guards unsaved previews, `useSendHandoff` binds Send to its attachment, `useRunCancellation` isolates Stop, and `useProjectDisplay` holds display-only project/model labels.
 
-Anchors: `web/src/App.tsx#App`, `web/src/app/use-app-shortcuts.ts#useAppShortcuts`, `web/src/app/AppNotifications.tsx#AppNotificationAction`, `web/src/app/use-app-palette.ts#useAppPalette`, `web/src/app/use-app-cache-sync.ts#useAppCacheSync`
+Anchors: `web/src/App.tsx#App`, `web/src/app/use-app-shortcuts.ts#useAppShortcuts`, `web/src/app/AppNotifications.tsx#useBackgroundNotifications`, `web/src/app/use-app-cache-sync.ts#useAppCacheSync`
 
 ### Split complex workspace views along state, pure derivation and presentation seams
 
-When a component or hook nears ~500-600 lines or mixes unrelated state lifetimes, split it under its domain folder (`chat/`, `composer/`, `files/`, `sidebar/`, `workflow/`, `actions/`) into pure helpers, hooks and sub-views.
-Keep the entrypoint thin and re-export public symbols; for element-tree-probed views (`TaskSidebar`, `ModelPicker`), use pure render functions (`renderConversationSidebarRow`, `renderModelPickerList`) rather than wrapper components.
-Avoid speculative wrappers or pass-through layers that own no boundary.
+Split ~500-line views or mixed lifetimes under domain folders (`chat/`, `composer/`, `files/`, `sidebar/`, `workflow/`, `actions/`) into pure helpers, hooks and sub-views.
+Keep thin re-exporting entrypoints; probed views (`TaskSidebar`, `ModelPicker`) use pure renderers (`renderConversationSidebarRow`, `renderModelPickerList`).
+`useChatSession`, `useChatInteraction`, `useChatSendState` and `useImageDrop` separate branch, control, send and drag lifetimes; discovery lives in `sidebar/use-history-discovery.ts` and shared keyboard helpers in `components/ui/keyboard.ts`.
 
 Anchors: `web/src/components/workspace/ChatWorkspace.tsx#ChatWorkspace`, `web/src/components/workspace/composer/use-composer-height.ts#useComposerHeight`, `web/src/components/workspace/sidebar/SidebarRows.tsx#renderConversationSidebarRow`, `web/src/components/actions/ModelPickerList.tsx#renderModelPickerList`
 
@@ -31,10 +31,10 @@ Anchors: `web/src/app/app-capabilities.ts#deriveAppShellCapabilities`, `web/src/
 ### Keep local UI toggles inside leaf components to contain re-render blast radius
 
 State that affects only one disclosure, popover, menu toggle or live clock must live in the smallest owning component rather than `App.tsx`, `ChatWorkspace.tsx` or `ChatTurnView.tsx`.
-Examples include `AppNotificationAction` (notification opt-in toggle), `TurnRequestedFiles` (per-turn file list disclosure), `ModelPicker` (uncontrolled popover open/filter state) and `AppStatusBar` (latency clock).
+Examples include `TurnRequestedFiles` (per-turn file list disclosure), `ModelPicker` (uncontrolled popover open/filter state) and `AppStatusBar` (latency clock).
 Never hoist transient UI open/close state into a parent shell unless another sibling region genuinely observes it.
 
-Anchors: `web/src/app/AppNotifications.tsx#AppNotificationAction`, `web/src/components/workspace/chat/TurnRequestedFiles.tsx#TurnRequestedFiles`, `web/src/components/actions/ModelPicker.tsx#ModelPicker`, `web/src/app/AppStatusBar.tsx#AppStatusBar`
+Anchors: `web/src/app/AppNotifications.tsx#useBackgroundNotifications`, `web/src/components/workspace/chat/TurnRequestedFiles.tsx#TurnRequestedFiles`, `web/src/components/actions/ModelPicker.tsx#ModelPicker`, `web/src/app/AppStatusBar.tsx#AppStatusBar`
 
 ### Preserve memo-slice identity across shell, sidebar and inspector boundaries
 

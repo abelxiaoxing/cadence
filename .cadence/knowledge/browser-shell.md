@@ -16,6 +16,10 @@ Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conv
 Keep `renderId` stable across capture to Pi JSONL handoff; `readId` tracks the backend.
 `segmentStream` parses Markdown to preserve keys and source slices for containers, fences and references through settlement.
 Follow user scroll intent.
+The same editor stays mounted across welcome, floating and compact states.
+Only the transcript tail clears the measured island (including decisions and the workflow deck); its height does not shrink the scrollport.
+Reading mode follows the existing away state, never a timer.
+Preserve drafts, attachments, composition and Stop, and never resume following merely because the island resized.
 
 Anchors: `web/src/rich/stream-markdown.ts#segmentStream`, `web/src/client/conversation-reader.ts`, `test/web/chat-timeline.test.tsx`
 
@@ -54,7 +58,7 @@ Echo and undelivered rows hide a composer's `SendOperation.entry` by identity un
 Design overrides have no entry, leave drafts and images visible and put back only the design text.
 Use `shownDraft`/`shownImages` for Send, steer, queue, mode and image lock: only Put back restores hidden text; typing replaces it but keeps the row.
 
-Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
+Anchors: `web/src/components/workspace/chat/use-chat-session.ts#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
 
 ### Folding is not submission
 
@@ -67,7 +71,7 @@ Anchors: `web/src/components/workspace/DesignCard.tsx#foldedAt`
 ### Routine progress shows a ring; its word is visually hidden status text
 
 Use `aria-hidden` `working-spin` (`.quiet-loading`) for reply start, header, history/file/model/image/step reads and picker connecting/preparing; silhouettes before mount and on slow transcript reads.
-Keep routine progress, non-repeating phase, body-free thinking (`parts === 0`), Send prep and receipt `.visually-hidden` (picker: `aria-label`/`title`); live workflow shows phase · ring · age.
+Keep routine progress, non-repeating phase, body-free thinking (`parts === 0`), Send prep and receipt `.visually-hidden` (picker: `aria-label`/`title`); live workflow shows `<CadencePulse>` beside `phase · age`.
 Never hide actions, repeating warnings or notices; assert with `words` (`seen`/`hidden`).
 
 Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.tsx#WorkingRow`, `web/src/components/workspace/WorkflowPanel.tsx#WorkflowLine`, `web/src/components/workspace/ChatWelcome.tsx#OrdinarySendFeedback`, `test/web/chat-timeline.test.tsx#words`
@@ -76,9 +80,11 @@ Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.t
 
 ### `zh.ts` is the typed copy contract: concise surface text, diagnostics in details
 
-`MessageKey` is `keyof typeof zh`, so reworded keys update English, Chinese and callers together; orphan keys fail `test/web/locale.test.tsx`.
-Routine loading uses a skeleton or ring with `.visually-hidden` text; surface errors stay brief without inline wire codes or defensive disclaimers (wire codes log to `console.warn` and stay in status-bar `<details>`).
-Cadence on/off toggling uses button and composer prism animations rather than banner/hint copy; explicit `cadence-exit` settles silently.
+`MessageKey` is `keyof typeof zh`, so reworded keys update English, Chinese and callers together; orphan keys fail `locale.test.tsx`.
+Routine loading uses a skeleton or ring with `.visually-hidden` text; surface errors stay brief without wire codes (logged to `console.warn` and kept in status `<details>`).
+`describeError` maps every public `ErrorCode` to translated text, leaving free-form text untouched.
+Disabled descriptions do not replace the composer's progress live region.
+The Chat/Cadence toggle stages the next Send's mode without mutating owner state; explicit `cadence-exit` settles silently.
 Design cards show `Discuss` / `Implement directly` as a compact header tag.
 
 Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `web/src/components/workspace/CadenceModeButton.tsx`, `web/src/components/workspace/DesignCard.tsx`, `test/web/locale.test.tsx`

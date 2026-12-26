@@ -63,7 +63,8 @@ The token grants access to your workspace: keep the link private.
 1. Open the ordinary address (for example `http://127.0.0.1:17423`) and enter your access key.
    This browser stays signed in for up to a year, including after service restarts, while the token and cookie remain valid.
    The printed private link still works (`cadence token-link --reveal` prints it again).
-2. Pick a working folder with the lower-right button.
+2. Choose a working folder on the welcome screen.
+   Switch folders from the message box on desktop or the title menu on mobile.
 3. Send `/cadence [goal]`, answer any clarifying design choices, and follow the live workflow card and **Subagents** dock.
    Images can be pasted or dropped ([details](docs/conversation-mode.md#images-in-the-webui)).
 
