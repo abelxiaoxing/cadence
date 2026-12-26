@@ -281,14 +281,19 @@ describe("ExecutionDeck", () => {
           folderName="cadence"
           folderTitle="/work/cadence"
           git={{
-            kind: "workspace-git",
-            available: true,
-            branch: "main",
-            detached: false,
-            dirty: 4,
-            untracked: 2,
-            ahead: 1,
-            behind: 3,
+            client: dummyClient,
+            location: { id: randomUUID(), cwd: "/work/cadence" },
+            status: {
+              kind: "workspace-git",
+              upstream: "origin/main",
+              available: true,
+              branch: "main",
+              detached: false,
+              dirty: 4,
+              untracked: 2,
+              ahead: 1,
+              behind: 3,
+            },
           }}
           costUsd={0.14}
           stop={
@@ -311,6 +316,11 @@ describe("ExecutionDeck", () => {
     expect(html).toContain("?2");
     expect(html).toContain("↑1");
     expect(html).toContain("↓3");
+    expect(html).toContain("已变更 4");
+    expect(html).toContain("未跟踪 2");
+    expect(html).toContain("领先上游 1");
+    expect(html).toContain("落后上游 3");
+    expect(html).toContain("origin/main");
     expect(html).toContain("$0.14");
     expect(html).toContain("readonly-composer-stop");
   });

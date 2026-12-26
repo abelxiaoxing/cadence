@@ -470,6 +470,9 @@ System-service installation and remote access remain separate explicit operation
 `/cadence-history [run-id]` provides readonly diagnostics without model calls or service startup; see [History and diagnostics](history.md).
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
 The message box starts at one line and grows as you type unless you set its height manually.
+On desktop, hover over or focus the Git branch beside the folder to see changed files (●), untracked files (?), and commits ahead (↑) or behind (↓) the locally recorded upstream.
+Select the branch to list changes in the conversation folder, then select a file to inspect staged and unstaged differences.
+Refresh reads the local workspace again without fetching, staging or changing files.
 Open the command palette with **Ctrl+K** (**Cmd+K** on macOS).
 Use **Tab** and **Shift+Tab** to move between controls, **Left** and **Right** on the tabs to switch search areas, and **Up** and **Down** in the search field to choose a result.
 **Enter** opens it; **Escape** closes the palette.

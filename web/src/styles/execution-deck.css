@@ -559,6 +559,158 @@
 .chat-composer .composer-folder-prefix {
   color: var(--text-faint);
 }
+button.composer-git {
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+button.composer-git:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--agent-active);
+  border-color: var(--agent-active);
+  background: color-mix(in srgb, var(--agent-active) 8%, transparent);
+}
+.git-tip {
+  --tip-width: min(256px, 100vw - 16px);
+  position: fixed;
+  z-index: var(--z-tooltip);
+  pointer-events: none;
+  width: var(--tip-width);
+  padding: 12px 15px;
+  background: var(--tooltip-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px var(--shadow-2);
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  overflow-wrap: anywhere;
+}
+.git-tip-action,
+.git-tip dl > div,
+.git-ref,
+.git-ref button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.git-tip strong {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--workspace-item-size);
+}
+.git-tip dl {
+  display: block;
+  font-size: inherit;
+  margin: 9px 0;
+  padding: 6px 0;
+  border-block: 1px solid var(--border-soft);
+  line-height: 1.9;
+}
+.git-tip b {
+  display: inline-block;
+  width: 22px;
+  text-align: center;
+  margin-inline-end: 4px;
+}
+.git-tip dd {
+  margin-inline-start: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.git-tip strong svg {
+  display: inline-block;
+  margin-inline-end: 7px;
+  vertical-align: middle;
+}
+.git-tip > span:not(.git-tip-action) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-tip-action {
+  justify-content: space-between;
+  color: var(--agent-active);
+}
+.git-changes {
+  margin-bottom: 16px;
+  font-size: var(--workspace-item-size);
+  overflow-wrap: anywhere;
+}
+.git-ref {
+  padding-block: 4px 12px;
+  flex-wrap: wrap;
+}
+.git-ref > span,
+.git-file small,
+.git-file bdi span {
+  color: var(--text-secondary);
+}
+.git-ref button {
+  margin-inline-start: auto;
+}
+.git-file {
+  border-top: 1px solid var(--border-soft);
+}
+.git-file > button {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 9px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px;
+  align-items: center;
+  text-align: start;
+  background: transparent;
+  border-color: transparent;
+  scroll-margin-top: 72px;
+}
+.git-file > button:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-elev3);
+}
+.git-file bdi {
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.git-change-kind,
+.git-file small,
+.git-patch h3 {
+  font-size: var(--workspace-meta-size);
+}
+.git-change-kind {
+  min-width: 5.5em;
+  color: var(--amber-text);
+}
+.git-change-kind:is([data-status="??"], [data-status^="A"]) {
+  color: var(--green);
+}
+.git-change-kind:is(
+  [data-status*="D"],
+  [data-status*="U"],
+  [data-status="AA"]
+) {
+  color: var(--red-text);
+}
+.git-patch {
+  padding-block: 4px 12px;
+}
+.git-patch h3 {
+  margin: 8px;
+  color: var(--text-secondary);
+}
+.git-patch .scm-diff-pre {
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  max-height: 42dvh;
+  padding-block: 8px;
+  text-align: left;
+}
+.git-changes [role="alert"] {
+  color: var(--err-text);
+}
 .composer-git-branch {
   min-width: 0;
   overflow: hidden;

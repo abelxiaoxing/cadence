@@ -705,7 +705,7 @@
     "web/src/layout/use-panel-layout.ts": "5a833e2fe6fef960a4c93d2901cb2edff98c7fb68ce7ae1f2fc260c072edd1d4",
     "test/web/workspace-layout.test.tsx": "4497651ff33ce49cd72316c0df77efeb3cd7e8207adfd0a944507782b859a54d",
     "test/web/workspace-states.test.tsx": "91c8a8883d3a9d8d99e5e45c9bd183e5cb6f0817cb297ef78f314c755000294d",
-    "web/src/i18n/zh.ts": "ffa9c9d9540a1078277426979d9084b6aff71ceec42a708da00cae1458102504",
+    "web/src/i18n/zh.ts": "8455753be7cbca18cded664ebbedbe580ec0a282a344fcbb6b1426ca0fcb5845",
     "test/web/model-picker.test.tsx": "abea833f0c5b0b3b55a37552d8d7c1944579ef7183fbed38fff09c42aede5565",
     "web/src/client/use-model-catalog.ts": "911b816a65757a1cdb9d3a71a5ef9c1e4389af4171787f6290ed734a909c3e41",
     "test/web/model-catalog.test.tsx": "f5700a138e9d00d48ca020b318f832e31a4a9f0ac92af15894b60433d33ef657",

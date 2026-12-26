@@ -3,6 +3,9 @@
  * loaded module cache and SSR tests can preload on demand. */
 import { lazyComponent } from "../layout/lazy-component";
 
+export const LazyDiffView = lazyComponent(() =>
+  import("../components/review/DiffView").then((m) => m.DiffView),
+);
 export const LazyAppHistoryContent = lazyComponent(() =>
   import("./AppHistoryContent").then((m) => m.AppHistoryContent),
 );
