@@ -24,6 +24,7 @@ import {
 import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
+import { decodeSocketOutput } from "../src/service-wire.ts";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import type { CaptureFrame } from "../src/worker-public.ts";
@@ -197,19 +198,169 @@ it("an unwritten live Send preserves read redaction and recovery across readonly
     event: { kind: "model-retry" as const, progress },
   };
   capture.accept(observed);
+  const base = f.records.prepareLiveBase(live);
+  if (!base) throw Error("missing live base");
+  const first = f.records.projectLiveTail(live, base);
+  expect(first?.header.capture).toEqual({ commandId, sequence: 1 });
   for (let i = 0; i < 2; i++) {
     expect(
       decodeWorkbenchResult(f.records.turnSteps(id, null, 0, null)),
-    ).toMatchObject({ turn: { status: "running", retry: progress } });
+    ).toMatchObject({
+      turn: {
+        status: "running",
+        retry: progress,
+        capture: first?.header.capture,
+      },
+    });
     expect(f.active.size).toBe(1);
   }
   capture.accept({
     ...observed,
+    workerSeq: 2,
+    event: { kind: "compaction-start" },
+  });
+  const second = f.records.projectLiveTail(live, base);
+  expect(second?.header.capture).toEqual({ commandId, sequence: 2 });
+  expect(second?.header.activity).toEqual(first?.header.activity);
+  expect(first?.header.capture?.sequence).toBe(1);
+  expect(
+    decodeWorkbenchResult(f.records.turnSteps(id, null, 0, null)),
+  ).toMatchObject({ turn: { capture: second?.header.capture } });
+  capture.accept({
+    ...observed,
+    workerSeq: 3,
     event: { kind: "model-retry", progress: null },
   });
   expect(f.records.turnSteps(id, null, 0, null)).not.toHaveProperty(
     "turn.retry",
   );
+});
+
+it("capture metadata reports sequence 0 before launch, keeps commandId across Pi entry handoff, and is omitted on retained/settled turns", () => {
+  // (a) Pre-launch live turn (live.capture === null) emits sequence 0 over HTTP
+  // and does not emit a WS live frame before capture attaches.
+  const pre = fixture(),
+    freshId = randomUUID(),
+    freshCmd = pre.command(freshId, "queued", null, "Before launch");
+  const preLive = goLive(pre, freshCmd, null, "queued");
+  const preTurn = decodeWorkbenchResult(
+    pre.records.turnSteps(freshId, null, 0, null),
+  );
+  if (preTurn.kind !== "conversation-turn") throw Error("turn");
+  expect(preTurn.turn.id).toBe(freshCmd);
+  expect(preTurn.turn.capture).toEqual({ commandId: freshCmd, sequence: 0 });
+  const preBase = pre.records.prepareLiveBase(preLive);
+  expect(preBase).not.toBeNull();
+  expect(preBase && pre.records.projectLiveTail(preLive, preBase)).toBeNull();
+
+  // (b) Post-Pi-write handoff: turn header id becomes Pi's entry ID while
+  // header.capture keeps the browser commandId across HTTP and WS frames.
+  const f = fixture(),
+    saved = writeSession(f, [
+      { role: "user", content: [{ type: "text", text: "Earlier question" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Earlier reply" }],
+        stopReason: "stop",
+      },
+    ]),
+    commandId = f.command(
+      saved.id,
+      "running",
+      null,
+      "Follow-up",
+      "",
+      saved.entries[1],
+    ),
+    at = new Date(1_800_000_001_000).toISOString(),
+    liveUserEntry = "00000003",
+    markerEntry = "00000004";
+  appendFileSync(
+    saved.path,
+    [
+      {
+        type: "message",
+        id: liveUserEntry,
+        parentId: saved.entries[1],
+        timestamp: at,
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "Follow-up" }],
+        },
+      },
+      {
+        type: "custom",
+        id: markerEntry,
+        parentId: liveUserEntry,
+        timestamp: at,
+        customType: BROWSER_COMMAND_ENTRY,
+        data: { commandId, userId: liveUserEntry },
+      },
+    ]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join(""),
+  );
+  const capture = new LiveCapture(() => []);
+  const live = goLive(f, commandId, capture, "running");
+  capture.accept({
+    protocol: 2,
+    childRunId: randomUUID(),
+    workerSeq: 4,
+    observedMs: 0,
+    event: { kind: "compaction-start" },
+  });
+
+  // (c) Earlier retained turn in the same branch has no capture metadata.
+  const retained = decodeWorkbenchResult(
+    f.records.turnSteps(saved.id, saved.entries[1], 0, null),
+  );
+  if (retained.kind !== "conversation-turn") throw Error("turn");
+  expect(retained.turn.id).toBe(saved.entries[0]);
+  expect(retained.turn.capture).toBeUndefined();
+  expect("capture" in retained.turn).toBe(false);
+
+  // Live turn after Pi wrote its user entry: id !== capture.commandId.
+  const httpHandoff = decodeWorkbenchResult(
+    f.records.turnSteps(saved.id, saved.entries[1], 1, null),
+  );
+  if (httpHandoff.kind !== "conversation-turn") throw Error("turn");
+  expect(httpHandoff.turn.id).toBe(liveUserEntry);
+  expect(httpHandoff.turn.capture).toEqual({ commandId, sequence: 4 });
+  expect(httpHandoff.turn.id).not.toBe(httpHandoff.turn.capture?.commandId);
+
+  const base = f.records.prepareLiveBase(live);
+  if (!base) throw Error("missing live base");
+  const rawFrame = f.records.projectLiveTail(live, base);
+  expect(rawFrame).not.toBeNull();
+  const wsHandoff = decodeSocketOutput(rawFrame);
+  if (wsHandoff.kind !== "conversation-live") throw Error("live frame");
+  expect(wsHandoff.commandId).toBe(commandId);
+  expect(wsHandoff.header.id).toBe(liveUserEntry);
+  expect(wsHandoff.header.capture).toEqual({ commandId, sequence: 4 });
+  expect(wsHandoff.header.id).not.toBe(wsHandoff.header.capture?.commandId);
+
+  // (c) Once the run settles, capture is absent on the settled turn.
+  const statePath = f.records.path(commandId, "state.json");
+  const stateSnap = f.files.read(statePath);
+  if (!stateSnap) throw Error("missing state.json");
+  f.files.replace(
+    statePath,
+    stateSnap,
+    JSON.stringify({
+      status: "completed",
+      notice: "",
+      user: liveUserEntry,
+      omitted: { thinking: false, media: false, other: false },
+    }),
+  );
+  const settled = decodeWorkbenchResult(
+    f.reconnect().turnSteps(saved.id, markerEntry, 1, null),
+  );
+  if (settled.kind !== "conversation-turn") throw Error("turn");
+  expect(settled.turn.id).toBe(liveUserEntry);
+  expect(settled.turn.status).toBe("completed");
+  expect(settled.turn.capture).toBeUndefined();
+  expect("capture" in settled.turn).toBe(false);
 });
 
 /** One session as Pi writes it: a header, then entries chained in order. */

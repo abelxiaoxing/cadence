@@ -702,6 +702,9 @@ export interface ChatStep extends ChatPresentation {
 }
 /** One turn of a conversation branch: a user message and what followed it. */
 export interface ChatTurnHeader {
+  /** Ordering of a browser run's tail across HTTP and WS, even after Pi
+   * replaces its command id with an entry id. Absent on retained history. */
+  capture?: { commandId: string; sequence: number };
   activity?: ChatActivity;
   request?: ModelActivity;
   execution?: ExecutionContext;
@@ -1987,8 +1990,13 @@ export function decodeChatStep(v: unknown): ChatStep {
   }
   return step;
 }
+function decodeTailCapture(v: unknown) {
+  const o = closed(v, ["commandId", "sequence"]);
+  return { commandId: decodeId(o.commandId), sequence: integer(o.sequence, 0) };
+}
 export function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
   const o = closed(v, [
+    ...(Object.hasOwn(v ?? {}, "capture") ? ["capture"] : []),
     ...(Object.hasOwn(v ?? {}, "activity") ? ["activity"] : []),
     ...(Object.hasOwn(v ?? {}, "request") ? ["request"] : []),
     "id",
@@ -2007,6 +2015,9 @@ export function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
   const omitted = closed(o.omitted, ["thinking", "media", "other"]);
   const steps = integer(o.steps, 0);
   return {
+    ...(o.capture === undefined
+      ? {}
+      : { capture: decodeTailCapture(o.capture) }),
     ...(o.activity === undefined
       ? {}
       : { activity: decodeChatActivity(o.activity) }),

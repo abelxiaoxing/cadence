@@ -217,6 +217,8 @@ export interface LiveTurn {
 /** What a browser turn's worker streams that Pi has not written yet: the
  * message being generated and the tool running, as bounded previews. */
 export class LiveCapture {
+  /** Last accepted worker frame, including chunks with no activity change. */
+  sequence = 0;
   request: ChatTurn["request"];
   retry: ChatTurn["retry"];
   notice = "";
@@ -311,6 +313,7 @@ export class LiveCapture {
     return tool;
   }
   accept(frame: CaptureFrame): void {
+    this.sequence = frame.workerSeq;
     const e = frame.event;
     const activity = (kind: ChatActivity["kind"], name?: string) => {
       this.activity = {

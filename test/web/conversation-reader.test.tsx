@@ -45,6 +45,7 @@ const step = (n: number): ChatStep => ({
 });
 interface Turn {
   id: string;
+  capture?: { commandId: string; sequence: number };
   /** Pi entry when different from the turn id; null before Pi writes it. */
   entry?: string | null;
   status: ChatStatus;
@@ -94,6 +95,7 @@ function owner(turns: Turn[]) {
         turn: {
           id: turn.id,
           entry: turn.entry === undefined ? turn.id : turn.entry,
+          ...(turn.capture ? { capture: turn.capture } : {}),
           at: 0,
           status: turn.status,
           notice: "",
@@ -821,6 +823,129 @@ it("messages waiting for the running reply and ones it ended without delivering 
   reader.choose("another-leaf");
   expect(reader.view()).toMatchObject({ pending: [], undelivered: [] });
   reader.close();
+});
+
+it.each([true, false])(
+  "accepts a later capture page only if its entire range is stable (stable: %s)",
+  async (stable) => {
+    vi.useFakeTimers();
+    const commandId = crypto.randomUUID();
+    const tail: Turn = {
+      ...settled(STEP_READ + 1),
+      status: "running",
+      stable: stable ? 1 : 0,
+      capture: { commandId, sequence: 1 },
+    };
+    const o = owner([tail]);
+    const read = o.client.workbenchRead;
+    o.client.workbenchRead = async (request) => {
+      if (request.kind === "conversation-turn" && request.before !== null)
+        tail.capture = { commandId, sequence: 2 };
+      return read(request);
+    };
+    const reader = new ConversationReader(o.client, id, () => {});
+    try {
+      reader.setActive(true);
+      await vi.advanceTimersByTimeAsync(0);
+      if (stable) {
+        expect(reader.view().turns[0].steps).toEqual(tail.steps);
+        expect(reader.view().turns[0].header.capture?.sequence).toBe(1);
+      } else {
+        expect(reader.view().error).toBe("stale");
+        expect(reader.view().turns).toEqual([]);
+      }
+    } finally {
+      reader.close();
+    }
+  },
+);
+
+it("orders live snapshots across HTTP, WS and command handoff without measuring text length", async () => {
+  vi.useFakeTimers();
+  const commandId = crypto.randomUUID();
+  const capture = (sequence: number) => ({ commandId, sequence });
+  const body = (text: string): ChatStep => ({
+    ...step(1),
+    role: "assistant",
+    renderId: "capture:a1",
+    text,
+  });
+  const tail: Turn = {
+    id: commandId,
+    entry: null,
+    status: "running",
+    capture: capture(1),
+    stable: 1,
+    steps: [step(0), body("start")],
+  };
+  const o = owner([tail]);
+  const onSynced = vi.fn();
+  const reader = new ConversationReader(o.client, id, () => {}, { onSynced });
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  try {
+    reader.setActive(true);
+    await flush();
+    const initial = reader.view().turns[0];
+    const push = (sequence: number, ...steps: ChatStep[]) =>
+      reader.applyLive({
+        kind: "conversation-live",
+        epoch: "epoch",
+        conversationId: id,
+        commandId,
+        leaf: null,
+        ordinal: 0,
+        start: 1,
+        header: {
+          ...initial.header,
+          id: "pi-entry",
+          capture: capture(sequence),
+          steps: 1 + steps.length,
+        },
+        steps,
+      });
+    push(2, body("start here"));
+    expect(reader.view().turns[0].header.id).toBe("pi-entry");
+    // A push crossed this read, but HTTP sampled an even newer capture.
+    tail.id = "pi-entry";
+    tail.capture = capture(6);
+    tail.steps = [step(0), body("full answer"), step(2)];
+    reader.refresh();
+    push(3, body("draft"));
+    await flush();
+    const synced = reader.view().turns[0];
+    expect(synced.steps).toEqual(tail.steps);
+    push(4, body("full"));
+    push(5, body("full"), step(2));
+    push(5, body("a much longer stale reply"), step(2));
+    push(6, body("different"), step(2));
+    expect(reader.view().turns[0]).toBe(synced);
+    // A later tool/model replacement can legitimately shrink the tail.
+    reader.refresh();
+    push(7, body("full"));
+    await flush();
+    const replaced = reader.view().turns[0];
+    expect(replaced.steps).toEqual([step(0), body("full")]);
+    expect(onSynced.mock.lastCall?.[0].turns[0].steps).toEqual(replaced.steps);
+    // An older HTTP snapshot arriving after that handoff stays fenced too.
+    reader.refresh();
+    await flush();
+    expect(reader.view().turns[0]).toBe(replaced);
+    expect(onSynced.mock.lastCall?.[0].turns[0].header.capture).toEqual(
+      capture(7),
+    );
+    tail.status = "completed";
+    tail.steps = [step(0), body("final")];
+    tail.stable = 2;
+    delete tail.capture;
+    reader.refresh();
+    push(8, body("last draft"));
+    await flush();
+    push(9, body("late draft"));
+    expect(reader.view().turns[0].steps).toEqual(tail.steps);
+    expect(reader.view().summary?.status).toBe("completed");
+  } finally {
+    reader.close();
+  }
 });
 
 it.each(["head", "turn"])(

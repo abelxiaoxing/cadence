@@ -538,16 +538,25 @@ export function decodeSocketOutput(value: unknown): SocketOutput {
       "header",
       "steps",
     ]);
+    const commandId = decodeId(o.commandId);
+    const header = decodeChatTurnHeader(o.header);
+    const start = integer(o.start, 0);
+    const steps = list(o.steps, STEP_READ, decodeChatStep);
+    if (
+      (header.capture && header.capture.commandId !== commandId) ||
+      start + steps.length !== header.steps
+    )
+      throw new ContractError("invalid");
     return {
       kind,
       epoch: decodeId(o.epoch),
       conversationId: decodeSessionId(o.conversationId),
-      commandId: decodeId(o.commandId),
+      commandId,
       leaf: nullable(o.leaf, decodeEntryId),
       ordinal: integer(o.ordinal, 0),
-      start: integer(o.start, 0),
-      header: decodeChatTurnHeader(o.header),
-      steps: list(o.steps, STEP_READ, decodeChatStep),
+      start,
+      header,
+      steps,
     };
   }
   closed(value, ["kind"]);

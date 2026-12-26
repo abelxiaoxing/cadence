@@ -27,6 +27,7 @@ import {
   type ChatPending,
   type ChatStatus,
   type ChatSummary,
+  type ChatTurnHeader,
   CONVERSATION_NAME_CHARS,
   clipText,
   decodeEntryId,
@@ -1479,7 +1480,11 @@ export class ConversationRecords {
     id: string,
     leaf: string | null,
     ordinal: number,
-  ): { turn: BuiltTurn & { execution?: ExecutionContext }; stable: number } {
+  ): {
+    turn: BuiltTurn & { execution?: ExecutionContext };
+    stable: number;
+    capture?: ChatTurnHeader["capture"];
+  } {
     const view = this.branch(id, leaf, true);
     const secrets = this.readSecrets();
     if (ordinal < view.turns.length && view.session) {
@@ -1618,6 +1623,10 @@ export class ConversationRecords {
     });
     return {
       turn: { ...settledSteps(turn), execution: live.execution },
+      capture: {
+        commandId: live.commandId,
+        sequence: live.capture?.sequence ?? 0,
+      },
       stable: isLiveChatStatus(live.state.status)
         ? extended.stable
         : turn.steps.length,
@@ -1630,7 +1639,7 @@ export class ConversationRecords {
     before: number | null,
   ): WorkbenchResult {
     this.o.assertCurrent();
-    const { turn, stable } = this.built(id, leaf, ordinal);
+    const { turn, stable, capture } = this.built(id, leaf, ordinal);
     const end = before ?? turn.steps.length;
     if (end > turn.steps.length) throw new ContractError("stale");
     const start = Math.max(0, end - STEP_READ);
@@ -1640,6 +1649,7 @@ export class ConversationRecords {
       leaf,
       ordinal,
       turn: {
+        ...(capture ? { capture } : {}),
         ...(turn.execution ? { execution: turn.execution } : {}),
         ...(turn.retry ? { retry: { ...turn.retry } } : {}),
         ...(turn.request ? { request: turn.request } : {}),
@@ -1758,6 +1768,7 @@ export class ConversationRecords {
       ordinal: base.ordinal,
       start,
       header: {
+        capture: { commandId: live.commandId, sequence: live.capture.sequence },
         execution: live.execution,
         ...(live.capture.request ? { request: live.capture.request } : {}),
         ...(live.capture.retry

@@ -295,8 +295,19 @@ export class ConversationReader {
    * authoritative HTTP sync(). Notifications coalesce via requestAnimationFrame. */
   applyLive(frame: ConversationLiveFrame): void {
     if (this.closed || !this.active || frame.conversationId !== this.id) return;
+    if (this.attachment && this.attachment.epoch !== frame.epoch) return;
     if (this.pinned !== null && this.pinned !== frame.leaf) return;
     const existing = this.turns.get(frame.ordinal);
+    const current = existing?.header.capture;
+    const incoming = frame.header.capture;
+    // HTTP and WS observe the same worker sequence. HTTP wins ties: it
+    // can see a newer durable Pi projection even without another chunk.
+    if (
+      current &&
+      current.commandId === frame.commandId &&
+      (!incoming || incoming.sequence <= current.sequence)
+    )
+      return;
     const sameTurn =
       !!existing &&
       (existing.header.id === frame.header.id ||
@@ -305,15 +316,34 @@ export class ConversationReader {
     if (
       !existing ||
       !sameTurn ||
+      (current && current.commandId !== frame.commandId) ||
       frame.ordinal !== this.count - 1 ||
-      (this.leaf !== null && frame.leaf !== null && this.leaf !== frame.leaf) ||
-      frame.start > existing.steps.length
+      this.leaf !== frame.leaf ||
+      frame.start > existing.steps.length ||
+      frame.start + frame.steps.length !== frame.header.steps
     ) {
       this.refresh();
       return;
     }
     // A queued stream frame cannot reopen an already settled turn.
     if (!unsettled(existing.header.status)) return;
+    // Without an ordering token, don't truncate an observed suffix or
+    // replay an earlier prefix of the same step. A newer capture can
+    // legitimately replace a snapshot (including with shorter content).
+    if (
+      !incoming &&
+      (frame.header.steps < existing.steps.length ||
+        frame.steps.some((step, index) => {
+          const old = existing.steps[frame.start + index];
+          return (
+            old &&
+            old.text.length > step.text.length &&
+            stepIdentity(old) === stepIdentity(step) &&
+            old.text.startsWith(step.text)
+          );
+        }))
+    )
+      return;
     const merged = [...existing.steps.slice(0, frame.start), ...frame.steps];
     let nextSteps: ChatStep[];
     try {
@@ -537,8 +567,7 @@ export class ConversationReader {
     attachment: ReadAttachment | null,
   ): Promise<void> {
     const pinned = this.pinned;
-    // Only the tail can change during a pass. Its immutable object is the
-    // version fence, captured before even the head request can race a push.
+    // Keep the initial tail for handoffs and reads without capture order.
     const tail = this.turns.get(this.count - 1);
     const head = await this.read(
       {
@@ -595,17 +624,26 @@ export class ConversationReader {
       head.leaf === this.leaf &&
       tail &&
       live &&
-      live !== tail &&
       tail.ordinal === live.ordinal &&
-      latest?.ordinal === live.ordinal &&
-      (latest.header.id === tail.header.id ||
-        latest.header.id === live.header.id ||
-        (live.renderId !== undefined && latest.renderId === live.renderId))
+      latest?.ordinal === live.ordinal
     ) {
-      const winner = unsettled(latest.header.status) ? live : latest;
-      loaded[loaded.length - 1] = winner;
-      if (summary && summary.status !== winner.header.status)
-        summary = { ...summary, status: winner.header.status };
+      const current = live.header.capture;
+      const incoming = latest.header.capture;
+      const crossed = live !== tail;
+      const sameTail =
+        current && incoming
+          ? current.commandId === incoming.commandId
+          : latest.header.id === tail.header.id ||
+            latest.header.id === live.header.id ||
+            (live.renderId !== undefined && latest.renderId === live.renderId);
+      const older =
+        current && incoming ? incoming.sequence < current.sequence : crossed;
+      if (sameTail && (older || crossed)) {
+        const winner = older && unsettled(latest.header.status) ? live : latest;
+        loaded[loaded.length - 1] = winner;
+        if (summary && summary.status !== winner.header.status)
+          summary = { ...summary, status: winner.header.status };
+      }
     }
     if (reset) this.forget();
     this.leaf = head.leaf;
@@ -715,7 +753,19 @@ export class ConversationReader {
     for (const range of await Promise.all(
       ends.map((end) => this.turnRead(ordinal, end, leaf, signal)),
     )) {
-      if (JSON.stringify(range.turn) !== JSON.stringify(header))
+      // A chunk can advance the capture while we fetch an immutable prefix.
+      // Only those pages may differ in sequence; never splice mutable bodies.
+      const page = range.turn;
+      const stablePage =
+        page.capture &&
+        header.capture &&
+        page.capture.commandId === header.capture.commandId &&
+        page.capture.sequence !== header.capture.sequence &&
+        range.start + range.steps.length <= header.stable;
+      const comparable = stablePage
+        ? { ...page, capture: header.capture }
+        : page;
+      if (JSON.stringify(comparable) !== JSON.stringify(header))
         throw new ReadError("stale");
       range.steps.forEach((step, i) => {
         const at = range.start + i;

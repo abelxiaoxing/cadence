@@ -27,11 +27,15 @@ export function useWorkbench(
   );
   const latest = useRef(scope);
   latest.current = scope;
-  // Adjusting a positive poll cadence (e.g. idle backoff) applies to the next
-  // timer without aborting an in-flight read; toggling polling on/off still
-  // runs a fresh pass so a settling stream gets its final read.
+  // A shorter cadence (notably a lost stream) wakes a sleeping poll. Never
+  // abort or enqueue another read if the current one is still in flight.
   const cadence = useRef(interval);
-  cadence.current = interval;
+  const wakeSleeping = useRef<() => void>(undefined);
+  useEffect(() => {
+    const previous = cadence.current;
+    cadence.current = interval;
+    if (interval > 0 && interval < previous) wakeSleeping.current?.();
+  }, [interval]);
   const polling = interval > 0;
   const [revision, setRevision] = useState(0);
   const next = useRef(0);
@@ -182,6 +186,18 @@ export function useWorkbench(
       paused = false;
       void load();
     };
+    wakeSleeping.current = () => {
+      if (
+        timer === undefined ||
+        abort.signal.aborted ||
+        latest.current !== scope
+      )
+        return;
+      clearTimeout(timer);
+      timer = undefined;
+      if (pageHidden()) paused = true;
+      else void load();
+    };
     const unsubscribeVisible = onPageVisible(() => {
       if (!paused || abort.signal.aborted) return;
       paused = false;
@@ -190,6 +206,7 @@ export function useWorkbench(
     void load();
     return () => {
       nudgeRun.current = undefined;
+      wakeSleeping.current = undefined;
       unsubscribeVisible();
       allocation?.removeEventListener("abort", stop);
       unsubscribe?.();

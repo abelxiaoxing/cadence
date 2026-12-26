@@ -355,6 +355,24 @@ describe("ConversationReader live stream acceleration", () => {
     expect(reader.view().turns[0].steps[1].text).toBe("hello world");
     expect(headCalls).toBe(1);
 
+    // A delayed unsequenced snapshot cannot erase the suffix or truncate
+    // the displayed body of the same step while waiting for reconciliation.
+    const streamed = reader.view().turns[0];
+    for (const steps of [[], [step("a1", "assistant", "hel", "streaming")]]) {
+      reader.applyLive({
+        kind: "conversation-live",
+        epoch: "ep-1",
+        conversationId: chatId,
+        commandId: "cmd-1",
+        leaf: "leaf-a",
+        ordinal: 0,
+        start: 1,
+        header: header(turnId, "running", 1 + steps.length, 1),
+        steps,
+      });
+      expect(reader.view().turns[0]).toBe(streamed);
+    }
+
     // Leaf or ordinal jump (e.g. steer written to JSONL) triggers authoritative sync.
     reader.applyLive({
       kind: "conversation-live",

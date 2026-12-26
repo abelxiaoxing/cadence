@@ -3694,6 +3694,58 @@ it("useConversation starts the initial head read on the first commit while still
   expect(loaded.pinned).toBe(false);
 });
 
+it("a stream drop wakes the sleeping poll but never restarts an in-flight read", async () => {
+  vi.useFakeTimers();
+  const read = vi.fn(async () => ({
+    kind: "ok" as const,
+    value: { kind: "conversations" as const, entries: [] },
+  }));
+  const client = { workbenchRead: read } as unknown as Parameters<
+    typeof useWorkbench
+  >[0];
+  const poll = (interval: number) => {
+    render(() => useWorkbench(client, { kind: "conversations" }, interval));
+    commit();
+  };
+  poll(30000);
+  await settle();
+  await vi.advanceTimersByTimeAsync(100);
+  poll(2000);
+  expect(read).toHaveBeenCalledTimes(2);
+  poll(1000);
+  await settle();
+  await vi.advanceTimersByTimeAsync(999);
+  expect(read).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("a hidden stream drop cancels the long timer and wakes once on return", async () => {
+  vi.useFakeTimers();
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", doc);
+  const read = vi.fn(async () => ({
+    kind: "error" as const,
+    error: publicError("unavailable"),
+  }));
+  const client = { workbenchRead: read };
+  const poll = (interval: number) => {
+    render(() => useWorkbench(client, { kind: "conversations" }, interval));
+    commit();
+  };
+  poll(30000);
+  await settle();
+  doc.hidden = true;
+  poll(2000);
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(read).toHaveBeenCalledTimes(1);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(read).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 it("useWorkbench adjusts a positive poll interval without aborting or restarting the active read", async () => {
   vi.useFakeTimers();
   const requests: {

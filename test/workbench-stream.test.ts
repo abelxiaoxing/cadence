@@ -81,6 +81,7 @@ describe("workbench WebSocket wire protocol & stream hub", () => {
       ordinal: 0,
       start: 1,
       header: {
+        capture: { commandId: cmdId, sequence: 9 },
         id: cmdId,
         status: "running",
         notice: "",
@@ -106,7 +107,25 @@ describe("workbench WebSocket wire protocol & stream hub", () => {
         },
       ],
     });
-    expect(live.kind).toBe("conversation-live");
+    if (live.kind !== "conversation-live") throw Error("missing live frame");
+    expect(live.header.capture).toEqual({ commandId: cmdId, sequence: 9 });
+    expect(() =>
+      decodeSocketOutput({ ...live, commandId: randomUUID() }),
+    ).toThrow();
+    expect(() => decodeSocketOutput({ ...live, start: 0 })).toThrow();
+    expect(() => decodeSocketOutput({ ...live, start: 2 })).toThrow();
+    expect(() =>
+      decodeSocketOutput({ ...live, steps: [...live.steps, ...live.steps] }),
+    ).toThrow();
+    expect(() =>
+      decodeSocketOutput({
+        ...live,
+        header: {
+          ...live.header,
+          capture: { commandId: cmdId, sequence: -1 },
+        },
+      }),
+    ).toThrow();
   });
 
   it("answers ping with pong on scope=null, delivers live/dirty frames, and keeps HTTP attachment alive when workbench WS closes", async () => {
