@@ -9,6 +9,7 @@ import { acceptanceRecord } from "../workflow-delivery.ts";
 import {
   assertCandidate,
   assertCommittedScope,
+  CandidateAdditions,
   committedPaths,
   gitText,
   sourceIdentityAsync,
@@ -182,6 +183,19 @@ export class WorkflowVerifier {
       const evidence = await this.verifyCandidate(live, cwd, p, head, scope);
       return { head, base, scope, revision, ...evidence };
     } catch (error) {
+      // Only the isolated, single-owner verification round can ask its
+      // Engineer to account for new files. Never adopt them during landing.
+      if (
+        error instanceof CandidateAdditions &&
+        !live.landing.branchOnly &&
+        !p.plan.parallel
+      ) {
+        assertBaseline(this.store, live, cwd, p);
+        throw new AttemptFailure(
+          `${error.detail}. Inspect these files. Leave required source files in place without staging them: the owner includes them on resubmission. Do not hide them with ignore rules. Keep disposable output outside the checkout. Report completed again for full verification.`,
+          [],
+        );
+      }
       if (live.landing.branchOnly && error instanceof AttemptFailure)
         throw new Unlandable(
           `${live.landing.branchOnly}. The original candidate also failed verification: ${error.message}`,

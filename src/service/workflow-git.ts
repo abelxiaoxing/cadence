@@ -419,10 +419,10 @@ const CHANGED = [
   ],
   ["ls-files", "--others", "--exclude-standard", "-z"],
 ];
-export async function changedPaths(
+async function candidateChanges(
   cwd: string,
-  ignoredUntracked: readonly string[] = [],
-): Promise<string[]> {
+  ignoredUntracked: readonly string[],
+) {
   const [worktree, staged, untracked] = await Promise.all(
     CHANGED.map((args) => gitText(cwd, args)),
   );
@@ -430,6 +430,16 @@ export async function changedPaths(
   const others = skip
     ? names(untracked).filter((p) => !skip.has(p))
     : names(untracked);
+  return { worktree, staged, others };
+}
+export async function changedPaths(
+  cwd: string,
+  ignoredUntracked: readonly string[] = [],
+): Promise<string[]> {
+  const { worktree, staged, others } = await candidateChanges(
+    cwd,
+    ignoredUntracked,
+  );
   return [...new Set([...names(worktree), ...names(staged), ...others])];
 }
 /** A changed path overlaps a scope when either contains the other. */
@@ -599,6 +609,8 @@ export async function assertCommittedScope(
       `Candidate contains committed files outside the approved scope: ${list(outside)}`,
     );
 }
+export class CandidateAdditions extends WorkflowRefusal {}
+
 /** A sealed candidate cannot acquire even staged-only edits during checks. */
 export async function assertCandidate(
   cwd: string,
@@ -606,7 +618,23 @@ export async function assertCandidate(
   ignoredUntracked: readonly string[] = [],
 ): Promise<void> {
   if ((await gitHead(cwd)) !== candidate) throw new ContractError("stale");
-  await assertWorkflowScope(cwd, [], ignoredUntracked);
+  assertVisibleIndex(indexHidden(await gitText(cwd, INDEX_FLAGS)));
+  const { worktree, staged, others } = await candidateChanges(
+    cwd,
+    ignoredUntracked,
+  );
+  if (worktree || staged)
+    throw new WorkflowRefusal(
+      "forbidden",
+      `Sealed candidate changed (tracked or staged): ${list([...new Set([...names(worktree), ...names(staged)])])}`,
+    );
+  if (others.length) {
+    for (const path of others) safeWorkflowFile(cwd, path);
+    throw new CandidateAdditions(
+      "forbidden",
+      `Untracked files appeared in the sealed candidate: ${list(others)}`,
+    );
+  }
 }
 /** Consent observation. A working-copy plan edits the checkout in place, so
  * it binds the exact bytes of its declared targets and of the project

@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
+  assertCandidate,
   assertWorkflowCommit,
   assertWorkflowScope,
+  CandidateAdditions,
   pathIdentity,
   pathIdentityAsync,
   snapshotChanges,
@@ -48,6 +50,22 @@ function fixture() {
   const before = git("rev-parse", "HEAD");
   return { cwd, git, before };
 }
+
+it("identifies an untracked Godot sidecar but never treats staged edits as generated output", async () => {
+  const { cwd, git, before } = fixture();
+  const sidecar = "tests/mp_control_rules.gd.uid";
+  mkdirSync(join(cwd, "tests"));
+  writeFileSync(join(cwd, sidecar), "uid://abc");
+  await expect(assertCandidate(cwd, before)).rejects.toMatchObject({
+    detail: expect.stringContaining(sidecar),
+    constructor: CandidateAdditions,
+  });
+  git("add", sidecar);
+  await expect(assertCandidate(cwd, before)).rejects.not.toBeInstanceOf(
+    CandidateAdditions,
+  );
+  expect(git("show", `:${sidecar}`)).toBe("uid://abc");
+});
 
 it.each(["restored", "deleted"])(
   "scope refuses concealed staged %s files without clearing the index",

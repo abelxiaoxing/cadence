@@ -27,7 +27,9 @@ it.each([false, true])(
       checks: [
         {
           name: "gate",
-          command: tasks.map((t) => `grep done ${t.id}.txt`).join(" && "),
+          command: parallel
+            ? tasks.map((t) => `grep done ${t.id}.txt`).join(" && ")
+            : "grep done a.txt && (test -f a.test.mjs.uid || echo uid://generated > a.test.mjs.uid)",
           tier: "heavy",
         },
       ],
@@ -87,6 +89,13 @@ it.each([false, true])(
         summary: "wrote " + file,
         tests: [test],
       };
+      if (!parallel) {
+        const feedback = await check!(JSON.stringify(report), []);
+        expect(feedback).toMatchObject({
+          prompt: expect.stringContaining("a.test.mjs.uid"),
+        });
+        expect(repo.git("rev-parse", "HEAD")).toBe(head);
+      }
       expect(await check!(JSON.stringify(report), [])).toBeNull();
       runner.finishStep(live, step, result, undefined, report);
       return { step, result, report };
@@ -99,6 +108,8 @@ it.each([false, true])(
       const checks = f.live.run.steps.filter((s) =>
         s.id.startsWith(`Test: ${id}.test.mjs`),
       );
+      // Child and joint tip, or original and corrected candidate.
+      expect(checks).toHaveLength(2);
       expect(checks.every((s) => s.exitCode === 0)).toBe(true);
       expect(f.view.acceptance?.checks).toContain(checks.at(-1)!.id);
     }
@@ -106,6 +117,8 @@ it.each([false, true])(
     expect(f.view.acceptance?.testFileCount).toBe(tasks.length);
     for (const t of tasks)
       expect(readFileSync(join(repo.root, t.id + ".txt"), "utf8")).toBe("done");
+    if (!parallel)
+      expect(repo.git("show", "HEAD:a.test.mjs.uid")).toBe("uid://generated");
     expect(f.commands.every((c) => c.cwd !== repo.root)).toBe(true);
   },
 );
