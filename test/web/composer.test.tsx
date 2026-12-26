@@ -601,7 +601,6 @@ it("shows the rewrite anchor and actionable Send blocker above the draft", () =>
     /class="composer-anchor">Rewriting a message<\/div>.*<p class="composer-status" role="status">Choose a model<\/p>.*<textarea[^>]*aria-description="Choose a model"/,
   );
   expect(html).toContain('class="ghost icon composer-attach"');
-  expect(html).toContain('class="composer-mobile-sep"');
 });
 
 it("keeps a live region ready while idle and announces progress without a visible row", () => {

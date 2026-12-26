@@ -195,7 +195,6 @@ export function FolderSetup({
                   disabledReason={t("Choose a working folder first")}
                   onClick={() => {}}
                 />
-                <span className="composer-mobile-sep" aria-hidden="true" />
                 <div className="composer-toolbar composer-delivery">
                   <button
                     type="button"

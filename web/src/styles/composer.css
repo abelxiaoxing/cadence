@@ -11,7 +11,7 @@
   flex: none;
   position: relative;
   z-index: 1;
-  margin: 0 max(8px, calc(var(--chat-inset) - 16px)) 12px;
+  margin: 0 max(8px, calc(var(--chat-inset) - 16px)) 8px;
   background-color: var(--dock-platform, transparent);
   border-radius: var(--capsule-radius);
   box-shadow:
@@ -37,6 +37,10 @@
   position: relative;
   border-radius: inherit;
   border: 1px solid transparent;
+}
+/* A picker can extend upward over the adjacent execution bar. */
+.composer-dock:has(.mention-menu, .model-popover) {
+  z-index: var(--z-deck-popover);
 }
 .composer-dock:focus-within {
   box-shadow:
@@ -173,9 +177,9 @@
   outline: none;
   box-shadow: none;
   resize: none;
-  min-height: 64px;
+  min-height: 40px;
   max-height: 320px;
-  padding: 14px 16px 8px;
+  padding: 9px 16px 4px;
   background: transparent;
   color: var(--workspace-prose-fg);
   font-size: var(--workspace-prose-size);
@@ -418,11 +422,10 @@
   min-width: 0;
   gap: 6px;
   margin: 0 8px;
-  padding: 7px 2px 8px 4px;
-  border-top: 1px solid var(--border-soft);
+  padding: 2px 2px 6px 4px;
 }
-.composer-mobile-sep {
-  display: none;
+.composer-options {
+  display: contents;
 }
 .model-popover-backdrop {
   display: none;

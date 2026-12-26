@@ -173,7 +173,7 @@
 
 /* Keep the two model facts visible in the closed control. A long model can
  * take a second line instead of truncating the reasoning setting with it. */
-.composer-toolbar > .model-picker {
+.composer-toolbar .model-picker {
   max-width: 100%;
 }
 .composer-toolbar .model-trigger {
@@ -198,10 +198,11 @@
   border: 0;
   justify-content: flex-end;
 }
-.composer-toolbar > .mode-toggle {
+.composer-toolbar .mode-toggle {
   margin-inline-start: auto;
 }
-.composer-toolbar > .mode-toggle + .composer-mobile-sep + .composer-delivery {
+.composer-toolbar > .composer-options + .composer-delivery,
+.composer-toolbar > .mode-toggle + .composer-delivery {
   margin-inline-start: 0;
 }
 .composer-delivery > :is(.primary, .danger) {

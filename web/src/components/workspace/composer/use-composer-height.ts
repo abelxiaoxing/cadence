@@ -12,12 +12,12 @@ import { DRAWER_BREAKPOINT } from "../../../layout/workspace-layout";
 
 /** The text area's own height bounds, in CSS pixels. A manual height at the
  * lower bound means automatic again. */
-export const COMPOSER_MIN_HEIGHT = 64;
+export const COMPOSER_MIN_HEIGHT = 40;
 export const COMPOSER_MAX_HEIGHT = 320;
 export const COMPOSER_MOBILE_MIN_HEIGHT = 34;
 export const COMPOSER_MOBILE_MAX_HEIGHT = 132;
 export const COMPOSER_HEIGHT_KEY = "cadence:composer-height";
-export const COMPOSER_HEIGHT_STEP = 16;
+export const COMPOSER_HEIGHT_STEP = 8;
 
 /** A remembered manual height, or null for a text area that grows with its
  * text. A display preference: this browser only. */
