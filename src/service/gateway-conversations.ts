@@ -13,10 +13,6 @@ import {
 } from "./conversation-contexts.ts";
 import { ConversationControls } from "./conversation-controls.ts";
 import { ConversationRecords } from "./conversation-records.ts";
-import {
-  ConversationSearchLimiter,
-  searchConversations,
-} from "./conversation-search.ts";
 import { ServiceCoordination } from "./coordination.ts";
 import {
   captureEnvironment,
@@ -53,7 +49,6 @@ function retainedRead(request: WorkbenchRead): boolean {
     "cadence-conversation",
     "conversation-context",
     "conversation-tree",
-    "conversation-search",
     "workflow",
     "workflow-detail",
     "workflow-agreement",
@@ -76,7 +71,6 @@ export function unpreparedDirectory(
 }
 export class GatewayConversations {
   private readonly views = new Map<string, View>();
-  private readonly searchLimiter = new ConversationSearchLimiter();
   constructor(
     private readonly stateHome: string,
     private readonly agentDir?: string,
@@ -93,29 +87,19 @@ export class GatewayConversations {
   }
   read(
     project: ProjectEntry,
-    request: Extract<
-      WorkbenchRead,
-      { kind: "conversation-search" | "workspace-git" }
-    >,
-    signal?: AbortSignal,
+    request: Extract<WorkbenchRead, { kind: "workspace-git" }>,
   ): Promise<WorkbenchResult> | undefined;
   read(
     project: ProjectEntry,
-    request: Exclude<
-      WorkbenchRead,
-      { kind: "conversation-search" | "workspace-git" }
-    >,
-    signal?: AbortSignal,
+    request: Exclude<WorkbenchRead, { kind: "workspace-git" }>,
   ): WorkbenchResult | undefined;
   read(
     project: ProjectEntry,
     request: WorkbenchRead,
-    signal?: AbortSignal,
   ): WorkbenchResult | Promise<WorkbenchResult> | undefined;
   read(
     project: ProjectEntry,
     request: WorkbenchRead,
-    signal?: AbortSignal,
   ): WorkbenchResult | Promise<WorkbenchResult> | undefined {
     if (!retainedRead(request)) return undefined;
     const c = new ServiceCoordination(project.path, this.stateHome);
@@ -268,28 +252,6 @@ export class GatewayConversations {
       case "conversation-tree":
         result = view.records.tree(request.id, request.leaf);
         break;
-      case "conversation-search": {
-        // Capture local view invariants and snapshot secrets ONCE before awaiting
-        // so LRU eviction of `this.views` or repeated disk reads cannot fail/stall.
-        const assertCurrent = view.assertCurrent;
-        const sessions = records.searchableSessions(request.conversationId);
-        const secretsSnapshot = records.readSecrets();
-        return this.searchLimiter.run(signal, async () => {
-          const found = await searchConversations({
-            sessions,
-            query: request.query,
-            conversationId: request.conversationId,
-            leaf: request.leaf,
-            includeTools: request.includeTools,
-            after: request.after,
-            secrets: secretsSnapshot,
-            assertCurrent,
-            signal,
-          });
-          assertCurrent();
-          return found;
-        });
-      }
       case "cadence-conversation":
         result = {
           kind: request.kind,

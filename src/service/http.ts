@@ -1183,7 +1183,7 @@ export class ServiceHttpServer {
         if (!a.workbench) unavailable();
         return {
           kind: "ok",
-          value: await a.workbench.read(decodeWorkbenchRead(input), signal),
+          value: await a.workbench.read(decodeWorkbenchRead(input)),
         };
       case "workbenchCommand": {
         if (!a.workbench) unavailable();

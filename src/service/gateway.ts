@@ -1327,7 +1327,7 @@ export async function createGateway(
           let retained: Awaited<ReturnType<typeof conversations.read>>;
           try {
             try {
-              retained = await conversations.read(selected, read, abort.signal);
+              retained = await conversations.read(selected, read);
             } catch (error) {
               if (
                 error instanceof ContractError &&
@@ -1481,7 +1481,7 @@ export async function createGateway(
               if (read.kind === "workflow-role-settings")
                 assertRoleSource(project.id);
               fallback = refreshed
-                ? await conversations.read(refreshed, read, abort.signal)
+                ? await conversations.read(refreshed, read)
                 : undefined;
             } finally {
               relays.delete(cancel);

@@ -106,12 +106,8 @@
     },
     {
       "id": "plan-navigation",
-      "sources": [
-        "web/src/conv-groups.ts"
-      ],
-      "destinations": [
-        "web/src/navigation/assignment-rows.ts"
-      ],
+      "sources": ["web/src/conv-groups.ts"],
+      "destinations": ["web/src/navigation/assignment-rows.ts"],
       "modifications": "Readonly tree/collapse/orphan traversal remains. The legacy plan editor, prospective task plan adapter and Save/Generate/Start controls are retired; current conversation workflows own direct delivery and execution records."
     },
     {
@@ -192,9 +188,7 @@
     },
     {
       "id": "timeline",
-      "sources": [
-        "plugins/run-trace/client/entry.mjs"
-      ],
+      "sources": ["plugins/run-trace/client/entry.mjs"],
       "destinations": [
         "web/src/timeline/timeline-client.ts",
         "web/src/timeline/timeline-adapter.ts",
@@ -220,9 +214,7 @@
     },
     {
       "id": "build",
-      "sources": [
-        "web/vite.config.ts"
-      ],
+      "sources": ["web/vite.config.ts"],
       "destinations": [
         "web/vite.config.ts",
         "web/tsconfig.json",
@@ -531,9 +523,7 @@
     "test/workbench-stream.test.ts",
     "test/gateway-stream.test.ts",
     "test/web/conversation-cache.test.tsx",
-    "test/web/ansi-and-export.test.tsx",
-    "src/service/conversation-search.ts",
-    "test/conversation-search.test.ts"
+    "test/web/ansi-and-export.test.tsx"
   ],
   "destinations": {
     "web/src/components/rich/ReadingButton.tsx": "ed026421d0885b4be52f51ad8c373420945d5b581d28b334a55e07d3db6f91cf",
@@ -659,12 +649,12 @@
     "web/vitest.config.ts": "850bad60c83dad96faf4c7facd6263cbf6d228e124c7cb153a820a562a578596",
     "test/web/conversations.test.tsx": "3593fcf14a16c07a9027fb6abf8c58255de1345e64a98fa0837463eab42d7be2",
     "src/worker-session.ts": "1205cb780ed56d72f1734af5d55d394bcb3ff2c46b002c544cdc891261c839ab",
-    "src/service/contracts/workbench.ts": "eebdbb9a0df0f191de5365c5f0b11cc00bb717bc04566a5d89c6ebb4872008f6",
+    "src/service/contracts/workbench.ts": "2b00c485fad94841fb898606e5b9cfd94d303525c830ef3c28cf476f041657cf",
     "src/service/conversations.ts": "950f00acfe8f3655fa7ff9a27d8bc09bde2c426529f402994c8ae2152b7bd115",
     "src/service/workbench-files.ts": "e4332d3bb56d1eca57b224f5b9aec3fa155c82d095977ddb9dcc841dfc71155d",
-    "src/service/workbench.ts": "b9a212bd5c79db025c8c4c23af3ad392ad3ba5082e6aa579bfd7fe89a0f986c2",
+    "src/service/workbench.ts": "86697526a48cf733eb3906e870416f09d27c6e6e046e6397baa0fa5d17c4df44",
     "web/src/client/use-workbench.ts": "976a6dbbcdf5b6d9907ee6ee42cb0e8ec81c741ab5ffc6c8d4035e0b078690ad",
-    "test/workbench-boundaries.test.ts": "301392aa3066e7f35466c0d825e84e57a37643707a6038ba0e500833d7a4cebc",
+    "test/workbench-boundaries.test.ts": "92eaedf3e12182993dc861a3709ed020903182050be1bf2f152ebe944aacead6",
     "test/web/workbench.test.tsx": "c0028918ca1b4f3537c180702915d6861013410ab7ce3a29d52d9c4b3839d4fc",
     "web/src/components/workspace/ChatWorkspace.tsx": "5bf5ad243248f7a9bdb6c9028af14190133c026915fd09e05205a5d85ceeae94",
     "web/src/components/workspace/ChatSteps.tsx": "508e40eb62f1ad75d9229c0dfe6bcd5833356e9d47bf57dd6f559835a49cb89f",
@@ -672,7 +662,7 @@
     "web/src/client/use-workflow-runs.ts": "246128e3248cfeb281ced833d2ed70ecc26013d23217ffebfe9e4db713fe8892",
     "web/src/components/workspace/FilesPanel.tsx": "1ba7e3d05f5797377d7a91f6db328dd7031b6b0dc29da9183f03a42ea03e1037",
     "web/src/components/workspace/ProjectPicker.tsx": "2899f3988a7c70824ebaf0b05bc9432f1fee02d4ce1f692e416dc54de3cc821a",
-    "src/service/gateway.ts": "9ea75deda831bc8dc4eaecfe5aa637fe53cede760e70cb40b94c5574784a7e69",
+    "src/service/gateway.ts": "8f923d214dbd869164502f8036e817476f475fa4c77af9d47263ca0707dfb9b5",
     "src/service/gateway-cli.ts": "0255c7c3a24a873c7a31b47f7fc2dc443ef0eed77bcfd8b841fc15a2982c7e08",
     "src/service/gateway-store.ts": "bfa115a1c7f10b5835dead17d230f70ee70e1fde4391583befe0a6c436ca6294",
     "src/service/contracts/gateway.ts": "ebbc6b63d9e29d9d800c02f512283ddc81151e639d855c8652831c024f039335",
@@ -717,9 +707,9 @@
     "src/service/pi-sessions.ts": "142e8d208ebc2b3e6fdd0c865000958e1c9956da5e418a1ee279b190a8f1fa36",
     "src/service/turn-capture.ts": "c3e1724bca898e41335219b93598d96e8fad68fded0c17979e792da3a25822df",
     "test/pi-sessions.test.ts": "bc4c79db9c1b888ad8ac49f949bf0514ce7becfefe8bd336fb3fe059eccfc715",
-    "src/service/conversation-records.ts": "83f3460512a7e5156eba642560a20dfdb4afaee43fc0faf35d99b1853d97aefa",
+    "src/service/conversation-records.ts": "45f4a4a4a76838ddec4f15f6a10dbd34b46ebac3ee056e8814cb93a21e4b1c6c",
     "src/service/conversation-controls.ts": "8f372bec3a6aac202fea12130c456bd02fb9f50a8c797c165a1a224aa4ae8f57",
-    "src/service/gateway-conversations.ts": "63bdbcb1a45a154bbc58481f8e64d97715636fc905de91b08c3eed248e6f44e0",
+    "src/service/gateway-conversations.ts": "59267b6022afbc72c85a2a54fc26f8f5c22635b9e331824bbe1466ae4dd20788",
     "test/gateway-conversations.test.ts": "9a2bd35bf2aef29a5ffb0d64dc6881215574e854fc1ab22bdef1f994f64a9e66",
     "test/gateway-files.test.ts": "036b2d25a6c5c9964e41e2def3e3d70eeeb808fd342cac85f0cca0e4b51c9f56",
     "web/src/client/use-project-observation.ts": "a86c9dd2f798586e76ce00b1ae72df7fccb030d2cc4e7fa621d74d51cef02207",
@@ -897,9 +887,7 @@
     "test/workbench-stream.test.ts": "f62072ec6575849044f2440f31165d668d95f3632815765eac995e2c4c12f467",
     "test/gateway-stream.test.ts": "30b469ca8958ebc292e8ce43039850149a1d7f39b1f3c947b32872cc66b4d44c",
     "test/web/conversation-cache.test.tsx": "47352005370d478b981bb4720a6ef5334d6d8a73f13a5fa3510ef25eb0b7df4b",
-    "test/web/ansi-and-export.test.tsx": "48b35d5ac4b615357f7bb5349e25679d6b8552e6f7907a8eedb91a861b0d6b7e",
-    "src/service/conversation-search.ts": "d33328e20449774fd9e95e29ad0a67b67ffa510d9833ee2aa7c4f14ac36ec454",
-    "test/conversation-search.test.ts": "8768f5d8eab814e1a5d8f9eec105c154f37b425db011cf64922ef04dac0c5a18"
+    "test/web/ansi-and-export.test.tsx": "48b35d5ac4b615357f7bb5349e25679d6b8552e6f7907a8eedb91a861b0d6b7e"
   },
   "existingLicense": {
     "path": "licenses/pi-web-ui-MIT.txt",

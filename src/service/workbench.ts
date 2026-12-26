@@ -26,10 +26,6 @@ import {
 } from "./contracts/workbench.ts";
 import type { ConversationContexts } from "./conversation-contexts.ts";
 import { ConversationImages } from "./conversation-images.ts";
-import {
-  ConversationSearchLimiter,
-  searchConversations,
-} from "./conversation-search.ts";
 import { ConversationText } from "./conversation-text.ts";
 import { ConversationWorkflow } from "./conversation-workflow.ts";
 import { Conversations } from "./conversations.ts";
@@ -61,7 +57,6 @@ export class Workbench implements WorkbenchPort {
   readonly cadence: ConversationWorkflow;
   readonly stream: WorkbenchStreamHub;
   private readonly projectRoot: string;
-  private readonly searchLimiter = new ConversationSearchLimiter();
   private readonly opening = new Map<
     string,
     { identity: string; result: Promise<WorkbenchResult> }
@@ -177,10 +172,7 @@ export class Workbench implements WorkbenchPort {
   flushPreferences(): Promise<void> {
     return this.contexts.flushPreferences();
   }
-  read(
-    value: WorkbenchRead,
-    signal?: AbortSignal,
-  ): WorkbenchResult | Promise<WorkbenchResult> {
+  read(value: WorkbenchRead): WorkbenchResult | Promise<WorkbenchResult> {
     const request = decodeWorkbenchRead(value);
     this.o.owner.lease.assert();
     switch (request.kind) {
@@ -310,25 +302,6 @@ export class Workbench implements WorkbenchPort {
         );
       case "conversation-tree":
         return this.conversations.records.tree(request.id, request.leaf);
-      case "conversation-search": {
-        const sessions = this.conversations.records.searchableSessions(
-          request.conversationId,
-        );
-        const secrets = this.o.secrets();
-        return this.searchLimiter.run(signal, () =>
-          searchConversations({
-            sessions,
-            query: request.query,
-            conversationId: request.conversationId,
-            leaf: request.leaf,
-            includeTools: request.includeTools,
-            after: request.after,
-            secrets,
-            assertCurrent: () => this.o.owner.lease.assert(),
-            signal,
-          }),
-        );
-      }
       case "files":
       case "file":
       case "file-part":

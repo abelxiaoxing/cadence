@@ -853,3 +853,61 @@ it("waiting and undelivered messages are optional closed keys of the conversatio
   ])
     expect(() => decodeWorkbenchResult({ ...head, ...refused })).toThrow();
 });
+it("turn capture metadata is closed and strictly validated; conversation-search fails closed as invalid", () => {
+  const commandId = randomUUID();
+  const baseTurn = {
+    kind: "conversation-turn",
+    conversationId: randomUUID(),
+    leaf: "abcdef12",
+    ordinal: 0,
+    turn: {
+      id: "abcdef12",
+      status: "running",
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      steps: 0,
+      stable: 0,
+      entry: null,
+      at: 1000,
+    },
+    start: 0,
+    steps: [],
+  };
+  expect(decodeWorkbenchResult(baseTurn)).not.toHaveProperty("turn.capture");
+  expect(
+    decodeWorkbenchResult({
+      ...baseTurn,
+      turn: { ...baseTurn.turn, capture: { commandId, sequence: 0 } },
+    }),
+  ).toMatchObject({ turn: { capture: { commandId, sequence: 0 } } });
+  const expectInvalid = (fn: () => unknown) => {
+    try {
+      fn();
+      expect.unreachable("expected ContractError('invalid')");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ContractError);
+      expect((error as ContractError).code).toBe("invalid");
+    }
+  };
+  for (const badCapture of [
+    { commandId, sequence: 0, extra: true },
+    { commandId: "not-a-uuid", sequence: 0 },
+    { commandId, sequence: 1.5 },
+    { commandId, sequence: -1 },
+    { commandId, sequence: "1" },
+    null,
+  ])
+    expectInvalid(() =>
+      decodeWorkbenchResult({
+        ...baseTurn,
+        turn: { ...baseTurn.turn, capture: badCapture },
+      }),
+    );
+
+  for (const retiredRead of [
+    { kind: "conversation-search", query: "hello" },
+    { kind: "conversation-search", path: "" },
+    { kind: "conversation-search" },
+  ])
+    expectInvalid(() => decodeWorkbenchRead(retiredRead));
+});
