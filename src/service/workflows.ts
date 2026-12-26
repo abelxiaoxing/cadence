@@ -1,13 +1,13 @@
 /** Persistent conversation workflow coordinator. Clients never own execution. */
 
 import { ContractError } from "./contracts/core.ts";
+import type { CircuitBreakerRecord, EpicLedger } from "./contracts/epic.ts";
 import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
   type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowRun,
-  type WorkflowStep,
   workflowWrites,
 } from "./contracts/workflow.ts";
 import { HostCapacity } from "./host-capacity.ts";
@@ -15,25 +15,26 @@ import type { LandingLog, MergeQueue } from "./merge-queue.ts";
 import type { AcceptedWorkResult } from "./owner.ts";
 import type { FileSnapshot } from "./private-files.ts";
 import { RunEnvironment } from "./run-environment.ts";
-import { AttemptFailure } from "./workflow-controller.ts";
+import { projectConfig } from "./workflow-derived.ts";
 import {
   assertRepository,
-  assertWorkflowScope,
-  assertWorktree,
-  committedPaths,
   contentsIdentityAsync,
   WorkflowRefusal,
 } from "./workflow-git.ts";
 import { recordRetainedDelta } from "./workflow-seed.ts";
 import { WorkflowCarryOver } from "./workflows/carryover.ts";
+import { assertSeedCurrent } from "./workflows/continuation.ts";
 import {
-  assertSeedCurrent,
-  restoreContinuation,
-} from "./workflows/continuation.ts";
+  rollbackWave as executeRollbackWave,
+  sanitizeEpicProjection,
+} from "./workflows/epic-store.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
 import { WorkflowMerge } from "./workflows/merge.ts";
-import { WorkflowPlanner } from "./workflows/planner.ts";
+import {
+  MAX_PARALLEL_ASSIGNMENTS,
+  WorkflowPlanner,
+} from "./workflows/planner.ts";
 import {
   type AdmittedWorkflowEvent,
   type WorkflowCommandOptions,
@@ -42,6 +43,11 @@ import {
 import { boundChangedFiles } from "./workflows/reader.ts";
 import { WorkflowResearch } from "./workflows/research.ts";
 import { workerModel } from "./workflows/role-models.ts";
+import {
+  EpicPaused,
+  formatPausedNotice,
+  RollingWaveOrchestrator,
+} from "./workflows/rolling-wave.ts";
 import { WorkflowRunner } from "./workflows/runner.ts";
 import { WorkflowStore } from "./workflows/store.ts";
 import {
@@ -49,6 +55,7 @@ import {
   type Landed,
   type Live,
   type Offer,
+  RECORD_BYTES,
   type Taken,
   UnacceptedWorkflowCommand,
   WorkflowFailure,
@@ -57,6 +64,31 @@ import {
 import { WorkflowVerifier } from "./workflows/verifier.ts";
 
 export { UnacceptedWorkflowCommand };
+
+/** Resolve effective maxParallel from `.cadence/config.json#concurrency.maxWorkers`,
+ * optional explicit caller override, and optional contract limit. */
+export function resolveEffectiveMaxParallel(
+  cwd: string,
+  options: { override?: number; contractMaxParallel?: number } = {},
+): number {
+  let configured: number | undefined;
+  try {
+    configured = projectConfig(cwd).concurrency?.maxWorkers;
+  } catch {
+    /* Invalid or unreadable .cadence/config.json is validated at admission; fall back here. */
+  }
+  const candidates = [
+    options.override,
+    configured,
+    options.contractMaxParallel,
+  ].filter(
+    (n): n is number =>
+      typeof n === "number" && Number.isSafeInteger(n) && n >= 1,
+  );
+  return candidates.length
+    ? Math.max(1, Math.min(16, Math.min(...candidates)))
+    : MAX_PARALLEL_ASSIGNMENTS;
+}
 
 /** Assemble the acyclic workflow collaborator DAG once (shared by Workflows and unit test stacks). */
 export function assembleWorkflowCollaborators(
@@ -69,6 +101,12 @@ export function assembleWorkflowCollaborators(
     hostCapacity?: HostCapacity;
     queue?: MergeQueue<Offer, Taken>;
     landings?: LandingLog<Landed>;
+    maxParallel?: number;
+    assertStartable?: (
+      live: Live,
+      p: WorkflowProposal,
+      stage: string,
+    ) => Promise<void>;
   } = {},
 ) {
   const research = new WorkflowResearch(store);
@@ -85,9 +123,27 @@ export function assembleWorkflowCollaborators(
   );
   const knowledge = new WorkflowKnowledge(store);
   const verifier = new WorkflowVerifier(store, runner, merge, knowledge);
-  const planner = new WorkflowPlanner(store, runner, verifier);
+  const effectiveMaxParallel = resolveEffectiveMaxParallel(store.cwd, {
+    override: options.maxParallel ?? store.o?.maxParallel,
+  });
+  const planner = new WorkflowPlanner(
+    store,
+    runner,
+    verifier,
+    effectiveMaxParallel,
+  );
   const carryOver = new WorkflowCarryOver(store, runner, merge);
   const lander = new WorkflowLander(store, runner, merge, verifier, carryOver);
+  const rollingWave = new RollingWaveOrchestrator({
+    store,
+    runner,
+    merge,
+    planner,
+    verifier,
+    knowledge,
+    lander,
+    assertStartable: options.assertStartable ?? (async () => {}),
+  });
   const queries = new WorkflowQueries(store, research, merge, onExecute);
   return {
     store,
@@ -99,6 +155,7 @@ export function assembleWorkflowCollaborators(
     planner,
     carryOver,
     lander,
+    rollingWave,
     queries,
   };
 }
@@ -113,6 +170,7 @@ export class Workflows {
   readonly planner: WorkflowPlanner;
   readonly carryOver: WorkflowCarryOver;
   readonly lander: WorkflowLander;
+  readonly rollingWave: RollingWaveOrchestrator;
   readonly queries: WorkflowQueries;
   /** Runs settled from interrupted live state at this startup, for optional
    * conversation-index repair after ConversationWorkflow initializes. */
@@ -122,7 +180,12 @@ export class Workflows {
     const stack = assembleWorkflowCollaborators(
       new WorkflowStore(o),
       (live, request) => this.execute(live, request),
-      { hostCapacity: o.hostCapacity },
+      {
+        hostCapacity: o.hostCapacity,
+        maxParallel: o.maxParallel,
+        assertStartable: (live, proposal, stage) =>
+          this.assertStartable(live, proposal, stage),
+      },
     );
     this.store = stack.store;
     this.research = stack.research;
@@ -133,6 +196,7 @@ export class Workflows {
     this.planner = stack.planner;
     this.carryOver = stack.carryOver;
     this.lander = stack.lander;
+    this.rollingWave = stack.rollingWave;
     this.queries = stack.queries;
     this.recoveredRuns = this.store.recover();
     this.store.expireBackups();
@@ -210,156 +274,12 @@ export class Workflows {
     return this.research.investigationSummary(id);
   }
 
+  rollbackWave(runId: string, waveIndex: number): Promise<EpicLedger> {
+    return executeRollbackWave(this.store, runId, waveIndex);
+  }
+
   async implement(live: Live, p: WorkflowProposal): Promise<void> {
-    const plan = p.plan;
-    const git = plan.delivery === "local-merge";
-    const delivery = live.delivery;
-    if (git && !delivery) throw new ContractError("stale");
-    const base = delivery?.view.binding.target.head ?? "";
-    const integration = delivery?.view.worktreeRoot ?? this.store.cwd;
-    if (plan.setup.some((c) => c.placement === "target")) {
-      if (git || delivery) throw new ContractError("forbidden");
-      await this.runner.setup(live, this.store.cwd, p, "target");
-      await this.assertStartable(live, p, "after target setup");
-    }
-    if (delivery) {
-      delivery.prepareHome();
-      await this.runner.gitStep(
-        live,
-        this.store.cwd,
-        "worktree-integration",
-        (run) => delivery.create(run),
-      );
-      await assertWorktree(this.store.cwd, integration);
-      await this.store.provisionLinks(live, integration, p, "candidate");
-      await this.store.provisionLinks(live, integration, p, "worktree");
-    }
-    await this.runner.setup(live, integration, p, "candidate");
-    await this.runner.setup(live, integration, p);
-    const baseline = async () => {
-      const checks: WorkflowStep[] = [];
-      if (
-        (await this.runner.checks(live, integration, plan, true, checks)) !==
-        "passed"
-      ) {
-        const failures = checks.filter(
-          (s) => s.status !== "completed" && s.status !== "not-run",
-        );
-        throw new AttemptFailure(
-          "An agreed starting precondition failed before route planning. The fixed acceptance tests have not run.",
-          failures.map((s) => s.id),
-        );
-      }
-    };
-    await baseline();
-    if (git) {
-      await this.runner.unchangedHead(integration, base);
-      await assertWorkflowScope(
-        integration,
-        this.store.scope(live, p),
-        this.store.confirmedLinks(live, integration),
-      );
-      if (live.seed)
-        await restoreContinuation(this.store, this.runner, live, p);
-    }
-    live.knowledge.managed = await this.knowledge.storeDeliverable(
-      live,
-      integration,
-    );
-    if (git && (plan.parallel || live.run.roleModels?.planning))
-      await this.planner.planRoute(live, integration, p);
-    live.run.stage = "Implement";
-    this.store.save(live);
-    await this.planner.assignments(live, integration, p);
-    live.run.stage = "Deliver";
-    this.store.save(live);
-    if (!git) {
-      this.store.writePrivateReport(
-        live,
-        plan,
-        [...live.delivered].sort(),
-        false,
-      );
-      return;
-    }
-    if (!delivery) throw new ContractError("invalid");
-    this.store.writePrivateReport(
-      live,
-      plan,
-      [
-        ...new Set([
-          ...(await committedPaths(
-            integration,
-            delivery.candidateBase(),
-            await delivery.assertTip(),
-          )),
-          ...(await assertWorkflowScope(
-            integration,
-            this.store.scope(live, p),
-            this.store.confirmedLinks(live, integration),
-          )),
-        ]),
-      ].sort(),
-      false,
-    );
-    // In this run's turn on its target branch, take in whatever the
-    // branch gained, verify that exact commit and move the branch to it.
-    try {
-      await this.lander.land(live, integration, p);
-    } catch (error) {
-      if (!(await this.lander.deliverOnBranch(live, integration, error)))
-        throw error;
-      return;
-    }
-    const candidate = live.run.mergedCommit;
-    if (!candidate) throw new ContractError("quarantine");
-    // During repair this set tracks edits for the curator. After delivery it
-    // describes a commit, not every path a worker ever touched and reverted.
-    this.store.recordDelivered(
-      live,
-      await committedPaths(integration, delivery.candidateBase(), candidate),
-    );
-    this.store.assertRunning(live);
-    await delivery.cleanup(
-      (path, check) =>
-        this.runner.withGitLease(live, async () => {
-          this.store.assertRunning(live);
-          await check();
-          this.store.assertRunning(live);
-          await this.runner.recordGitStep(
-            live,
-            this.store.cwd,
-            "remove-merged-worktree",
-            async (git) => {
-              await git(["worktree", "remove", path]);
-            },
-          );
-        }),
-      {
-        prepareCleanup: () => this.store.unlinkLinks(live, integration),
-        secrets: () => this.store.secrets(),
-        deleteCheckpointRefs: async (refs) => {
-          const deleted: string[] = [];
-          await this.runner.gitStep(
-            live,
-            this.store.cwd,
-            "cleanup-checkpoint-refs",
-            async (git) => {
-              for (const { ref, oid } of refs) {
-                await git(["update-ref", "-d", ref, oid]);
-                deleted.push(ref);
-              }
-            },
-          );
-          return deleted;
-        },
-      },
-    );
-    if (delivery.view.cleanup.status === "retained")
-      live.notes.push(
-        `Landed; kept the delivery worktree at ${integration}: ${delivery.view.cleanup.reason}`,
-      );
-    this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
+    await this.rollingWave.run(live, p);
   }
 
   /** What still has to hold when admitted work starts. An isolated delivery
@@ -397,76 +317,116 @@ export class Workflows {
   ): Promise<AcceptedWorkResult> {
     let failure = "";
     let outcome: WorkflowRun["status"] = "unknown";
+    let pausedBreaker: CircuitBreakerRecord | undefined;
+    let rollbackNote = "";
     try {
       this.store.assertRunning(live);
-      for (const role of workflowRoles)
-        if (
-          live.run.roleModels?.[role] &&
-          (request.action !== "research" || role === "research")
-        )
-          workerModel(this.store, live, role);
-      // Research is readonly and an isolated delivery works beside the
-      // checkout: neither holds it. A working-copy delivery edits it in place
-      // and holds it for its whole run.
-      if (live.proposal?.plan.delivery === "working-copy")
-        await this.runner.checkoutAccess(live, true);
-      if (live.run.diagnostics) live.run.diagnostics.acquiredAt = Date.now();
-      if (live.proposal) {
-        await this.assertStartable(live, live.proposal, "start preflight");
-        let environmentFile: FileSnapshot | undefined;
-        live.environment = new RunEnvironment(
-          this.o.coordination.stateHome,
-          this.store.cwd,
-          (directories) => {
-            environmentFile = this.store.write(
-              this.store.path(live.run.id, "environment.json"),
-              { directories },
-              environmentFile,
-            );
-          },
-          () => {
-            this.o.owner.lease.assert();
-            if (this.o.owner.state !== "idle" || live.abort.signal.aborted)
-              throw new ContractError("unavailable");
+      if (request.action === "rollback-wave") {
+        const rolled = await executeRollbackWave(
+          this.store,
+          request.runId,
+          request.waveIndex,
+          {
+            signal: live.abort.signal,
+            live,
+            allowActiveRunId: true,
           },
         );
+        const targetWave = rolled.waves[request.waveIndex];
+        live.run.mergedCommit = targetWave?.checkpointCommit ?? null;
+        live.run.epic = sanitizeEpicProjection(rolled, this.store.secrets());
+        rollbackNote = `Rolled back ${rolled.targetBranch} to wave ${request.waveIndex} checkpoint (${targetWave?.checkpointCommit?.slice(0, 12) ?? "unknown"}, ${targetWave?.checkpointRef ?? ""}). Completed waves 0..${request.waveIndex} preserved; waves after ${request.waveIndex} reset to pending.`;
+        outcome =
+          request.waveIndex + 1 < rolled.waves.length ? "paused" : "completed";
+      } else {
+        for (const role of workflowRoles)
+          if (
+            live.run.roleModels?.[role] &&
+            (request.action !== "research" || role === "research")
+          )
+            workerModel(this.store, live, role);
+        // Research is readonly and an isolated delivery works beside the
+        // checkout: neither holds it. A working-copy delivery edits it in place
+        // and holds it for its whole run.
+        if (live.proposal?.plan.delivery === "working-copy")
+          await this.runner.checkoutAccess(live, true);
+        if (live.run.diagnostics) live.run.diagnostics.acquiredAt = Date.now();
+        if (live.proposal) {
+          await this.assertStartable(live, live.proposal, "start preflight");
+          const envPath = this.store.path(live.run.id, "environment.json");
+          let environmentFile: FileSnapshot | undefined = this.store.files.read(
+            envPath,
+            RECORD_BYTES,
+          );
+          live.environment = new RunEnvironment(
+            this.o.coordination.stateHome,
+            this.store.cwd,
+            (directories) => {
+              environmentFile = this.store.write(
+                envPath,
+                { directories },
+                environmentFile,
+              );
+            },
+            () => {
+              this.o.owner.lease.assert();
+              if (this.o.owner.state !== "idle" || live.abort.signal.aborted)
+                throw new ContractError("unavailable");
+            },
+          );
+        }
+        live.run.status = "running";
+        this.store.save(live);
+        if (request.action === "research") {
+          await this.research.investigate(live, request, this.runner);
+        } else if (live.proposal) await this.implement(live, live.proposal);
+        else throw new ContractError("invalid");
+        if (this.o.owner.state === "quarantined")
+          throw new WorkflowFailure(
+            "unknown",
+            "Original operation or cleanup settlement is unknown; delivery is not reported as completed.",
+          );
+        if (live.abort.signal.aborted)
+          throw new WorkflowFailure(
+            "canceled",
+            "Cancellation requested before delivery settled.",
+          );
+        if (live.run.deviations?.length)
+          throw new ContractError("corrupt-selected");
+        outcome = "completed";
       }
-      live.run.status = "running";
-      this.store.save(live);
-      if (request.action === "research") {
-        await this.research.investigate(live, request, this.runner);
-      } else if (live.proposal) await this.implement(live, live.proposal);
-      else throw new ContractError("invalid");
-      if (this.o.owner.state === "quarantined")
-        throw new WorkflowFailure(
-          "unknown",
-          "Original operation or cleanup settlement is unknown; delivery is not reported as completed.",
-        );
-      if (live.abort.signal.aborted)
-        throw new WorkflowFailure(
-          "canceled",
-          "Cancellation requested before delivery settled.",
-        );
-      if (live.run.deviations?.length)
-        throw new ContractError("corrupt-selected");
-      outcome = "completed";
     } catch (error) {
-      outcome =
-        this.o.owner.state === "quarantined"
-          ? "unknown"
-          : live.abort.signal.aborted
-            ? "canceled"
-            : error instanceof WorkflowFailure && error.outcome !== "completed"
-              ? error.outcome
-              : "failed";
-      failure = describeError(error);
-      const integration = live.run.delivery?.integration;
       if (
-        error instanceof WorkflowRefusal &&
-        integration?.status === "pending"
+        error instanceof EpicPaused &&
+        this.o.owner.state === "idle" &&
+        !live.abort.signal.aborted
       ) {
-        integration.status = "blocked";
-        integration.reason = this.store.notice(failure);
+        outcome = "paused";
+        pausedBreaker = error.breaker;
+        live.epic = error.ledger;
+        live.run.epic = sanitizeEpicProjection(
+          error.ledger,
+          this.store.secrets(),
+        );
+      } else {
+        outcome =
+          this.o.owner.state === "quarantined"
+            ? "unknown"
+            : live.abort.signal.aborted
+              ? "canceled"
+              : error instanceof WorkflowFailure &&
+                  error.outcome !== "completed"
+                ? error.outcome
+                : "failed";
+        failure = describeError(error);
+        const integration = live.run.delivery?.integration;
+        if (
+          error instanceof WorkflowRefusal &&
+          integration?.status === "pending"
+        ) {
+          integration.status = "blocked";
+          integration.reason = this.store.notice(failure);
+        }
       }
     } finally {
       live.finishing = true;
@@ -531,7 +491,7 @@ export class Workflows {
         try {
           const remove =
             this.o.owner.state === "idle" &&
-            outcome === "completed" &&
+            (outcome === "completed" || outcome === "paused") &&
             !live.abort.signal.aborted;
           const retained = await live.environment.finish(remove);
           if (retained.length)
@@ -551,7 +511,10 @@ export class Workflows {
           failure,
           "Owner settlement is unconfirmed; delivery is not reported as completed.",
         );
-      } else if (live.abort.signal.aborted && outcome === "completed") {
+      } else if (
+        live.abort.signal.aborted &&
+        (outcome === "completed" || outcome === "paused")
+      ) {
         outcome = "canceled";
         failure = this.store.notice(
           failure,
@@ -560,6 +523,9 @@ export class Workflows {
       }
       live.run.status = outcome;
       live.run.phase = "finished";
+      if (live.epic) {
+        live.run.epic = sanitizeEpicProjection(live.epic, this.store.secrets());
+      }
       if (live.run.diagnostics) live.run.diagnostics.settledAt = Date.now();
       const delivered = [...live.delivered].sort();
       if (live.proposal) {
@@ -575,6 +541,10 @@ export class Workflows {
         outcome === "completed" && integration?.status === "branch"
           ? integration.reason
           : "",
+        outcome === "paused" && pausedBreaker
+          ? formatPausedNotice(pausedBreaker)
+          : "",
+        rollbackNote,
         failure,
         retentionNotice,
         delivered.length

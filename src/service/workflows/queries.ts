@@ -1,5 +1,7 @@
 /** Atomic delivery admission, cancellation, active roster, history, and view projections. */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { captureChanges } from "../../task-diff.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
@@ -9,9 +11,25 @@ import {
   type WorkerRuntime,
 } from "../../worker-model.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
+import { readBounded } from "../../workspace.ts";
 import { managedActivity } from "../contracts/activity.ts";
-import { ContractError, canonicalJson, decodeId } from "../contracts/core.ts";
-import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
+import {
+  ContractError,
+  canonicalJson,
+  decodeId,
+  parseWireJson,
+} from "../contracts/core.ts";
+import {
+  buildGoalContract,
+  type EpicLedger,
+  normalizeEpicLimits,
+  type SubmittedDesignSnapshot,
+} from "../contracts/epic.ts";
+import {
+  type ChoiceVersion,
+  type ExecutionContext,
+  modelLabel,
+} from "../contracts/models.ts";
 import type { WorkbenchResult } from "../contracts/workbench.ts";
 import {
   currentAgreementTerms,
@@ -19,14 +37,17 @@ import {
   decodeContinuationInput,
   decodeDeliveryObservation,
   decodeWorkflowPlan,
+  decodeWorkflowRun,
   deliveryOutcomes,
   type ProposalInput,
   WORKFLOW_LIMITS,
+  type WorkflowCheck,
   WorkflowInputError,
   type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowRun,
+  workflowPlanInput,
   workflowWrites,
 } from "../contracts/workflow.ts";
 import type { AcceptedWorkResult } from "../owner.ts";
@@ -58,6 +79,13 @@ import {
   observeContinuationSeed,
   sourceAgreement,
 } from "../workflow-seed.ts";
+import {
+  readEpicLedger,
+  sanitizeEpicProjection,
+  saveEpicLedger,
+  syncEpicStateFile,
+  validateRollbackTarget,
+} from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import { readAcceptedWorkflow, WorkflowReader } from "./reader.ts";
 import type { WorkflowResearch } from "./research.ts";
@@ -74,6 +102,7 @@ import {
 
 const PROSE_PLAN_FIELDS = new Set([
   "goal",
+  "spec",
   "design",
   "decisions",
   "acceptance",
@@ -81,12 +110,102 @@ const PROSE_PLAN_FIELDS = new Set([
   "outcomes",
 ]);
 
+const PROSE_CONTRACT_FIELDS = new Set([
+  "goal",
+  "spec",
+  "milestones",
+  "nonGoals",
+  "submittedDesign",
+]);
+
 function executablePlanFields(plan: ProposalInput): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(plan)) {
-    if (!PROSE_PLAN_FIELDS.has(key)) out[key] = value;
+    if (PROSE_PLAN_FIELDS.has(key)) continue;
+    if (
+      key === "contract" &&
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    ) {
+      const boundContract: Record<string, unknown> = {};
+      for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) {
+        if (!PROSE_CONTRACT_FIELDS.has(ck)) boundContract[ck] = cv;
+      }
+      out[key] = boundContract;
+      continue;
+    }
+    out[key] = value;
   }
   return out;
+}
+
+/** Pure readonly probe of `package.json` verification scripts used ONLY when
+ * a slim `{ goal, spec }` input omits `checks` and `.cadence/config.json`
+ * declares no checks. Never executes commands or writes disk. */
+function probeRepositoryChecks(root: string): WorkflowCheck[] {
+  try {
+    const raw = readBounded(join(root, "package.json"), 64 * 1024);
+    if (!raw) return [];
+    const pkg = JSON.parse(
+      new TextDecoder("utf8", { fatal: true }).decode(raw),
+    ) as {
+      scripts?: Record<string, unknown>;
+    };
+    const scripts = pkg?.scripts;
+    if (!scripts || typeof scripts !== "object") return [];
+    const runner =
+      existsSync(join(root, "bun.lock")) || existsSync(join(root, "bun.lockb"))
+        ? "bun"
+        : "npm";
+    const candidates: [string, string][] = [
+      ["verify", `${runner} run verify`],
+      ["check", `${runner} run check`],
+      ["test", runner === "bun" ? "bun test" : "npm test"],
+      ["typecheck", `${runner} run typecheck`],
+    ];
+    for (const [name, command] of candidates) {
+      const script = scripts[name];
+      if (
+        typeof script === "string" &&
+        script.trim() &&
+        !/no test specified/iu.test(script)
+      ) {
+        return [{ name, command, tier: "fast" }];
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function isSlimSpecRequest(request: ProposalInput): boolean {
+  if (!("goal" in request)) return false;
+  const raw = request as unknown as Record<string, unknown>;
+  if (typeof raw.spec !== "string") return false;
+  if (
+    raw.design === undefined ||
+    raw.decisions === undefined ||
+    raw.acceptance === undefined ||
+    raw.assumptions === undefined ||
+    raw.setup === undefined ||
+    raw.baselineChecks === undefined ||
+    raw.checks === undefined ||
+    raw.delivery === undefined ||
+    raw.areas === undefined ||
+    raw.documents === undefined ||
+    raw.investigations === undefined ||
+    raw.policy === undefined ||
+    raw.installs !== undefined
+  )
+    return true;
+  if (
+    Array.isArray(raw.checks) &&
+    raw.checks.some((entry) => typeof entry === "string")
+  )
+    return true;
+  return false;
 }
 
 /** Reject any known secret, control char, URL credential or sensitive key
@@ -145,6 +264,8 @@ export interface WorkflowCommandOptions {
   consumedDesign?: { id: string; revision: number };
   /** Optional finished discuss-only design dismissed on delivery admission. */
   dismissedDesign?: { id: string; revision: number };
+  /** Optional submitted design answer snapshot to freeze onto the GoalContract. */
+  submittedDesign?: SubmittedDesignSnapshot;
   /** Validated on new admissions (never on receipt lookup), before persisting
    * records or registering work. */
   validateAdmission?(): void;
@@ -253,20 +374,56 @@ export class WorkflowQueries {
     return this.store.readProposal(id);
   }
 
+  private expandSlimDeliverPlan(
+    request: ProposalInput,
+    secrets: readonly string[],
+    submittedDesign?: SubmittedDesignSnapshot,
+  ): WorkflowPlan {
+    assertAgreementClean(request, secrets);
+    const raw = request as unknown as Record<string, unknown>;
+    const omittedChecks = raw.checks === undefined;
+    return workflowPlanInput(request, {
+      ...(submittedDesign ? { submittedDesign } : {}),
+      projectChecks: (extra) => {
+        const bound = projectChecks(this.store.cwd, extra);
+        if (bound.length || !omittedChecks) return bound;
+        return probeRepositoryChecks(this.store.cwd);
+      },
+    });
+  }
+
   /** Validate and construct an immutable execution agreement without writing
    * anything to disk yet (all field/policy/Git/syntax refusals stay effect-free). */
   private buildAgreement(
     commandId: string,
     request: ProposalInput,
     model: ChoiceVersion,
+    submittedDesign?: SubmittedDesignSnapshot,
   ) {
     this.store.floor();
     const secrets = this.store.secrets();
     let input: WorkflowPlan;
-    if ("goal" in request) input = request;
-    else {
+    let isContinuation = false;
+    let continuationHadContract = false;
+    if ("goal" in request) {
+      input = isSlimSpecRequest(request)
+        ? this.expandSlimDeliverPlan(request, secrets, submittedDesign)
+        : request;
+      if (input.continueFrom) {
+        isContinuation = true;
+        try {
+          continuationHadContract = Boolean(
+            sourceAgreement(this.store, input.continueFrom).plan.contract,
+          );
+        } catch {
+          continuationHadContract = false;
+        }
+      }
+    } else {
+      isContinuation = true;
       const { continueFrom, checks } = decodeContinuationInput(request);
       const original = sourceAgreement(this.store, continueFrom).plan;
+      continuationHadContract = Boolean(original.contract);
       const {
         agreementVersion: _version,
         runnerInputs: _runner,
@@ -355,7 +512,62 @@ export class WorkflowQueries {
             )
           : []),
     };
-    // Owner-bound links and the schema marker must also fit the stored plan.
+    // Freeze the immutable GoalContract before sealing the agreement digest.
+    // For continuations whose source predates `contract`, preserve exact term equality.
+    if (!isContinuation || continuationHadContract) {
+      const observedBranch =
+        plan.delivery === "local-merge"
+          ? (() => {
+              try {
+                return workflowObservation(this.store.cwd, plan).branch;
+              } catch {
+                return plan.contract?.targetBranch;
+              }
+            })()
+          : undefined;
+      const baseLimits = normalizeEpicLimits(
+        plan.limits ?? plan.contract?.limits,
+      );
+      const maxWorkers = config.concurrency?.maxWorkers;
+      const effectiveLimits =
+        maxWorkers !== undefined
+          ? {
+              ...baseLimits,
+              maxParallel: Math.min(baseLimits.maxParallel, maxWorkers),
+            }
+          : baseLimits;
+      const effectiveDesign = submittedDesign ?? plan.contract?.submittedDesign;
+      const fallbackSpec = clipBytes(
+        [
+          plan.design,
+          plan.acceptance ? `## Acceptance\n${plan.acceptance}` : "",
+          plan.decisions ? `## Non-Goals\n${plan.decisions}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+        32768,
+      );
+      const frozenContract = buildGoalContract({
+        goal: plan.goal,
+        spec: plan.spec ?? plan.contract?.spec ?? fallbackSpec,
+        delivery: plan.delivery,
+        installs: Boolean(plan.policy?.installs),
+        ...(observedBranch ? { targetBranch: observedBranch } : {}),
+        limits: effectiveLimits,
+        ...(plan.contract?.milestones?.length
+          ? { milestones: plan.contract.milestones }
+          : {}),
+        ...(plan.contract?.nonGoals?.length
+          ? { nonGoals: plan.contract.nonGoals }
+          : {}),
+        ...(effectiveDesign ? { submittedDesign: effectiveDesign } : {}),
+      });
+      plan.contract = frozenContract;
+      if (plan.limits !== undefined || maxWorkers !== undefined) {
+        plan.limits = effectiveLimits;
+      }
+    }
+    // Owner-bound links, frozen GoalContract and schema marker must fit the stored plan.
     canonicalJson(plan, WORKFLOW_LIMITS.bytes);
     // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
     // no expansion, redirection or command may run before admission.
@@ -554,15 +766,8 @@ export class WorkflowQueries {
     options: WorkflowCommandOptions = {},
   ): WorkbenchResult {
     if (r.action === "cancel") return this.cancel(commandId, epoch, r.runId);
-    if (r.action === "resume" || r.action === "rollback-wave") {
-      this.store.o.owner.lease.assert();
-      if (epoch !== this.store.o.owner.lease.registration.epoch)
-        throw new ContractError("stale");
-      throw new WorkflowRefusal(
-        "unavailable",
-        `${r.action} is not active for run ${r.runId}`,
-      );
-    }
+    if (r.action === "resume") return this.resume(commandId, epoch, r);
+    if (r.action === "rollback-wave") return this.rollback(commandId, epoch, r);
     if (!options.definite)
       return this.admit(
         commandId,
@@ -572,6 +777,7 @@ export class WorkflowQueries {
         options.consumedDesign,
         options.dismissedDesign,
         options.validateAdmission,
+        options.submittedDesign,
       );
     let effects = true;
     try {
@@ -588,6 +794,7 @@ export class WorkflowQueries {
         options.consumedDesign,
         options.dismissedDesign,
         options.validateAdmission,
+        options.submittedDesign,
       );
     } catch (error) {
       if (
@@ -605,6 +812,450 @@ export class WorkflowQueries {
       }
       throw error;
     }
+  }
+
+  /** Resolve an active circuit breaker on a paused rolling-wave run and resume
+   * execution in-place from `currentWave` (or retry/rollback/abort) without
+   * ever re-executing already-completed/merged waves. */
+  private resume(
+    commandId: string,
+    epoch: string,
+    r: Extract<WorkflowRequest, { action: "resume" }>,
+  ): WorkbenchResult {
+    this.store.current();
+    if (epoch !== this.store.o.owner.lease.registration.epoch)
+      throw new ContractError("stale");
+    const runId = decodeId(r.runId);
+    if (this.store.active.has(runId))
+      throw new WorkflowRefusal(
+        "conflict",
+        `Run ${runId} is currently active; wait for it to pause before resuming.`,
+      );
+    const statePath = this.store.path(runId, "state.json");
+    const stateSnap = this.store.files.read(statePath, RECORD_BYTES);
+    if (!stateSnap)
+      throw new WorkflowRefusal("unavailable", `Run ${runId} was not found.`);
+    const savedRun = decodeWorkflowRun(
+      parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
+    );
+    if (savedRun.id !== runId) throw new ContractError("corrupt-selected");
+    const ledger = readEpicLedger(this.store, runId);
+    if (!ledger)
+      throw new WorkflowRefusal(
+        "unavailable",
+        `Run ${runId} has no rolling-wave epic ledger.`,
+      );
+    if (savedRun.status !== "paused" && ledger.status !== "blocked")
+      throw new WorkflowRefusal(
+        "conflict",
+        `Run ${runId} is not paused (status: ${savedRun.status}).`,
+      );
+    const activeBreaker = ledger.activeBreaker;
+    if (!activeBreaker)
+      throw new WorkflowRefusal(
+        "conflict",
+        `Run ${runId} has no active circuit breaker to resolve.`,
+      );
+    if (activeBreaker.id !== r.breakerId)
+      throw new WorkflowRefusal(
+        "stale",
+        `Breaker id "${r.breakerId}" does not match active breaker "${activeBreaker.id}".`,
+      );
+    if (!activeBreaker.options.includes(r.decision))
+      throw new WorkflowRefusal(
+        "invalid",
+        `Decision "${r.decision}" is not allowed for breaker "${activeBreaker.id}" (allowed: ${activeBreaker.options.join(", ")}).`,
+      );
+
+    const resolvedBreaker = {
+      ...activeBreaker,
+      resolvedAt: Date.now(),
+      resolution: {
+        action: r.decision,
+        ...(r.note === undefined ? {} : { note: r.note }),
+        commandId: decodeId(commandId),
+      },
+    };
+    const nextLedger: EpicLedger = structuredClone(ledger);
+    const breakerWave = nextLedger.waves[activeBreaker.waveIndex];
+    if (breakerWave) breakerWave.breaker = resolvedBreaker;
+    nextLedger.activeBreaker = null;
+
+    const secrets = this.store.secrets();
+
+    if (r.decision === "abort") {
+      nextLedger.status = "canceled";
+      const persisted = saveEpicLedger(this.store, nextLedger);
+      const updatedRun = syncEpicStateFile(this.store, runId, persisted, {
+        status: "canceled",
+        phase: "finished",
+        notice: this.store.notice(
+          `Aborted at wave ${activeBreaker.waveIndex} per user decision on breaker ${activeBreaker.id}.${r.note ? ` Note: ${r.note}` : ""}`,
+        ),
+      });
+      this.store.o.onWorkflowChanged?.({
+        conversationId: updatedRun.execution?.version.conversation?.id,
+        runId,
+        immediate: true,
+      });
+      return {
+        kind: "workflow",
+        commandId,
+        response: {
+          type: "run",
+          run: this.reader.projectRun(updatedRun, secrets, false),
+        },
+      };
+    }
+
+    if (r.decision === "rollback-wave") {
+      const priorCompleted = activeBreaker.completedWaves.filter(
+        (idx) => idx < activeBreaker.waveIndex,
+      );
+      if (!priorCompleted.length)
+        throw new WorkflowRefusal(
+          "invalid",
+          "No completed wave checkpoint precedes the blocked wave to roll back to.",
+        );
+      const targetWave = Math.max(...priorCompleted);
+      validateRollbackTarget(this.store, runId, targetWave);
+      const persisted = saveEpicLedger(this.store, nextLedger);
+      return this.launchRollback(
+        commandId,
+        epoch,
+        runId,
+        targetWave,
+        savedRun,
+        stateSnap,
+        persisted,
+      );
+    }
+
+    // "resume" or "retry-wave": continue in-place from currentWave (never re-running completed waves).
+    const accepted = readAcceptedWorkflow(
+      this.store.files,
+      this.store.root,
+      runId,
+    );
+    const proposalId = accepted?.proposalId ?? runId;
+    const storedProposal = this.store.readProposal(proposalId);
+    const { execution, runtime, modelVersion } = this.resolveResumedContext(
+      storedProposal,
+      savedRun,
+      epoch,
+    );
+    const resumedProposal: WorkflowProposal = {
+      ...storedProposal,
+      epoch,
+      model: modelVersion,
+    };
+
+    if (r.decision === "retry-wave" && breakerWave) {
+      breakerWave.status = "pending";
+      breakerWave.retries = 0;
+      breakerWave.tasks = breakerWave.tasks.map((task) =>
+        task.state === "failed" || task.state === "blocked"
+          ? { ...task, state: "pending", retries: 0 }
+          : task,
+      );
+      nextLedger.currentWave = activeBreaker.waveIndex;
+    } else if (
+      r.decision === "resume" &&
+      breakerWave &&
+      activeBreaker.reason === "retry-limit"
+    ) {
+      breakerWave.retries = 0;
+      breakerWave.tasks = breakerWave.tasks.map((task) =>
+        task.state === "failed" || task.state === "blocked"
+          ? { ...task, state: "pending", retries: 0 }
+          : task,
+      );
+    }
+    nextLedger.status = "active";
+    const persistedLedger = saveEpicLedger(this.store, nextLedger);
+
+    // Prepare a fresh isolated delivery allocation on the target branch's latest HEAD
+    // so worktree paths and taskBranch never collide with pre-pause Wave 0 artifacts.
+    let freshDelivery: WorkflowRun["delivery"];
+    let declared: string | undefined;
+    const publicGoal = clipBytes(
+      sanitizeText(resumedProposal.plan.goal, secrets),
+      8192,
+    );
+    if (resumedProposal.plan.delivery === "local-merge") {
+      const source = workflowObservation(this.store.cwd, resumedProposal.plan);
+      const target = deliveryTarget(this.store.cwd, source);
+      freshDelivery = deliveryObservation(
+        { target },
+        this.store.worktreeRoot,
+        randomUUID(),
+        publicGoal,
+      );
+      if (sanitizeData(freshDelivery, secrets) !== canonicalJson(freshDelivery))
+        throw new ContractError("forbidden");
+    } else {
+      declared = contentsIdentity(
+        this.store.cwd,
+        workflowWrites(resumedProposal.plan),
+      );
+    }
+
+    const run: WorkflowRun = {
+      ...savedRun,
+      epoch,
+      execution,
+      ...(freshDelivery ? { delivery: freshDelivery } : {}),
+      status: "queued",
+      phase: "planning",
+      stage: "Prepare",
+      epic: sanitizeEpicProjection(persistedLedger, secrets),
+      notice: this.store.notice(
+        `Resuming wave ${persistedLedger.currentWave} (${r.decision} on breaker ${activeBreaker.id}).${r.note ? ` Note: ${r.note}` : ""}`,
+      ),
+    };
+    const abort = new AbortController();
+    let begin!: () => void;
+    let fail!: (error: unknown) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      begin = resolve;
+      fail = reject;
+    });
+    const live: Live = {
+      runtime,
+      execution,
+      run,
+      abort,
+      original: ready.then(() => this.onExecute(live, r)),
+      proposal: resumedProposal,
+      declared,
+      delivered: new Set(savedRun.changedFiles ?? []),
+      notes: [],
+      epic: persistedLedger,
+      routing: {},
+      verification: {},
+      knowledge: {},
+      landing: {},
+    };
+    if (live.run.delivery) {
+      live.landing.landed = this.merge.markLane(live.run.delivery);
+      live.delivery = new WorkflowDelivery(
+        live.run.delivery,
+        new RepositoryCoordination(
+          this.store.o.coordination,
+          this.store.cwd,
+          live.run.epoch,
+          live.run.id,
+          () => this.store.o.owner.lease.assert(),
+          () => this.store.o.owner.quarantine(),
+        ),
+        () => this.store.save(live),
+        {
+          recordCheckpoints: (entries) => {
+            this.store.persist(
+              this.store.path(live.run.id, "checkpoints.json"),
+              { checkpoints: entries },
+            );
+          },
+          recordBranchUpdate: (entry) => {
+            this.store.persist(
+              this.store.path(live.run.id, "branch-update.json"),
+              entry,
+            );
+          },
+          managedLinks: (cwd) => this.store.confirmedLinks(live, cwd),
+        },
+      );
+    }
+
+    this.store.active.set(runId, live);
+    try {
+      this.store.o.owner.trackConversation(live.original, () =>
+        abort.abort({ source: "service", reason: "stop", target: runId }),
+      );
+    } catch (error) {
+      this.store.active.delete(runId);
+      fail(error);
+      void live.original.catch(() => {});
+      throw error;
+    }
+    try {
+      live.file = this.store.write(statePath, run, stateSnap);
+    } catch (error) {
+      this.store.active.delete(runId);
+      abort.abort();
+      begin();
+      throw error;
+    }
+    this.store.notifyChanged(live);
+    begin();
+    return {
+      kind: "workflow",
+      commandId,
+      response: {
+        type: "run",
+        run: this.reader.projectRun(run, secrets, true),
+      },
+    };
+  }
+
+  /** Trigger a lease-protected per-wave rollback on a paused/settled Epic run. */
+  private rollback(
+    commandId: string,
+    epoch: string,
+    r: Extract<WorkflowRequest, { action: "rollback-wave" }>,
+  ): WorkbenchResult {
+    this.store.current();
+    if (epoch !== this.store.o.owner.lease.registration.epoch)
+      throw new ContractError("stale");
+    const runId = decodeId(r.runId);
+    const { ledger } = validateRollbackTarget(this.store, runId, r.waveIndex);
+    const statePath = this.store.path(runId, "state.json");
+    const stateSnap = this.store.files.read(statePath, RECORD_BYTES);
+    if (!stateSnap)
+      throw new WorkflowRefusal("unavailable", `Run ${runId} was not found.`);
+    const savedRun = decodeWorkflowRun(
+      parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
+    );
+    if (savedRun.id !== runId) throw new ContractError("corrupt-selected");
+    return this.launchRollback(
+      commandId,
+      epoch,
+      runId,
+      r.waveIndex,
+      savedRun,
+      stateSnap,
+      ledger,
+    );
+  }
+
+  private launchRollback(
+    commandId: string,
+    epoch: string,
+    runId: string,
+    waveIndex: number,
+    savedRun: WorkflowRun,
+    stateSnap: NonNullable<ReturnType<WorkflowStore["files"]["read"]>>,
+    ledger: EpicLedger,
+  ): WorkbenchResult {
+    const secrets = this.store.secrets();
+    const execution: ExecutionContext = savedRun.execution ?? {
+      cwd: this.store.cwd,
+      checkoutRoot: this.store.cwd,
+      model: null,
+      version: {
+        epoch,
+        accessGeneration: 1,
+        configRev: 1,
+        catalogId: randomUUID(),
+      },
+    };
+    const run: WorkflowRun = {
+      ...savedRun,
+      epoch,
+      status: "running",
+      phase: "integrating",
+      epic: sanitizeEpicProjection(ledger, secrets),
+      notice: this.store.notice(
+        `Rolling back to wave ${waveIndex} checkpoint.`,
+      ),
+    };
+    const abort = new AbortController();
+    let begin!: () => void;
+    let fail!: (error: unknown) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      begin = resolve;
+      fail = reject;
+    });
+    const request: Extract<WorkflowRequest, { action: "rollback-wave" }> = {
+      action: "rollback-wave",
+      runId,
+      waveIndex,
+    };
+    const live: Live = {
+      runtime: undefined as unknown as WorkerRuntime,
+      execution,
+      run,
+      abort,
+      original: ready.then(() => this.onExecute(live, request)),
+      delivered: new Set(savedRun.changedFiles ?? []),
+      notes: [],
+      epic: ledger,
+      routing: {},
+      verification: {},
+      knowledge: {},
+      landing: {},
+    };
+    this.store.active.set(runId, live);
+    try {
+      this.store.o.owner.trackConversation(live.original, () =>
+        abort.abort({ source: "service", reason: "stop", target: runId }),
+      );
+    } catch (error) {
+      this.store.active.delete(runId);
+      fail(error);
+      void live.original.catch(() => {});
+      throw error;
+    }
+    try {
+      live.file = this.store.write(
+        this.store.path(runId, "state.json"),
+        run,
+        stateSnap,
+      );
+    } catch (error) {
+      this.store.active.delete(runId);
+      abort.abort();
+      begin();
+      throw error;
+    }
+    this.store.notifyChanged(live);
+    begin();
+    return {
+      kind: "workflow",
+      commandId,
+      response: {
+        type: "run",
+        run: this.reader.projectRun(run, secrets, true),
+      },
+    };
+  }
+
+  /** Capture a valid model/execution context for in-place resume, supporting
+   * both same-epoch resume and cross-restart resume on a new owner epoch. */
+  private resolveResumedContext(
+    storedProposal: WorkflowProposal,
+    savedRun: WorkflowRun,
+    epoch: string,
+  ): {
+    execution: ExecutionContext;
+    runtime: WorkerRuntime;
+    modelVersion: ChoiceVersion;
+  } {
+    let modelVersion: ChoiceVersion = storedProposal.model;
+    if (modelVersion.epoch !== epoch && this.store.o.choice?.snapshot) {
+      const snap = this.store.o.choice.snapshot();
+      modelVersion = {
+        ...snap.version,
+        ...(modelVersion.conversation
+          ? { conversation: modelVersion.conversation }
+          : {}),
+      };
+    }
+    let execution: ExecutionContext;
+    try {
+      execution = this.store.contexts.capture(modelVersion);
+    } catch {
+      if (!savedRun.execution?.model) throw new ContractError("stale");
+      execution = {
+        ...savedRun.execution,
+        version: { ...savedRun.execution.version, epoch },
+      };
+    }
+    if (!execution.model) throw new ContractError("stale");
+    const runtime = unattendedRuntime(
+      this.store.o.models.workerSettings(execution.cwd, execution.model),
+    );
+    return { execution, runtime, modelVersion };
   }
 
   /** Any earlier record of this command identity makes a refusal uncertain:
@@ -629,6 +1280,7 @@ export class WorkflowQueries {
     consumedDesign?: { id: string; revision: number },
     dismissedDesign?: { id: string; revision: number },
     validateAdmission?: () => void,
+    submittedDesign?: SubmittedDesignSnapshot,
   ): WorkbenchResult {
     this.store.current();
     if (epoch !== this.store.o.owner.lease.registration.epoch)
@@ -648,7 +1300,16 @@ export class WorkflowQueries {
               clipBytes(sanitizeText(q, secrets), 8192),
             ),
           }
-        : r;
+        : r.action === "deliver" && isSlimSpecRequest(r.plan)
+          ? {
+              ...r,
+              plan: this.expandSlimDeliverPlan(
+                r.plan,
+                secrets,
+                submittedDesign,
+              ),
+            }
+          : r;
     // A receipt lookup observes the same admitted original, never starts it again.
     const acceptedPath = this.store.path(commandId, "accepted.json");
     const prior = this.store.files.read(acceptedPath, RECORD_BYTES);
@@ -691,7 +1352,12 @@ export class WorkflowQueries {
           "conflict",
           "This conversation already has an active delivery queued or running. Wait for it to finish or start a separate conversation for another task.",
         );
-      const built = this.buildAgreement(commandId, request.plan, request.model);
+      const built = this.buildAgreement(
+        commandId,
+        request.plan,
+        request.model,
+        submittedDesign,
+      );
       proposal = built.proposal;
       runtime = built.runtime;
       seed = built.seed;

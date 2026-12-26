@@ -10,17 +10,24 @@
  * as completed settlement. Interactive recovery uses target-scoped, snapshot-
  * bound `ScopedGrant` values rather than broad boolean flags. */
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, opendirSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { canonicalAmbientRoot } from "../workspace.ts";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { canonicalAmbientRoot, withinWorkspace } from "../workspace.ts";
 import {
   ContractError,
   closed,
   decodeId,
   integer,
+  parseWireJson,
   text,
 } from "./contracts/core.ts";
+import {
+  decodeEpicLedger,
+  type EpicLedger,
+  epicCheckpointRef,
+} from "./contracts/epic.ts";
+import { decodeWorkflowRun, type WorkflowRun } from "./contracts/workflow.ts";
 import {
   decodeOwnerConfig,
   decodeRegistration,
@@ -66,7 +73,10 @@ import {
   type ProjectDeliveryEpoch,
   projectDeliveryResourceEpochs,
   recoverDeliveryResources,
+  worktreeIdentity,
 } from "./repository-coordination.ts";
+import { gitAnswer, gitRead } from "./workflow-git.ts";
+import { parseWorktrees } from "./workflow-landing.ts";
 
 export type HealBlock =
   /** The user's decision applies to the observed holder, not its replacement. */
@@ -2405,8 +2415,16 @@ export async function healProjectAt(
     options.expectedSnapshotDigest !== analysis.fullDigest
   )
     return healChangedHolder;
-  if (analysis.kind === "clean")
-    return hasGrants ? healChangedHolder : { kind: "heal", status: "clean" };
+  if (analysis.kind === "clean") {
+    if (hasGrants) return healChangedHolder;
+    if (!scoped) {
+      const waveHeal = await healOrphanWaveWorktrees(c, root, {
+        authority: options.authority,
+      });
+      if (waveHeal.outcome.status !== "clean") return waveHeal.outcome;
+    }
+    return { kind: "heal", status: "clean" };
+  }
   if (analysis.kind === "conflict") {
     return {
       kind: "heal",
@@ -2923,6 +2941,21 @@ export async function healProjectAt(
     if (!totalStoppedWorkers) actions.add("removed-temporaries");
   }
 
+  // After dead-owner locks and workers are settled, clean provably orphaned
+  // wave/epic worktrees (leaving user-retained diagnostic worktrees untouched).
+  if (!scoped) {
+    const orphanHeal = executeOrphanWaveWorktreeCleanup(c, p, {
+      authority,
+      recordLog: false,
+    });
+    if (orphanHeal.outcome.status === "blocked") {
+      return orphanHeal.outcome;
+    }
+    if (orphanHeal.removed.length > 0 || orphanHeal.pruned) {
+      actions.add("removed-temporaries");
+    }
+  }
+
   if (!actions.size) return { kind: "heal", status: "clean" };
   return {
     kind: "heal",
@@ -3082,6 +3115,742 @@ export async function healProject(
   });
   if (registry.status === "blocked") return registry;
   return healProjectAt(c, c.store.root, options);
+}
+
+export interface OrphanWaveWorktree {
+  path: string;
+  runId: string | null;
+  epicId: string | null;
+  kind: "integration" | "task" | "prunable";
+  identity: string;
+  reason: string;
+}
+
+export interface WaveCheckpointCheck {
+  runId: string;
+  epicId: string;
+  waveIndex: number;
+  ref: string;
+  expectedOid: string;
+  observedOid: string | null;
+  valid: boolean;
+}
+
+export interface OrphanWaveWorktreeInspection {
+  outcome: InspectOutcome;
+  orphans: readonly OrphanWaveWorktree[];
+  retained: readonly string[];
+  checkpoints: readonly WaveCheckpointCheck[];
+  snapshotDigest: string;
+}
+
+export interface OrphanWaveWorktreeHealResult {
+  outcome: HealExecutionOutcome;
+  removed: readonly string[];
+  retained: readonly string[];
+  checkpoints: readonly WaveCheckpointCheck[];
+  pruned: boolean;
+}
+
+const WAVE_RECORD_BYTES = 384 * 1024;
+const ACTIVE_WAVE_STATES = new Set([
+  "planning",
+  "executing",
+  "integrating",
+  "verifying",
+]);
+
+function waveWorktreeBase(c: ServiceCoordination, p: ProjectFiles): string {
+  return join(c.stateHome, "cadence-worktrees-v1", basename(p.privateRoot));
+}
+
+function safeSubdirNames(dirPath: string): string[] {
+  const out: string[] = [];
+  let dir: ReturnType<typeof opendirSync>;
+  try {
+    dir = opendirSync(dirPath);
+  } catch {
+    return out;
+  }
+  try {
+    for (let e = dir.readSync(); e; e = dir.readSync()) {
+      if (e.isDirectory()) out.push(e.name);
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return out.sort();
+}
+
+function computeWaveWorktreeIdentity(wtPath: string): string | null {
+  try {
+    const st = lstatSync(wtPath, { bigint: true });
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    try {
+      return `wt:${worktreeIdentity(wtPath)}`;
+    } catch {
+      return `dir:${st.dev}:${st.ino}:${st.mode}:${st.ctimeNs}:${st.mtimeNs}`;
+    }
+  } catch {
+    return null;
+  }
+}
+
+interface AnalyzedWaveWorktrees {
+  hasGitRepo: boolean;
+  worktreeBase: string;
+  orphans: OrphanWaveWorktree[];
+  retained: string[];
+  checkpoints: WaveCheckpointCheck[];
+  registeredPaths: Set<string>;
+  snapshotDigest: string;
+}
+
+/** Readonly scan of committed wave checkpoint refs and orphan vs user-retained
+ * wave worktrees strictly under `<stateHome>/cadence-worktrees-v1/<projectHash>/`. */
+function analyzeWaveWorktrees(
+  c: ServiceCoordination,
+  p: ProjectFiles,
+): AnalyzedWaveWorktrees {
+  const worktreeBase = waveWorktreeBase(c, p);
+  const runsDir = join(p.service, "workflows-v1", "runs");
+  const hasWorktreeBase = existsSync(worktreeBase);
+  const runIds = existsSync(runsDir)
+    ? safeSubdirNames(runsDir).filter((name) => {
+        try {
+          decodeId(name);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+    : [];
+
+  if (!hasWorktreeBase && runIds.length === 0) {
+    return {
+      hasGitRepo: false,
+      worktreeBase,
+      orphans: [],
+      retained: [],
+      checkpoints: [],
+      registeredPaths: new Set(),
+      snapshotDigest: hash(encoded(["wave-worktrees", p.root, []])),
+    };
+  }
+
+  let hasGitRepo = false;
+  if (existsSync(p.root)) {
+    try {
+      hasGitRepo =
+        gitAnswer(p.root, ["rev-parse", "--git-common-dir"]) !== null;
+    } catch {
+      hasGitRepo = false;
+    }
+  }
+
+  const checkpoints: WaveCheckpointCheck[] = [];
+  const retainedPaths = new Set<string>();
+  const orphanRunReasons = new Map<
+    string,
+    { runId: string; epicId: string | null; reason: string }
+  >();
+  const knownWorktreeRoots = new Map<
+    string,
+    { runId: string; epicId: string | null; retained: boolean; reason: string }
+  >();
+
+  for (const runId of runIds) {
+    const runDir = join(runsDir, runId);
+    let run: WorkflowRun | undefined;
+    try {
+      const stateSnap = c.files.read(
+        join(runDir, "state.json"),
+        WAVE_RECORD_BYTES,
+      );
+      if (stateSnap) {
+        run = decodeWorkflowRun(
+          parseWireJson(stateSnap.bytes.toString("utf8"), WAVE_RECORD_BYTES),
+        );
+      }
+    } catch {
+      /* Corrupt state.json leaves any worktree untouched. */
+    }
+    let epic: EpicLedger | undefined;
+    try {
+      const epicSnap = c.files.read(
+        join(runDir, "epic.json"),
+        WAVE_RECORD_BYTES,
+      );
+      if (epicSnap) {
+        epic = decodeEpicLedger(
+          parseWireJson(epicSnap.bytes.toString("utf8"), WAVE_RECORD_BYTES),
+        );
+      }
+    } catch {
+      /* Corrupt epic.json leaves any worktree untouched. */
+    }
+
+    if (epic && hasGitRepo) {
+      for (const wave of epic.waves) {
+        if (
+          (wave.status === "merged" || wave.status === "done") &&
+          wave.checkpointCommit &&
+          wave.checkpointRef
+        ) {
+          const expectedRef = epicCheckpointRef(epic.epicId, wave.index);
+          let observedOid: string | null = null;
+          if (wave.checkpointRef === expectedRef) {
+            try {
+              observedOid =
+                gitAnswer(p.root, [
+                  "rev-parse",
+                  "--verify",
+                  "--quiet",
+                  `${wave.checkpointRef}^{commit}`,
+                ])?.trim() ?? null;
+            } catch {
+              observedOid = null;
+            }
+          }
+          checkpoints.push({
+            runId,
+            epicId: epic.epicId,
+            waveIndex: wave.index,
+            ref: wave.checkpointRef,
+            expectedOid: wave.checkpointCommit,
+            observedOid,
+            valid:
+              wave.checkpointRef === expectedRef &&
+              observedOid === wave.checkpointCommit,
+          });
+        }
+      }
+    }
+
+    const isInterruptedEpic = Boolean(
+      epic &&
+        (run?.status === "queued" ||
+          run?.status === "running" ||
+          run?.status === "paused" ||
+          (run && run.phase !== "finished") ||
+          epic.status === "blocked" ||
+          epic.waves.some(
+            (w) => ACTIVE_WAVE_STATES.has(w.status) || w.status === "blocked",
+          )),
+    );
+
+    const isUserRetained = Boolean(
+      run &&
+        !isInterruptedEpic &&
+        run.phase === "finished" &&
+        ["completed", "failed", "canceled", "unknown"].includes(run.status) &&
+        (run.delivery?.cleanup.status === "retained" ||
+          run.delivery?.workspace?.state === "retained" ||
+          run.delivery?.integration.status === "branch"),
+    );
+
+    const recordRunPath = (
+      wtPath: string,
+      preparing: boolean,
+      isRetained: boolean,
+      reason: string,
+    ) => {
+      if (!withinWorkspace(worktreeBase, wtPath) || wtPath === worktreeBase)
+        return;
+      if (isRetained) {
+        retainedPaths.add(wtPath);
+        knownWorktreeRoots.set(wtPath, {
+          runId,
+          epicId: epic?.epicId ?? null,
+          retained: true,
+          reason: "user-retained diagnostic or continuation worktree",
+        });
+      } else if (isInterruptedEpic || preparing) {
+        orphanRunReasons.set(wtPath, {
+          runId,
+          epicId: epic?.epicId ?? null,
+          reason,
+        });
+        knownWorktreeRoots.set(wtPath, {
+          runId,
+          epicId: epic?.epicId ?? null,
+          retained: false,
+          reason,
+        });
+      } else {
+        knownWorktreeRoots.set(wtPath, {
+          runId,
+          epicId: epic?.epicId ?? null,
+          retained: true,
+          reason: "tracked run worktree",
+        });
+        retainedPaths.add(wtPath);
+      }
+    };
+
+    if (run?.delivery) {
+      const ws = run.delivery.workspace;
+      const preparing =
+        ws?.state === "preparing" || run.delivery.cleanup.status === "pending";
+      recordRunPath(
+        run.delivery.worktreeRoot,
+        preparing,
+        isUserRetained,
+        isInterruptedEpic
+          ? "abandoned integration worktree from interrupted wave"
+          : "unfinished worktree preparation before crash",
+      );
+      for (const art of run.delivery.artifacts ?? []) {
+        recordRunPath(
+          art.path,
+          art.state === "preparing" || art.state === "ready",
+          isUserRetained && art.state === "retained",
+          isInterruptedEpic
+            ? `abandoned wave task worktree (${art.id})`
+            : `unfinished task worktree (${art.id})`,
+        );
+      }
+    }
+    if (epic) {
+      for (const wave of epic.waves) {
+        for (const task of wave.tasks) {
+          if (task.worktreePath) {
+            recordRunPath(
+              task.worktreePath,
+              true,
+              false,
+              `abandoned epic wave ${wave.index} task worktree (${task.id})`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const registeredPaths = new Set<string>();
+  const orphans: OrphanWaveWorktree[] = [];
+  const orphanPathsSeen = new Set<string>();
+  const retained: string[] = [];
+  const retainedSeen = new Set<string>();
+
+  const noteRetained = (wtPath: string) => {
+    if (!retainedSeen.has(wtPath)) {
+      retainedSeen.add(wtPath);
+      retained.push(wtPath);
+    }
+  };
+
+  const considerCandidate = (
+    wtPath: string,
+    kind: OrphanWaveWorktree["kind"],
+    prunable = false,
+  ) => {
+    if (!withinWorkspace(worktreeBase, wtPath) || wtPath === worktreeBase)
+      return;
+    if (orphanPathsSeen.has(wtPath)) return;
+    if (
+      retainedPaths.has(wtPath) ||
+      existsSync(join(wtPath, ".cadence-retain"))
+    ) {
+      noteRetained(wtPath);
+      return;
+    }
+    if (prunable) {
+      orphanPathsSeen.add(wtPath);
+      const meta = orphanRunReasons.get(wtPath);
+      orphans.push({
+        path: wtPath,
+        runId: meta?.runId ?? null,
+        epicId: meta?.epicId ?? null,
+        kind: "prunable",
+        identity: `prunable:${wtPath}`,
+        reason: meta?.reason ?? "prunable git worktree entry",
+      });
+      return;
+    }
+    const identity = computeWaveWorktreeIdentity(wtPath);
+    if (!identity) return; // Symlink or vanished: never remove symlinks.
+    const orphanMeta = orphanRunReasons.get(wtPath);
+    const known = knownWorktreeRoots.get(wtPath);
+    if (orphanMeta) {
+      orphanPathsSeen.add(wtPath);
+      orphans.push({
+        path: wtPath,
+        runId: orphanMeta.runId,
+        epicId: orphanMeta.epicId,
+        kind,
+        identity,
+        reason: orphanMeta.reason,
+      });
+      return;
+    }
+    if (!known) {
+      // Unreferenced worktree directory strictly inside cadence-worktrees-v1/<projectHash>/.
+      orphanPathsSeen.add(wtPath);
+      orphans.push({
+        path: wtPath,
+        runId: null,
+        epicId: null,
+        kind,
+        identity,
+        reason: "unreferenced orphaned worktree directory",
+      });
+    }
+  };
+
+  if (hasGitRepo) {
+    try {
+      const output = gitRead(p.root, ["worktree", "list", "--porcelain", "-z"]);
+      for (const tree of parseWorktrees(output)) {
+        if (
+          !withinWorkspace(worktreeBase, tree.path) ||
+          tree.path === worktreeBase
+        )
+          continue;
+        registeredPaths.add(tree.path);
+        const rel = relative(worktreeBase, tree.path);
+        const kind: OrphanWaveWorktree["kind"] = tree.prunable
+          ? "prunable"
+          : rel.includes("/tasks/") || rel.includes("\\tasks\\")
+            ? "task"
+            : "integration";
+        considerCandidate(tree.path, kind, tree.prunable);
+      }
+    } catch {
+      /* Non-fatal if git worktree listing fails on damaged repo. */
+    }
+  }
+
+  if (hasWorktreeBase) {
+    for (const runFolder of safeSubdirNames(worktreeBase)) {
+      const runHome = join(worktreeBase, runFolder);
+      const integration = join(runHome, "integration");
+      if (existsSync(integration)) {
+        considerCandidate(integration, "integration", false);
+      }
+      const tasksDir = join(runHome, "tasks");
+      if (existsSync(tasksDir)) {
+        for (const taskDir of safeSubdirNames(tasksDir)) {
+          considerCandidate(join(tasksDir, taskDir), "task", false);
+        }
+      }
+    }
+  }
+
+  orphans.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  retained.sort();
+  checkpoints.sort((a, b) =>
+    a.runId !== b.runId
+      ? a.runId < b.runId
+        ? -1
+        : 1
+      : a.waveIndex - b.waveIndex,
+  );
+  const snapshotDigest = hash(
+    encoded([
+      "wave-worktrees",
+      p.root,
+      orphans.map((o) => [o.path, o.identity]),
+      checkpoints.map((cp) => [
+        cp.ref,
+        cp.expectedOid,
+        cp.observedOid,
+        cp.valid,
+      ]),
+    ]),
+  );
+  return {
+    hasGitRepo,
+    worktreeBase,
+    orphans,
+    retained,
+    checkpoints,
+    registeredPaths,
+    snapshotDigest,
+  };
+}
+
+function pruneEmptyWaveParents(target: string, stopAt: string): void {
+  for (
+    let dir = dirname(target);
+    dir !== stopAt && withinWorkspace(stopAt, dir);
+    dir = dirname(dir)
+  ) {
+    try {
+      rmdirSync(dir);
+    } catch {
+      break;
+    }
+  }
+}
+
+function executeOrphanWaveWorktreeCleanup(
+  c: ServiceCoordination,
+  p: ProjectFiles,
+  options: {
+    authority?: AuthorityGuard;
+    expectedSnapshotDigest?: string;
+    recordLog: boolean;
+  },
+): OrphanWaveWorktreeHealResult {
+  const checkAuthority = () =>
+    !options.authority || options.authority.assertCurrent();
+  if (!checkAuthority()) {
+    return {
+      outcome: healChangedHolder,
+      removed: [],
+      retained: [],
+      checkpoints: [],
+      pruned: false,
+    };
+  }
+  const analyzed = analyzeWaveWorktrees(c, p);
+  if (
+    options.expectedSnapshotDigest &&
+    options.expectedSnapshotDigest !== analyzed.snapshotDigest
+  ) {
+    return {
+      outcome: healChangedHolder,
+      removed: [],
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      pruned: false,
+    };
+  }
+  const badCheckpoint = analyzed.checkpoints.find((cp) => !cp.valid);
+  if (badCheckpoint) {
+    return {
+      outcome: {
+        kind: "heal",
+        status: "blocked",
+        reason: "state-conflict",
+        pid: null,
+        detail: `Committed wave checkpoint ${badCheckpoint.ref} integrity check failed (expected ${badCheckpoint.expectedOid.slice(0, 12)}, observed ${badCheckpoint.observedOid ? badCheckpoint.observedOid.slice(0, 12) : "missing"}).`,
+      },
+      removed: [],
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      pruned: false,
+    };
+  }
+  if (!analyzed.orphans.length) {
+    return {
+      outcome: { kind: "heal", status: "clean" },
+      removed: [],
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      pruned: false,
+    };
+  }
+
+  const removed: string[] = [];
+  let pruned = false;
+  for (const orphan of analyzed.orphans) {
+    if (!checkAuthority()) {
+      return {
+        outcome: healChangedHolder,
+        removed,
+        retained: analyzed.retained,
+        checkpoints: analyzed.checkpoints,
+        pruned,
+      };
+    }
+    if (
+      !withinWorkspace(analyzed.worktreeBase, orphan.path) ||
+      orphan.path === analyzed.worktreeBase
+    )
+      continue;
+    if (orphan.kind === "prunable") {
+      pruned = true;
+      removed.push(orphan.path);
+      continue;
+    }
+    const currentId = computeWaveWorktreeIdentity(orphan.path);
+    if (currentId !== orphan.identity) {
+      return {
+        outcome: healChangedHolder,
+        removed,
+        retained: analyzed.retained,
+        checkpoints: analyzed.checkpoints,
+        pruned,
+      };
+    }
+    if (analyzed.hasGitRepo && analyzed.registeredPaths.has(orphan.path)) {
+      try {
+        gitRead(p.root, ["worktree", "remove", "--force", orphan.path]);
+      } catch {
+        /* Fallback below removes broken worktree dir and prunes git admin entry. */
+      }
+    }
+    if (existsSync(orphan.path)) {
+      const st = lstatSync(orphan.path);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        rmSync(orphan.path, { recursive: true, force: true });
+      }
+    }
+    pruneEmptyWaveParents(orphan.path, analyzed.worktreeBase);
+    removed.push(orphan.path);
+  }
+  if (analyzed.hasGitRepo && (removed.length > 0 || pruned)) {
+    try {
+      gitRead(p.root, ["worktree", "prune"]);
+      pruned = true;
+    } catch {
+      /* Prune failure is non-fatal once orphan directories are gone. */
+    }
+  }
+  if (!removed.length && !pruned) {
+    return {
+      outcome: { kind: "heal", status: "clean" },
+      removed,
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      pruned,
+    };
+  }
+  const log = new RecoveryLog(c.files);
+  const event = options.recordLog
+    ? log.record({
+        scope: "project",
+        path: p.root,
+        cause: "crash",
+        actions: ["removed-temporaries"],
+        workers: 0,
+        archive: null,
+      })
+    : ({
+        schema: "cadence-recovery-event/1",
+        id: randomUUID(),
+        at: Date.now(),
+        scope: "project",
+        path: p.root,
+        cause: "crash",
+        actions: ["removed-temporaries"],
+        workers: 0,
+        archive: null,
+      } as RecoveryEvent);
+  return {
+    outcome: { kind: "heal", status: "healed", event },
+    removed,
+    retained: analyzed.retained,
+    checkpoints: analyzed.checkpoints,
+    pruned,
+  };
+}
+
+/** Readonly inspection of orphaned wave/epic worktrees and committed wave
+ * checkpoint integrity. Never deletes files, prunes Git, or signals processes. */
+export async function inspectOrphanWaveWorktrees(
+  c: ServiceCoordination,
+  root = c.store.root,
+  options: InspectOptions = {},
+): Promise<OrphanWaveWorktreeInspection> {
+  const ownerStatus = await inspectProjectAt(c, root, options);
+  const p = projectFiles(c, root);
+  if (ownerStatus.status === "live" || ownerStatus.status === "blocked") {
+    return {
+      outcome: ownerStatus,
+      orphans: [],
+      retained: [],
+      checkpoints: [],
+      snapshotDigest:
+        ownerStatus.status === "blocked" ? ownerStatus.snapshotDigest : "",
+    };
+  }
+  const analyzed = analyzeWaveWorktrees(c, p);
+  const badCheckpoint = analyzed.checkpoints.find((cp) => !cp.valid);
+  if (badCheckpoint) {
+    const detail = `Committed wave checkpoint ${badCheckpoint.ref} integrity check failed (expected ${badCheckpoint.expectedOid.slice(0, 12)}, observed ${badCheckpoint.observedOid ? badCheckpoint.observedOid.slice(0, 12) : "missing"}).`;
+    return {
+      outcome: blockedInspect(
+        [
+          {
+            key: `project-owner:${badCheckpoint.runId}`,
+            scope: "project",
+            root,
+            reason: "state-conflict",
+            action: null,
+            epoch: null,
+            pid: null,
+            snapshotDigest: analyzed.snapshotDigest,
+            detail,
+          },
+        ],
+        analyzed.snapshotDigest,
+      ),
+      orphans: analyzed.orphans,
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      snapshotDigest: analyzed.snapshotDigest,
+    };
+  }
+  if (!analyzed.orphans.length) {
+    return {
+      outcome: { kind: "inspect", status: "clean" },
+      orphans: [],
+      retained: analyzed.retained,
+      checkpoints: analyzed.checkpoints,
+      snapshotDigest: analyzed.snapshotDigest,
+    };
+  }
+  return {
+    outcome: {
+      kind: "inspect",
+      status: "reclaimable",
+      cause: "crash",
+      workers: 0,
+      epoch: ownerStatus.status === "reclaimable" ? ownerStatus.epoch : null,
+    },
+    orphans: analyzed.orphans,
+    retained: analyzed.retained,
+    checkpoints: analyzed.checkpoints,
+    snapshotDigest: analyzed.snapshotDigest,
+  };
+}
+
+/** Crash-safe cleanup of provably orphaned/abandoned wave worktrees. Refuses
+ * whenever a live or blocked owner exists, leaves user-retained diagnostic
+ * worktrees untouched, verifies exact worktree identity before removal, and
+ * verifies committed wave checkpoint integrity. */
+export async function healOrphanWaveWorktrees(
+  c: ServiceCoordination,
+  root = c.store.root,
+  options: HealOptions = {},
+): Promise<OrphanWaveWorktreeHealResult> {
+  const ownerStatus = await inspectProjectAt(c, root, options);
+  if (ownerStatus.status === "live") {
+    return {
+      outcome: { kind: "heal", status: "live", epoch: ownerStatus.epoch },
+      removed: [],
+      retained: [],
+      checkpoints: [],
+      pruned: false,
+    };
+  }
+  if (ownerStatus.status === "blocked") {
+    return {
+      outcome: {
+        kind: "heal",
+        status: "blocked",
+        reason: ownerStatus.reason,
+        pid: ownerStatus.pid,
+        ...(ownerStatus.host ? { host: ownerStatus.host } : {}),
+        ...(ownerStatus.primary.detail
+          ? { detail: ownerStatus.primary.detail }
+          : {}),
+      },
+      removed: [],
+      retained: [],
+      checkpoints: [],
+      pruned: false,
+    };
+  }
+  const p = projectFiles(c, root);
+  return executeOrphanWaveWorktreeCleanup(c, p, {
+    authority: options.authority,
+    expectedSnapshotDigest: options.expectedSnapshotDigest,
+    recordLog: true,
+  });
 }
 
 interface GatewayLock extends Partial<ProcessMark> {
