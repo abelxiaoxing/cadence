@@ -601,9 +601,125 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       expect(rolledLedger.waves[1].checkpointCommit).toBeNull();
       expect(rolledLedger.waves[1].checkpointRef).toBeNull();
       expect(rolledLedger.waves[1].tasks).toEqual([]);
+      expect(rolledLedger.activeBreaker).not.toBeNull();
+      expect(rolledLedger.activeBreaker?.waveIndex).toBe(1);
+      expect(rolledLedger.activeBreaker?.completedWaves).toEqual([0]);
+
+      // 5. Resuming directly after rollback-wave executes Wave 1 cleanly without re-running Wave 0!
+      restarted.workflows.command(randomUUID(), restarted.epoch, {
+        action: "resume",
+        runId,
+        breakerId: rolledLedger.activeBreaker!.id,
+        decision: "resume",
+      });
+      await restarted.workflows.join(runId);
+
+      expect(executedWaves).toEqual([1, 1]); // Wave 1 ran twice (post-crash + post-rollback); Wave 0 NEVER ran
+      const reCompleted = readEpicLedger(restarted.workflows.store, runId)!;
+      expect(reCompleted.status).toBe("completed");
+      expect(reCompleted.activeBreaker).toBeNull();
+      expect(reCompleted.waves[1].status).toBe("done");
+      expect(existsSync(join(repo.root, "wave1.txt"))).toBe(true);
+      expect(repo.git("rev-parse", "refs/heads/main")).toBe(
+        reCompleted.waves[1].checkpointCommit,
+      );
     } finally {
       restarted.lease.release();
     }
+  });
+
+  it("preserves user-retained continuation worktrees for failed 1-wave deliveries that carry epic.json with blocked wave", async () => {
+    const repo = initGitRepo();
+    const failedRunId = randomUUID();
+    const initial = createWorkflows(repo.coordination, repo.root, 31484);
+
+    const retainedWt = join(repo.worktreeBase, failedRunId, "integration");
+    mkdirSync(join(repo.worktreeBase, failedRunId), { recursive: true });
+    repo.git("worktree", "add", "--detach", retainedWt, repo.wave0Commit);
+    writeFileSync(
+      join(retainedWt, "partial-work.ts"),
+      "export const wip = 1;\n",
+    );
+
+    const contract = buildGoalContract({
+      goal: "Single-wave task that failed and retained continuation worktree",
+      spec: "Update one file.",
+      delivery: "local-merge",
+      targetBranch: "refs/heads/main",
+    });
+    const failedLedger = createInitialEpicLedger({
+      runId: failedRunId,
+      contract,
+      targetBranch: "refs/heads/main",
+      baseCommit: repo.wave0Commit,
+    });
+    failedLedger.status = "failed";
+    failedLedger.waves[0].status = "blocked";
+    saveEpicLedger(initial.workflows.store, failedLedger);
+
+    const failedRun: WorkflowRun = {
+      id: failedRunId,
+      epoch: initial.epoch,
+      goal: contract.goal,
+      status: "failed",
+      phase: "finished",
+      steps: [],
+      notice: "Failed; worktree retained for continuation",
+      mergedCommit: null,
+      humanReviewed: false,
+      delivery: {
+        binding: {
+          target: {
+            checkoutRoot: repo.root,
+            repository: join(repo.root, ".git"),
+            repositoryIdentity: "f".repeat(64),
+            branch: "refs/heads/main",
+            head: repo.wave0Commit,
+          },
+        },
+        taskBranch: `refs/heads/cadence/failed-1w-${failedRunId}`,
+        worktreeRoot: retainedWt,
+        preparation: "ready",
+        workspace: {
+          head: repo.wave0Commit,
+          candidateBase: repo.wave0Commit,
+          state: "retained",
+          mode: "detached",
+        },
+        candidate: null,
+        acceptance: null,
+        integration: {
+          status: "pending",
+          before: repo.wave0Commit,
+          after: null,
+          reason: "",
+        },
+        cleanup: {
+          status: "retained",
+          reason: "Worktree retained; no automatic replay or cleanup.",
+        },
+      },
+    };
+    initial.workflows.store.write(
+      initial.workflows.store.path(failedRunId, "state.json"),
+      failedRun,
+    );
+    initial.lease.release();
+
+    const inspected = await inspectOrphanWaveWorktrees(
+      repo.coordination,
+      repo.root,
+    );
+    expect(inspected.outcome.status).toBe("clean");
+    expect(inspected.orphans).toEqual([]);
+    expect(inspected.retained).toEqual([retainedWt]);
+
+    const healed = await healProjectAt(repo.coordination, repo.root);
+    expect(healed.status).toBe("clean");
+    expect(existsSync(retainedWt)).toBe(true);
+    expect(readFileSync(join(retainedWt, "partial-work.ts"), "utf8")).toBe(
+      "export const wip = 1;\n",
+    );
   });
 
   it("refuses orphan cleanup on live owners or tampered checkpoint refs, and refuses rollback on dirty checkout or tampered checkpoint", async () => {

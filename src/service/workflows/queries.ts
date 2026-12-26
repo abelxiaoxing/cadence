@@ -950,26 +950,31 @@ export class WorkflowQueries {
       model: modelVersion,
     };
 
-    if (r.decision === "retry-wave" && breakerWave) {
+    if (breakerWave) {
       breakerWave.status = "pending";
       breakerWave.retries = 0;
-      breakerWave.tasks = breakerWave.tasks.map((task) =>
-        task.state === "failed" || task.state === "blocked"
-          ? { ...task, state: "pending", retries: 0 }
-          : task,
-      );
-      nextLedger.currentWave = activeBreaker.waveIndex;
-    } else if (
-      r.decision === "resume" &&
-      breakerWave &&
-      activeBreaker.reason === "retry-limit"
-    ) {
-      breakerWave.retries = 0;
-      breakerWave.tasks = breakerWave.tasks.map((task) =>
-        task.state === "failed" || task.state === "blocked"
-          ? { ...task, state: "pending", retries: 0 }
-          : task,
-      );
+      delete breakerWave.verifierVerdict;
+      breakerWave.tasks = breakerWave.tasks.map((task) => {
+        const clearDispute = Boolean(
+          task.specDispute &&
+            (!task.specDispute.resolution ||
+              task.specDispute.resolution.verdict === "escalate"),
+        );
+        const { specDispute, ...rest } = task;
+        return {
+          ...rest,
+          ...(!clearDispute && specDispute ? { specDispute } : {}),
+          state:
+            task.state === "failed" || task.state === "blocked"
+              ? ("pending" as const)
+              : task.state,
+          retries: 0,
+          scopeViolations: 0,
+        };
+      });
+      if (r.decision === "retry-wave") {
+        nextLedger.currentWave = activeBreaker.waveIndex;
+      }
     }
     nextLedger.status = "active";
     const persistedLedger = saveEpicLedger(this.store, nextLedger);

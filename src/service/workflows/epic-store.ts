@@ -27,7 +27,10 @@ import {
   WorkflowRefusal,
 } from "../workflow-git.ts";
 import { observeTarget, uncommitted } from "../workflow-landing.ts";
-import { isLocalTargetBranch } from "./policy-evaluator.ts";
+import {
+  createCircuitBreaker,
+  isLocalTargetBranch,
+} from "./policy-evaluator.ts";
 import type { WorkflowStore } from "./store.ts";
 import { type Live, OBJECT, RECORD_BYTES } from "./types.ts";
 
@@ -522,16 +525,40 @@ export async function rollbackWave(
       tasks: [],
     };
   });
+  const nextWaveIndex = Math.min(waveIndex + 1, nextWaves.length);
   const hasRemaining = waveIndex + 1 < nextWaves.length;
+  let activeBreaker =
+    ledger.activeBreaker && ledger.activeBreaker.waveIndex <= waveIndex
+      ? ledger.activeBreaker
+      : null;
+  if (hasRemaining) {
+    const completedWaves = nextWaves
+      .filter(
+        (w) =>
+          w.index <= waveIndex &&
+          (w.status === "merged" || w.status === "done"),
+      )
+      .map((w) => w.index);
+    const rollbackBreaker = createCircuitBreaker({
+      id: `breaker-rollback-w${waveIndex}-${Date.now().toString(36)}`,
+      reason: "retry-limit",
+      waveIndex: nextWaveIndex,
+      summary: `Rolled back ${branchRef} to wave ${waveIndex} checkpoint (${checkpointCommit.slice(0, 12)}). Completed waves [${completedWaves.join(", ")}] preserved; resume from wave ${nextWaveIndex} or abort.`,
+      completedWaves,
+      evidence: [`${checkpointRef}=${checkpointCommit}`],
+    });
+    activeBreaker = rollbackBreaker;
+    nextWaves[nextWaveIndex] = {
+      ...nextWaves[nextWaveIndex],
+      breaker: rollbackBreaker,
+    };
+  }
   const updatedLedger: EpicLedger = {
     ...ledger,
     status: hasRemaining ? "blocked" : "completed",
-    currentWave: Math.min(waveIndex + 1, nextWaves.length),
+    currentWave: nextWaveIndex,
     waves: nextWaves,
-    activeBreaker:
-      ledger.activeBreaker && ledger.activeBreaker.waveIndex <= waveIndex
-        ? ledger.activeBreaker
-        : null,
+    activeBreaker,
     updatedAt: Date.now(),
   };
 

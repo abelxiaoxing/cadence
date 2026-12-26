@@ -236,11 +236,124 @@ export function findUnauthorizedInstall(command: string): string | null {
   return null;
 }
 
+function isGlobPattern(pattern: string): boolean {
+  return /[*?]/u.test(pattern);
+}
+
+/** Compile a normalized repo-relative glob (`*`, `**`, `?`) into an anchored RegExp. */
+function globToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") {
+          out += "(?:.*/)?";
+          i += 2;
+        } else {
+          out += ".*";
+          i += 1;
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+    }
+  }
+  out += "$";
+  return new RegExp(out, "u");
+}
+
+function staticPrefix(pattern: string): string {
+  const segments = pattern.split("/");
+  const prefix: string[] = [];
+  for (const segment of segments) {
+    if (isGlobPattern(segment)) break;
+    prefix.push(segment);
+  }
+  return prefix.join("/");
+}
+
+function literalExtension(pattern: string): string | null {
+  const last = pattern.split("/").at(-1) ?? "";
+  const dot = last.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const ext = last.slice(dot + 1);
+  return ext && !isGlobPattern(ext) ? ext : null;
+}
+
+/** True when `pattern` (exact file, directory prefix, or glob) matches concrete `path`. */
+export function patternMatchesPath(pattern: string, path: string): boolean {
+  if (!isGlobPattern(pattern)) return workflowCovers([pattern], path);
+  return globToRegExp(pattern).test(path);
+}
+
+/** Conservative overlap check supporting exact paths, directory prefixes, and
+ * `*`/`**`/`?` globs so parallel stage-1 tasks cannot collide on shared files. */
+export function patternsCanOverlap(a: string, b: string): boolean {
+  if (a === b) return true;
+  const globA = isGlobPattern(a);
+  const globB = isGlobPattern(b);
+  if (!globA && !globB) {
+    return workflowCovers([a], b) || workflowCovers([b], a);
+  }
+  if (globA && !globB) {
+    if (patternMatchesPath(a, b)) return true;
+    const prefixA = staticPrefix(a);
+    // A concrete directory `b` overlaps `a` if `a`'s matches can live under `b`.
+    if (!prefixA) return true;
+    return workflowCovers([b], prefixA);
+  }
+  if (!globA && globB) {
+    return patternsCanOverlap(b, a);
+  }
+  // Both are globs: compare static prefixes and literal extensions conservatively.
+  const prefixA = staticPrefix(a);
+  const prefixB = staticPrefix(b);
+  if (
+    prefixA &&
+    prefixB &&
+    !workflowCovers([prefixA], prefixB) &&
+    !workflowCovers([prefixB], prefixA)
+  ) {
+    return false;
+  }
+  const extA = literalExtension(a);
+  const extB = literalExtension(b);
+  if (extA && extB && extA !== extB) return false;
+  return true;
+}
+
+function allowViolatesDeniedHotspot(
+  allowPath: string,
+  denied: string,
+): boolean {
+  if (allowPath === denied) return true;
+  if (patternMatchesPath(denied, allowPath)) return true;
+  if (isGlobPattern(allowPath)) {
+    const allowPrefix = staticPrefix(allowPath);
+    if (!isGlobPattern(denied)) {
+      // Every match of `allowPath` lives inside the denied directory.
+      return Boolean(allowPrefix && workflowCovers([denied], allowPrefix));
+    }
+    const deniedPrefix = staticPrefix(denied);
+    if (
+      allowPrefix &&
+      deniedPrefix &&
+      workflowCovers([deniedPrefix], allowPrefix) &&
+      (denied.endsWith("/**") || denied.endsWith("/*"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scopesOverlap(a: readonly string[], b: readonly string[]): boolean {
-  return (
-    a.some((path) => workflowCovers(b, path)) ||
-    b.some((path) => workflowCovers(a, path))
-  );
+  return a.some((pathA) => b.some((pathB) => patternsCanOverlap(pathA, pathB)));
 }
 
 /** Build transitive dependency lookup for tasks in a wave DAG. */
@@ -595,7 +708,7 @@ export class PolicyEvaluator {
           (denied) =>
             isSafeRepoWritePath(allowPath) &&
             isSafeRepoWritePath(denied) &&
-            workflowCovers([denied], allowPath),
+            allowViolatesDeniedHotspot(allowPath, denied),
         );
         if (hit) {
           violations.push({

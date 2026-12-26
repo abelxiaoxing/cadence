@@ -3327,8 +3327,21 @@ function analyzeWaveWorktrees(
       }
     }
 
+    // Classify explicitly retained user/continuation worktrees FIRST so settled
+    // failed/canceled/completed runs (including 1-wave deliveries with epic.json)
+    // are NEVER mistakenly treated as abandoned wave orphans.
+    const isUserRetained = Boolean(
+      run &&
+        run.phase === "finished" &&
+        ["completed", "failed", "canceled", "unknown"].includes(run.status) &&
+        (run.delivery?.cleanup.status === "retained" ||
+          run.delivery?.workspace?.state === "retained" ||
+          run.delivery?.integration.status === "branch"),
+    );
+
     const isInterruptedEpic = Boolean(
-      epic &&
+      !isUserRetained &&
+        epic &&
         (run?.status === "queued" ||
           run?.status === "running" ||
           run?.status === "paused" ||
@@ -3337,16 +3350,6 @@ function analyzeWaveWorktrees(
           epic.waves.some(
             (w) => ACTIVE_WAVE_STATES.has(w.status) || w.status === "blocked",
           )),
-    );
-
-    const isUserRetained = Boolean(
-      run &&
-        !isInterruptedEpic &&
-        run.phase === "finished" &&
-        ["completed", "failed", "canceled", "unknown"].includes(run.status) &&
-        (run.delivery?.cleanup.status === "retained" ||
-          run.delivery?.workspace?.state === "retained" ||
-          run.delivery?.integration.status === "branch"),
     );
 
     const recordRunPath = (
@@ -3411,7 +3414,7 @@ function analyzeWaveWorktrees(
         );
       }
     }
-    if (epic) {
+    if (epic && !isUserRetained) {
       for (const wave of epic.waves) {
         for (const task of wave.tasks) {
           if (task.worktreePath) {

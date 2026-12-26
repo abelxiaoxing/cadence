@@ -812,10 +812,131 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
 
       expect(f.git("rev-parse", "refs/heads/main")).toBe(wave0Commit);
       const afterRollback = readEpicLedger(f.workflows.store, runId)!;
-      expect(afterRollback.activeBreaker).toBeNull();
+      expect(afterRollback.activeBreaker).not.toBeNull();
+      expect(afterRollback.activeBreaker?.waveIndex).toBe(1);
+      expect(afterRollback.activeBreaker?.completedWaves).toEqual([0]);
       expect(afterRollback.waves[0].status).toBe("done");
       expect(afterRollback.waves[1].status).toBe("pending");
       expect(afterRollback.currentWave).toBe(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("clears stale scopeViolations, escalated specDispute, and verifierVerdict on resume without infinite re-pause loop", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [{ name: "exists", command: "test -f wave0.txt" }],
+      },
+    });
+    try {
+      let wave1Attempt = 0;
+      const origAssignments = f.workflows.planner.assignments.bind(
+        f.workflows.planner,
+      );
+      vi.spyOn(f.workflows.planner, "assignments").mockImplementation(
+        async (live, cwd, proposal) => {
+          const waveIndex = live.epic?.currentWave ?? 0;
+          await origAssignments(live, cwd, proposal);
+          if (waveIndex === 1 && wave1Attempt === 0) {
+            wave1Attempt++;
+            const w1 = live.epic!.waves[1];
+            w1.tasks[0].scopeViolations = 5;
+            w1.tasks[0].specDispute = {
+              id: "disp-w1",
+              taskId: w1.tasks[0].id,
+              kind: "contradiction",
+              expected: "A",
+              observed: "B",
+              proposal: "Clarify",
+            };
+            w1.verifierVerdict = {
+              verdict: "escalate",
+              summary: "Needs user sign-off before proceeding",
+              findings: [{ severity: "blocker", detail: "Scope drift" }],
+              reviewedAt: Date.now(),
+              attempt: 1,
+            };
+          }
+        },
+      );
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const waveIndex = live.epic?.currentWave ?? 0;
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "planning") {
+          const reply = JSON.stringify({
+            action: "plan",
+            tasks: [
+              {
+                id: `w${waveIndex}`,
+                title: `Wave ${waveIndex}`,
+                instructions: `Write wave${waveIndex}.txt`,
+                writes: [`wave${waveIndex}.txt`],
+                after: [],
+              },
+            ],
+          });
+          await submit?.(reply, []);
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        writeFileSync(join(cwd, `wave${waveIndex}.txt`), `wave${waveIndex}\n`);
+        const report = { status: "completed" as const, summary: "done" };
+        await submit?.(JSON.stringify(report), []);
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Resume after scopeViolations, specDispute, and verifier escalate",
+          spec: [
+            "## Milestones",
+            "- [m1] Wave 0 — wave0.txt",
+            "- [m2] Wave 1 — escalates once then succeeds on resume",
+          ].join("\n"),
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      const paused = readEpicLedger(f.workflows.store, runId)!;
+      expect(paused.status).toBe("blocked");
+      expect(paused.currentWave).toBe(1);
+      expect(paused.activeBreaker).not.toBeNull();
+      expect(paused.waves[1].verifierVerdict?.verdict).toBe("escalate");
+      expect(paused.waves[1].tasks[0].scopeViolations).toBe(5);
+      expect(paused.waves[1].tasks[0].specDispute?.id).toBe("disp-w1");
+
+      // Resume with decision: "resume" -> clears stale violations/dispute/verdict and completes Wave 1!
+      f.workflows.command(randomUUID(), f.epoch, {
+        action: "resume",
+        runId,
+        breakerId: paused.activeBreaker!.id,
+        decision: "resume",
+        note: "Clarified requirement; proceed",
+      });
+      await f.workflows.join(runId);
+
+      const done = readEpicLedger(f.workflows.store, runId)!;
+      expect(done.status).toBe("completed");
+      expect(done.activeBreaker).toBeNull();
+      expect(done.waves[1].status).toBe("done");
+      expect(existsSync(join(f.root, "wave1.txt"))).toBe(true);
     } finally {
       f.close();
     }

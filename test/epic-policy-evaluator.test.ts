@@ -16,6 +16,7 @@ import {
   isLocalTargetBranch,
   isSafeRepoWritePath,
   PolicyEvaluator,
+  patternsCanOverlap,
 } from "../src/service/workflows/policy-evaluator.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
@@ -418,6 +419,78 @@ describe("PolicyEvaluator", () => {
         completedWaves: [],
       }).approved,
     ).toBe(true);
+
+    // Glob overlap & glob denyHotspots enforcement matching write-scope-guard.
+    expect(patternsCanOverlap("src/a/*.ts", "src/a/foo.ts")).toBe(true);
+    expect(patternsCanOverlap("src/**/*.ts", "src/a/b/foo.ts")).toBe(true);
+    expect(patternsCanOverlap("src/a/*.ts", "src/a/b*.ts")).toBe(true);
+    expect(patternsCanOverlap("src/a/*.ts", "src/a")).toBe(true);
+    expect(patternsCanOverlap("src/a/*.ts", "src/b/*.ts")).toBe(false);
+    expect(patternsCanOverlap("src/a/*.ts", "src/a/foo.md")).toBe(false);
+
+    const globOverlapRoute = validRoute({
+      tasks: [
+        {
+          id: "g1",
+          title: "Glob task",
+          instructions: "Edit ts files in src/a",
+          writes: ["src/a/*.ts"],
+          after: [],
+          stage: 1,
+          writeScope: { allow: ["src/a/*.ts"] },
+        },
+        {
+          id: "g2",
+          title: "Concrete file in src/a",
+          instructions: "Edit src/a/foo.ts",
+          writes: ["src/a/foo.ts"],
+          after: [],
+          stage: 1,
+          writeScope: { allow: ["src/a/foo.ts"] },
+        },
+      ],
+    });
+    const globOverlap = evaluator.evaluateWavePlan({
+      contract: baseContract(),
+      plan: basePlan(),
+      route: globOverlapRoute,
+      waveIndex: 0,
+      completedWaves: [],
+    });
+    expect(globOverlap.approved).toBe(false);
+    if (!globOverlap.approved) {
+      expect(
+        globOverlap.violations.some((v) => v.rule === "parallel-scope-overlap"),
+      ).toBe(true);
+    }
+
+    const globHotspotRoute = validRoute({
+      hotspots: ["src/routes/*.ts"],
+      tasks: [
+        {
+          id: "gh",
+          title: "Edit route file",
+          instructions: "Edit src/routes/auth.ts",
+          writes: ["src/routes/auth.ts"],
+          after: [],
+          stage: 1,
+          writeScope: { allow: ["src/routes/auth.ts"] },
+        },
+      ],
+    });
+    const globHotspot = evaluator.evaluateWavePlan({
+      contract: baseContract(),
+      plan: basePlan(),
+      route: globHotspotRoute,
+      waveIndex: 0,
+      completedWaves: [],
+    });
+    expect(globHotspot.approved).toBe(false);
+    if (!globHotspot.approved) {
+      expect(
+        globHotspot.violations.some((v) => v.rule === "hotspot-violation"),
+      ).toBe(true);
+    }
   });
 
   it("requires explicit acceptance criteria or wave checks and enforces maxParallel", () => {
