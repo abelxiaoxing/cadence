@@ -475,19 +475,21 @@
 }
 .composer-toolbar > .danger {
   position: relative;
+}
+.composer-toolbar > .danger,
+.readonly-composer-stop {
   border: 1px solid color-mix(in srgb, var(--stop-glass-tint) 45%, transparent);
   background: color-mix(in srgb, var(--stop-glass-tint) 14%, transparent);
-  color: light-dark(
-    var(--red-text),
-    color-mix(in srgb, var(--stop-glass-tint) 15%, var(--on-action))
-  );
+  color: var(--stop-icon);
 }
-.composer-toolbar > .danger > svg {
+.composer-toolbar > .danger > svg,
+.readonly-composer-stop > svg {
   width: 14px;
   height: 14px;
   fill: currentColor;
 }
-.composer-toolbar > .danger:hover:not(:disabled) {
+.composer-toolbar > .danger:hover:not(:disabled),
+.readonly-composer-stop:hover:not(:disabled) {
   background: color-mix(in srgb, var(--stop-glass-tint) 22%, transparent);
 }
 /* Only a confirmed active node (or the enabled Stop) breathes. Animate the
@@ -703,11 +705,10 @@
 }
 .model-group-auth {
   flex: none;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   font-weight: 500;
   letter-spacing: 0.02em;
   text-transform: none;
-  opacity: 0.8;
 }
 .model-item {
   border: 1px solid transparent;
@@ -927,7 +928,7 @@
   border: 1px solid var(--border-soft);
   border-radius: 4px;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
 }
 .model-option-sub {
   color: var(--text-faint);
@@ -937,7 +938,7 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   font-weight: 500;
   line-height: 1.4;
 }

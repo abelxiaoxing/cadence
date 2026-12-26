@@ -15,6 +15,7 @@ import type {
 } from "../../src/service/contracts/gateway.ts";
 import type { ConversationLocation } from "../../src/service/contracts/models.ts";
 import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
+import { AppDialogs } from "./app/AppDialogs";
 import { AppInspectorTabs, MemoAppInspector } from "./app/AppInspector";
 import {
   AppNotificationAction,
@@ -31,12 +32,8 @@ import {
 import {
   LazyAppHistoryContent as AppHistoryContent,
   LazyAppToolbar as AppToolbar,
-  LazyCommandPalette as CommandPalette,
-  LazyExportDialog as ExportDialog,
   LazyFilePreviewLayer as FilePreviewLayer,
-  LazyGlobalSearchModal as GlobalSearchModal,
   LazyWorkflowCard,
-  LazyProjectPicker as ProjectPicker,
   LazySearchBar as SearchBar,
   LazyWorkflowAgentView as WorkflowAgentView,
 } from "./app/lazy-views";
@@ -62,12 +59,8 @@ import { lastSegment } from "./client/user-files";
 import { ReceiptPanel } from "./components/actions/ReceiptPanel";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { ChatWorkspace } from "./components/workspace/ChatWorkspace";
-import {
-  ModelSettingsDialog,
-  RoleEditor,
-} from "./components/workspace/WorkflowRoleModels";
+import { RoleEditor } from "./components/workspace/WorkflowRoleModels";
 import { WorkingFolderButton } from "./components/workspace/WorkingFolderButton";
-import { historyUrl } from "./history/history-url";
 import { useT } from "./i18n/locale";
 import { AppShell } from "./layout/AppShell";
 import { SectionBoundary } from "./layout/SectionBoundary";
@@ -79,8 +72,8 @@ export function App({
   entryObservation,
   projectAccess,
   gatewayStream,
-  projectCache,
-  projectSnapshot,
+  projectCache: cachedViews,
+  projectSnapshot: cachedProject,
   onProjectWorkspace,
   onProjectChats,
   homeFolder,
@@ -143,6 +136,15 @@ export function App({
     onPrepareExecution,
     nav,
   });
+  // Never seed a replacement workspace with the previous workspace's rows,
+  // even during the render before Workbench retires its cached observations.
+  const observedWorkspaceId = conn.execution.value?.workspaceId ?? null;
+  const workspaceChanged =
+    conn.projectObserved &&
+    cachedProject?.observedWorkspace &&
+    cachedProject.workspaceId !== observedWorkspaceId;
+  const projectSnapshot = workspaceChanged ? undefined : cachedProject;
+  const projectCache = workspaceChanged ? undefined : cachedViews;
   const rosters = useAppRosters({
     conn,
     nav,
@@ -164,7 +166,7 @@ export function App({
     access: conn.access,
     signInRequired: conn.signInRequired,
     projectObserved: conn.projectObserved,
-    observedWorkspaceId: conn.execution.value?.workspaceId ?? null,
+    observedWorkspaceId,
     conversationAvailable: conn.conversationAvailable,
     chatsLoading: rosters.chats.loading,
     liveChatEntries: rosters.chats.entries,
@@ -261,6 +263,47 @@ export function App({
   const onSelectWorkflow = useCallback((run: { id: string }) => {
     setSidebarRun((id) => (id === run.id ? undefined : run.id));
   }, []);
+  const closeSidebarWorkflow = useCallback(() => setSidebarRun(undefined), []);
+  const openSidebarAgent = useCallback(
+    (next: NonNullable<typeof nav.agent>) => {
+      if (!closePreviewForNav()) return;
+      navRef.current.setAgent(next);
+      navRef.current.closeDrawer();
+    },
+    [closePreviewForNav],
+  );
+  const workflowDetails = useMemo(
+    () =>
+      sidebarRun &&
+      !conn.signInRequired && (
+        <SectionBoundary
+          area="workflow"
+          resetKey={sidebarRun}
+          onEscape={closeSidebarWorkflow}
+        >
+          <LazyWorkflowCard
+            client={conn.api.client}
+            reader={conn.runReader}
+            viewer={conn.ticket}
+            id={sidebarRun}
+            workbenchStream={conn.workspace.stream}
+            canCancelWorkflow={rosters.canCancelWorkflow}
+            onOpenAgent={openSidebarAgent}
+          />
+        </SectionBoundary>
+      ),
+    [
+      sidebarRun,
+      conn.signInRequired,
+      conn.api.client,
+      conn.runReader,
+      conn.ticket,
+      conn.workspace.stream,
+      rosters.canCancelWorkflow,
+      openSidebarAgent,
+      closeSidebarWorkflow,
+    ],
+  );
   const agentBackLabel = nav.chatId
     ? t("Back to conversation")
     : t("Back to task");
@@ -362,6 +405,8 @@ export function App({
   });
 
   const paletteState = useAppPalette({
+    chatId: nav.detached || conn.signInRequired ? null : nav.chatId,
+    navigation: nav.navigation,
     canSearchChat: caps.canSearchChat,
     canExportChat: caps.canExportChat,
     canChooseFolder: Boolean(conn.workspace.workspace || project),
@@ -395,15 +440,6 @@ export function App({
   const knownProjectPaths = useMemo(
     () => knownProjectEntries?.map((entry) => entry.path) ?? [],
     [knownProjectEntries],
-  );
-  const activeConversationIds = useMemo(
-    () =>
-      rosters.historyRoster.chats
-        ?.filter(
-          (chat) => chat.status === "running" || chat.status === "starting",
-        )
-        .map((chat) => chat.id) ?? [],
-    [rosters.historyRoster.chats],
   );
 
   const canOpenModelSettings =
@@ -553,74 +589,52 @@ export function App({
           </>
         }
         navigation={
-          <MemoAppSidebar
-            client={conn.api.client}
-            projectId={project?.id}
-            showSidebar={rosters.showSidebar}
-            discovery={rosters.discovery}
-            activeRuns={conn.activeRuns}
-            activeRunsProjection={conn.workspace.activeRuns}
-            activeRunsLoading={caps.activeRunsLoading}
-            attached={conn.attached}
-            canceling={conn.canceling}
-            onCancel={onCancelRun}
-            executionStopped={conn.executionStopped}
-            projectError={conn.projectError}
-            viewerError={conn.viewerError}
-            historyKey={conn.historyKey}
-            independent={conn.independent}
-            viewerHistoryWorkspace={conn.viewerHistoryWorkspace}
-            retainedHistory={conn.retained.history}
-            taskId={nav.taskId}
-            scope={nav.scope}
-            runs={conn.runs}
-            taskObservation={conn.taskObservation}
-            chats={rosters.chats}
-            historyRosterChats={rosters.historyRoster.chats}
-            chatActivityKnown={caps.chatActivityKnown}
-            chatActivityLoading={caps.chatActivityLoading}
-            chatId={nav.chatId}
-            onSelectChat={selectChat}
-            onSearchMessages={paletteState.openMessageSearch}
-            actionCurrent={conn.ticket.current}
-            historyActionsUnavailable={conn.historyActionsUnavailable}
-            onConversationsChanged={onConversationsChanged}
-            historyRosterWorkflows={rosters.historyRoster.workflows}
-            workflowError={caps.workflowError}
-            workflowLoading={caps.workflowLoading}
-            selectedWorkflow={sidebarRun}
-            workflowDetails={
-              sidebarRun &&
-              !conn.signInRequired && (
-                <SectionBoundary
-                  area="agent"
-                  resetKey={sidebarRun}
-                  onEscape={() => setSidebarRun(undefined)}
-                  escapeLabel={t("Close")}
-                >
-                  <LazyWorkflowCard
-                    client={conn.api.client}
-                    reader={conn.runReader}
-                    viewer={conn.ticket}
-                    id={sidebarRun}
-                    workbenchStream={conn.workspace.stream}
-                    canCancelWorkflow={rosters.canCancelWorkflow}
-                    onOpenAgent={(next) => {
-                      if (!closePreviewForNav()) return;
-                      nav.setAgent(next);
-                      nav.closeDrawer();
-                    }}
-                  />
-                </SectionBoundary>
-              )
-            }
-            onSelectWorkflow={onSelectWorkflow}
-            canCancelWorkflow={rosters.canCancelWorkflow}
-            onCancelWorkflow={rosters.onCancelWorkflow}
-            onSelectTask={onSelectTask}
-            onSelectScope={onSelectScope}
-            signInRequired={conn.signInRequired}
-          />
+          <SectionBoundary area="sidebar" resetKey={conn.historyKey}>
+            <MemoAppSidebar
+              client={conn.api.client}
+              projectId={project?.id}
+              showSidebar={rosters.showSidebar}
+              discovery={rosters.discovery}
+              activeRuns={conn.activeRuns}
+              activeRunsProjection={conn.workspace.activeRuns}
+              activeRunsLoading={caps.activeRunsLoading}
+              attached={conn.attached}
+              canceling={conn.canceling}
+              onCancel={onCancelRun}
+              executionStopped={conn.executionStopped}
+              projectError={conn.projectError}
+              viewerError={conn.viewerError}
+              historyKey={conn.historyKey}
+              independent={conn.independent}
+              viewerHistoryWorkspace={conn.viewerHistoryWorkspace}
+              retainedHistory={conn.retained.history}
+              taskId={nav.taskId}
+              scope={nav.scope}
+              runs={conn.runs}
+              taskObservation={conn.taskObservation}
+              chats={rosters.chats}
+              historyRosterChats={rosters.historyRoster.chats}
+              chatActivityKnown={caps.chatActivityKnown}
+              chatActivityLoading={caps.chatActivityLoading}
+              chatId={nav.chatId}
+              onSelectChat={selectChat}
+              onSearchMessages={paletteState.openMessageSearch}
+              actionCurrent={conn.ticket.current}
+              historyActionsUnavailable={conn.historyActionsUnavailable}
+              onConversationsChanged={onConversationsChanged}
+              historyRosterWorkflows={rosters.historyRoster.workflows}
+              workflowError={caps.workflowError}
+              workflowLoading={caps.workflowLoading}
+              selectedWorkflow={sidebarRun}
+              workflowDetails={workflowDetails}
+              onSelectWorkflow={onSelectWorkflow}
+              canCancelWorkflow={rosters.canCancelWorkflow}
+              onCancelWorkflow={rosters.onCancelWorkflow}
+              onSelectTask={onSelectTask}
+              onSelectScope={onSelectScope}
+              signInRequired={conn.signInRequired}
+            />
+          </SectionBoundary>
         }
         content={
           <>
@@ -660,88 +674,100 @@ export function App({
               </SectionBoundary>
             )}
             {caps.readyForChatMount && nav.chatId && conn.draftNamespace && (
-              <ChatWorkspace
-                key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}
-                client={conn.api.client}
-                id={nav.chatId}
-                mobile={nav.panels.mobile}
-                workingFolder={rosters.workingFolder}
-                knownProjectPaths={knownProjectPaths}
-                onOpenFolder={
-                  conn.workspace.workspace || project
-                    ? openFolderPicker
-                    : undefined
-                }
-                freshNew={
-                  !!nav.chatId &&
-                  nav.freshChatId === nav.chatId &&
-                  !nav.activitySelection.selected &&
-                  !nav.activitySelection.leaf
-                }
-                focusRequest={nav.focusRequest}
-                searchRequest={paletteState.chatSearchRequest}
-                exportRequest={paletteState.chatExportRequest}
-                pendingSearchJump={paletteState.pendingSearchJump}
-                onSearchJumpConsumed={paletteState.onSearchJumpConsumed}
-                activitySelected={nav.activitySelection.selected}
-                initialLeaf={nav.activitySelection.leaf}
-                initialCwd={rosters.initialCwd}
-                onLocation={nav.setChatLocation}
-                onActivity={nav.setReported}
+              <SectionBoundary
+                area="chat"
+                resetKey={conn.chatKey}
                 hidden={!!nav.agent}
-                onOpenAgent={nav.setAgent}
-                activeWorkflowIds={rosters.activeWorkflowIds}
-                onBranches={nav.setBranchView}
-                onOpenBranches={nav.openBranches}
-                workspaceId={conn.draftNamespace}
-                directoryNamespaces={directoryNamespaces}
-                legacyWorkspaceId={
-                  project
-                    ? (conn.execution.value?.workspaceId ??
-                      projectSnapshot?.workspaceId ??
-                      undefined)
-                    : undefined
-                }
-                prepareForSend={conn.prepareSend}
-                actionsReady={caps.chatActionsReady}
-                viewer={conn.ticket}
-                access={conn.access}
-                readSelected={conn.readSelected}
-                runReader={conn.runReader}
-                onDiagnostics={rosters.onDiagnostics}
-                observe={nav.summaryChanges}
-                available={conn.conversationAvailable}
-                canInterrupt={conn.attached}
-                canCancelWorkflow={rosters.canCancelWorkflow}
-                enabled={caps.chatEnabled}
-                modelAvailability={conn.modelAvailability}
-                previewModels={conn.signInRequired ? undefined : previewModels}
-                fallbackModel={rosters.fallbackModel}
-                conversationCache={
-                  conn.signInRequired ? undefined : conversationCache
-                }
-                workbenchStream={
-                  conn.signInRequired ? undefined : conn.workspace.stream
-                }
-                initialDraft={
-                  initialDraft?.conversationId === nav.chatId
-                    ? initialDraft
-                    : undefined
-                }
-                onDraftApplied={onChatDraftApplied}
-                onModelChanged={onModelChanged}
-                onChanged={onChatChanged}
-                favoriteModels={
-                  canOpenModelSettings
-                    ? modelSettings.favoriteModels
-                    : undefined
-                }
-                onOpenModelSettings={
-                  canOpenModelSettings ? modelSettings.openSettings : undefined
-                }
-                reference={nav.reference}
-                onReferenceUsed={nav.clearReference}
-              />
+              >
+                <ChatWorkspace
+                  key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}
+                  client={conn.api.client}
+                  id={nav.chatId}
+                  mobile={nav.panels.mobile}
+                  workingFolder={rosters.workingFolder}
+                  knownProjectPaths={knownProjectPaths}
+                  onOpenFolder={
+                    conn.workspace.workspace || project
+                      ? openFolderPicker
+                      : undefined
+                  }
+                  freshNew={
+                    !!nav.chatId &&
+                    nav.freshChatId === nav.chatId &&
+                    !nav.activitySelection.selected &&
+                    !nav.activitySelection.leaf
+                  }
+                  focusRequest={nav.focusRequest}
+                  searchRequest={paletteState.chatSearchRequest}
+                  exportRequest={paletteState.chatExportRequest}
+                  pendingSearchJump={paletteState.pendingSearchJump}
+                  onSearchJumpConsumed={paletteState.onSearchJumpConsumed}
+                  activitySelected={nav.activitySelection.selected}
+                  initialLeaf={nav.activitySelection.leaf}
+                  initialCwd={rosters.initialCwd}
+                  onLocation={nav.setChatLocation}
+                  onActivity={nav.setReported}
+                  hidden={!!nav.agent}
+                  onOpenAgent={nav.setAgent}
+                  activeWorkflowIds={rosters.activeWorkflowIds}
+                  onBranches={nav.setBranchView}
+                  onOpenBranches={nav.openBranches}
+                  workspaceId={conn.draftNamespace}
+                  directoryNamespaces={directoryNamespaces}
+                  legacyWorkspaceId={
+                    project
+                      ? (conn.execution.value?.workspaceId ??
+                        projectSnapshot?.workspaceId ??
+                        undefined)
+                      : undefined
+                  }
+                  prepareForSend={conn.prepareSend}
+                  actionsReady={caps.chatActionsReady}
+                  viewer={conn.ticket}
+                  access={conn.access}
+                  readSelected={conn.readSelected}
+                  runReader={conn.runReader}
+                  onDiagnostics={rosters.onDiagnostics}
+                  observe={nav.summaryChanges}
+                  available={conn.conversationAvailable}
+                  canInterrupt={conn.attached}
+                  canCancelWorkflow={rosters.canCancelWorkflow}
+                  enabled={caps.chatEnabled}
+                  modelAvailability={conn.modelAvailability}
+                  previewModels={
+                    conn.signInRequired ? undefined : previewModels
+                  }
+                  fallbackModel={rosters.fallbackModel}
+                  conversationCache={
+                    conn.signInRequired || workspaceChanged
+                      ? undefined
+                      : conversationCache
+                  }
+                  workbenchStream={
+                    conn.signInRequired ? undefined : conn.workspace.stream
+                  }
+                  initialDraft={
+                    initialDraft?.conversationId === nav.chatId
+                      ? initialDraft
+                      : undefined
+                  }
+                  onDraftApplied={onChatDraftApplied}
+                  onModelChanged={onModelChanged}
+                  onChanged={onChatChanged}
+                  favoriteModels={
+                    canOpenModelSettings
+                      ? modelSettings.favoriteModels
+                      : undefined
+                  }
+                  onOpenModelSettings={
+                    canOpenModelSettings
+                      ? modelSettings.openSettings
+                      : undefined
+                  }
+                  reference={nav.reference}
+                  onReferenceUsed={nav.clearReference}
+                />
+              </SectionBoundary>
             )}
             {!nav.chatId && !nav.agent && (
               <SectionBoundary
@@ -824,34 +850,36 @@ export function App({
           </SectionBoundary>
         }
         status={
-          <AppStatusBar
-            chatKey={conn.chatKey}
-            taskId={nav.taskId}
-            chatId={nav.chatId}
-            entryPending={entryObservation?.pending}
-            entryError={conn.entryError}
-            project={project}
-            projectReadiness={conn.execution.readiness}
-            projectObserved={conn.projectObserved}
-            executionStopped={conn.executionStopped}
-            independent={conn.independent}
-            observationFresh={conn.observationFresh}
-            connecting={conn.connecting}
-            projectError={conn.projectError}
-            viewerError={conn.viewerError}
-            conversationAvailable={conn.conversationAvailable}
-            historyActionsUnavailable={conn.historyActionsUnavailable}
-            chatIssues={rosters.chatIssues}
-            projectsError={rosters.projects.error}
-            chatActivityError={rosters.chatActivity.error}
-            workflowActivityError={rosters.workflowActivity.error}
-            historyError={conn.historyError}
-            retained={caps.retainedConnection}
-            onRefresh={rosters.refreshConnection}
-            activity={rosters.activity}
-            draftNamespace={conn.draftNamespace}
-            activeRuns={conn.activeRuns}
-          />
+          <SectionBoundary area="status" resetKey={conn.chatKey}>
+            <AppStatusBar
+              chatKey={conn.chatKey}
+              taskId={nav.taskId}
+              chatId={nav.chatId}
+              entryPending={entryObservation?.pending}
+              entryError={conn.entryError}
+              project={project}
+              projectReadiness={conn.execution.readiness}
+              projectObserved={conn.projectObserved}
+              executionStopped={conn.executionStopped}
+              independent={conn.independent}
+              observationFresh={conn.observationFresh}
+              connecting={conn.connecting}
+              projectError={conn.projectError}
+              viewerError={conn.viewerError}
+              conversationAvailable={conn.conversationAvailable}
+              historyActionsUnavailable={conn.historyActionsUnavailable}
+              chatIssues={rosters.chatIssues}
+              projectsError={rosters.projects.error}
+              chatActivityError={rosters.chatActivity.error}
+              workflowActivityError={rosters.workflowActivity.error}
+              historyError={conn.historyError}
+              retained={caps.retainedConnection}
+              onRefresh={rosters.refreshConnection}
+              activity={rosters.activity}
+              draftNamespace={conn.draftNamespace}
+              activeRuns={conn.activeRuns}
+            />
+          </SectionBoundary>
         }
         folder={
           (conn.workspace.workspace || project) && (
@@ -864,109 +892,29 @@ export function App({
           )
         }
       />
-      {nav.projectOpen !== null && conn.workspace.workspace && (
-        <ProjectPicker
-          onOpen={onOpenProject ? openProjectGuarded : undefined}
-          projects={
-            projectEntries ??
-            (rosters.projects.value?.kind === "projects"
-              ? rosters.projects.value.entries
-              : [])
-          }
-          client={conn.api.client}
-          current={rosters.workingFolder ?? conn.workspace.workspace.rootLabel}
-          initial={nav.projectOpen || undefined}
-          home={homeFolder}
-          epoch={conn.workspace.workspace.epoch}
-          onClose={() => nav.setProjectOpen(null)}
-        />
-      )}
-      {nav.searchOpen && conn.searchSeed && (
-        <GlobalSearchModal
-          key={`${conn.historyKey}:${nav.scope?.id}`}
-          client={conn.historyClient}
-          seed={conn.searchSeed}
-          onClose={() => nav.setSearchOpen(false)}
-          onHit={(value) => {
-            if (!closePreviewForNav()) return;
-            nav.setHit(value);
-            nav.setDetail(value.cursor);
-            if (nav.taskId)
-              history.replaceState(
-                null,
-                "",
-                historyUrl(
-                  nav.taskId,
-                  value.cursor,
-                  nav.scope
-                    ? { scope: nav.scope, snapshotSeq: nav.selectedSnapshot }
-                    : undefined,
-                ),
-              );
-          }}
-        />
-      )}
-      {modelSettings.open && canOpenModelSettings && (
-        <ModelSettingsDialog
-          client={conn.api.client}
-          actionsReady={conn.actionsReady}
-          csrf={entryCsrf}
+      {(nav.projectOpen !== null ||
+        nav.searchOpen ||
+        nav.exportOpen ||
+        modelSettings.open ||
+        paletteState.palette.open) && (
+        <AppDialogs
+          nav={nav}
+          conn={conn}
+          paletteState={paletteState}
+          modelSettings={modelSettings}
+          canOpenModelSettings={canOpenModelSettings}
+          entryCsrf={entryCsrf}
           previewModels={previewModels}
-          onClose={modelSettings.closeSettings}
-          onSettingsChanged={modelSettings.refreshSettings}
-        />
-      )}
-      {paletteState.palette.open && !conn.signInRequired && (
-        <CommandPalette
-          tab={paletteState.palette.tab}
-          initialQuery={paletteState.paletteSeedQuery}
-          onTabChange={paletteState.setPaletteTab}
-          client={conn.api.client}
-          conversations={rosters.chats.entries ?? []}
-          currentConversationId={nav.chatId}
-          activeConversationIds={activeConversationIds}
-          projects={
-            projectEntries ??
-            (rosters.projects.value?.kind === "projects"
-              ? rosters.projects.value.entries
-              : [])
-          }
-          filesCwd={filesCwd || undefined}
-          actions={paletteState.paletteActions}
-          onSelectConversation={(id) => {
-            selectChat(id);
-            nav.closeDrawer();
-          }}
-          onSelectProject={
-            onOpenProject
-              ? (path) => {
-                  nav.closeDrawer();
-                  void openProjectGuarded(path);
-                }
-              : undefined
-          }
-          onOpenFile={
-            filesCwd
-              ? (path) => {
-                  preview.openFilePreview(path, "chat");
-                  nav.closeDrawer();
-                }
-              : undefined
-          }
-          onSelectMessageHit={paletteState.onSelectMessageHit}
-          onClose={paletteState.closePalette}
-        />
-      )}
-      {nav.exportOpen && conn.searchSeed && (
-        <ExportDialog
-          key={`${conn.historyKey}:${nav.scope?.id}`}
-          request={{
-            storeId: conn.searchSeed.storeId,
-            scope: conn.searchSeed.scope,
-            snapshotSeq: conn.searchSeed.snapshotSeq,
-            format: "ndjson",
-          }}
-          onClose={() => nav.setExportOpen(false)}
+          projects={knownProjectEntries}
+          homeFolder={homeFolder}
+          workingFolder={rosters.workingFolder}
+          conversations={rosters.chats.entries}
+          activeChats={rosters.historyRoster.chats}
+          filesCwd={filesCwd}
+          onOpenProject={onOpenProject ? openProjectGuarded : undefined}
+          onOpenFile={preview.openFilePreview}
+          onBeforeNavigate={closePreviewForNav}
+          selectChat={selectChat}
         />
       )}
     </>

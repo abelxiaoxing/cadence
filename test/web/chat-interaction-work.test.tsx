@@ -12,22 +12,34 @@ import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract";
 import * as messages from "../../src/worker-public.ts";
-import { LazyWorkflowCard } from "../../web/src/app/lazy-views";
+import { App } from "../../web/src/App";
+import * as lazyViews from "../../web/src/app/lazy-views";
+import { browserClient } from "../../web/src/client/browser";
+import {
+  ConversationViewCache,
+  toCachedTurns,
+} from "../../web/src/client/conversation-cache";
 import {
   LIVE_MS,
   type LoadedTurn,
 } from "../../web/src/client/conversation-reader";
+import * as latency from "../../web/src/client/latency";
 import * as conversations from "../../web/src/client/use-conversation";
+import * as projects from "../../web/src/client/use-project-observation";
 import * as workflows from "../../web/src/client/use-workflow-runs";
+import * as viewers from "../../web/src/client/use-workspace";
 import { createUserFilesClient } from "../../web/src/client/user-files";
 import type { ConversationAgents } from "../../web/src/components/workspace/AgentDock";
 import { COMPOSER_MIN_HEIGHT } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
+import * as transcript from "../../web/src/components/workspace/chat/ChatTranscript";
+import * as decks from "../../web/src/components/workspace/ExecutionDeck";
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { WorkflowLine } from "../../web/src/components/workspace/WorkflowPanel";
 import { WorkflowRecord } from "../../web/src/components/workspace/workflow/WorkflowRecord";
+import * as shell from "../../web/src/layout/AppShell";
 import * as calendar from "../../web/src/navigation/time-groups";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import {
@@ -344,6 +356,12 @@ class HostNode extends EventTarget {
     if (name !== "onpropertychange") throw Error(`unexpected event ${name}`);
     this.removeEventListener("propertychange", listener);
   }
+  showModal() {
+    this.setAttribute("open", "");
+  }
+  close() {
+    this.removeAttribute("open");
+  }
   focus() {
     this.ownerDocument.activeElement = this;
   }
@@ -429,7 +447,7 @@ function workspace(count: number, first = 0, live = false) {
   }
   vi.stubGlobal("ResizeObserver", Observer);
   vi.stubGlobal("document", doc);
-  const location = new URL("http://localhost/app");
+  const location = new URL("http://127.0.0.1:17424/app");
   vi.stubGlobal("location", location);
   vi.stubGlobal(
     "window",
@@ -1242,17 +1260,60 @@ it("keeps running research in the deck once, with exact-run actions and a settle
     );
     expect(deck.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
 
-    show({
+    const settling: WorkflowRun = {
       ...last,
-      status: "completed",
-      phase: "finished",
       steps: last.steps.map((step) => ({ ...step, status: "completed" })),
-    });
+    };
+    show(settling);
+    f.fire(deck.one(".deck-goal"), "click");
+    expect(deck.one(".deck-counts").textContent).toContain("4 / 4 completed");
+    expect(deck.one(".deck-heading").textContent).not.toContain(
+      "Workflow completed",
+    );
+    show({ ...settling, status: "completed", phase: "finished" });
+    expect(deck.one(".deck-heading").textContent).toContain(
+      "Workflow completed",
+    );
+    // Roster retirement precedes a fresh conversation observation. Never show
+    // old data during the gap, but recover the explicit disclosure afterwards.
+    const flows = vi.mocked(workflows.useWorkflowRuns);
+    const gap = {
+      ...flows.mock.results.at(-1)?.value,
+      runs: new Map(),
+      incomplete: true,
+    };
+    show();
+    expect(flows.mock.calls.at(-1)?.[2]).toContain(run.id);
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    flows.mockReturnValueOnce(gap);
+    f.draw();
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    show({ ...settling, status: "completed", phase: "finished" });
+    expect(f.container.one(".deck-heading").textContent).toContain(
+      "Workflow completed",
+    );
+    f.fire(f.container.one(".deck-toggle"), "click");
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    show();
+    expect(flows.mock.calls.at(-1)?.[2]).not.toContain(run.id);
+    show({ ...settling, status: "completed", phase: "finished" });
     expect(f.container.all(".execution-deck")).toHaveLength(0);
     const line = f.pane().one(".workflow-line.completed");
     expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
     f.fire(line.one(".workflow-line-open"), "click");
     expect(line.all(".workflow-parallel-card")).toHaveLength(4);
+    show(run);
+    f.fire(f.container.one(".deck-toggle"), "click");
+    flows.mockReturnValueOnce(gap);
+    f.draw();
+    show({ ...run, epoch: crypto.randomUUID() });
+    expect(f.container.all(".deck-details")).toHaveLength(0);
+    show(run);
+    f.fire(f.container.one(".deck-toggle"), "click");
+    flows.mockReturnValueOnce({ ...gap, unreadable: new Set([run.id]) });
+    show();
+    show(run);
+    expect(f.container.all(".deck-details")).toHaveLength(0);
   } finally {
     f.close();
   }
@@ -1323,6 +1384,271 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
     ).toEqual(["32%", "32%"]);
     expect(f.pane().all(".workflow-line")).toHaveLength(0);
     expect(f.textarea().value).toBe("Keep my draft");
+  } finally {
+    f.close();
+  }
+});
+
+it("recovers transcript and workflow rendering independently without replacing the draft editor", () => {
+  vi.spyOn(console, "error").mockImplementation(source.no);
+  const f = workspace(2);
+  const run = longRun();
+  f.conversation.runs = [run.id];
+  source.runs = new Map([[run.id, run]]);
+  try {
+    f.draw();
+    f.edit("unfinished draft");
+    const editor = f.textarea();
+    const pane = f.pane();
+    let broken = true;
+    const Deck = decks.ExecutionDeck;
+    vi.spyOn(decks, "ExecutionDeck").mockImplementation((props) => {
+      if (broken) throw Error("broken workflow");
+      return <Deck {...props} />;
+    });
+    f.draw();
+    expect(f.pane()).toBe(pane);
+    expect(f.textarea()).toBe(editor);
+    const workflowError = f.container.one(".section-boundary-workflow");
+    broken = false;
+    f.fire(workflowError.one("button"), "click");
+    expect(f.container.all(".section-boundary-workflow")).toHaveLength(0);
+    broken = true;
+    const Transcript = transcript.ChatTranscript;
+    vi.spyOn(transcript, "ChatTranscript").mockImplementation((props) => {
+      if (broken) throw Error("broken messages");
+      return <Transcript {...props} />;
+    });
+    f.draw();
+    const listError = f.container.one(".section-boundary-transcript");
+    expect(f.textarea()).toBe(editor);
+    expect(editor.value).toBe("unfinished draft");
+    f.edit("still editing");
+    broken = false;
+    f.fire(listError.one("button"), "click");
+    expect(f.pane().textContent).toContain("Initial reply");
+    expect(f.textarea()).toBe(editor);
+    expect(editor.value).toBe("still editing");
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it("announces observed reply settlement once, never historical or streamed text", () => {
+  const f = workspace(2);
+  const summary = f.conversation.summary!;
+  const show = (status: typeof summary.status) => {
+    f.conversation.summary = { ...summary, status };
+    f.draw();
+  };
+  try {
+    f.draw();
+    const region = f.container.one(".reply-announcement");
+    expect(region.getAttribute("role")).toBe("status");
+    expect(region.textContent).toBe("");
+    show("running");
+    for (const body of ["Draft", "Draft reply"]) {
+      f.conversation.turns = [loaded(0), loaded(1, body)];
+      f.draw();
+      expect(f.pane().textContent).toContain(body);
+      expect(region.textContent).toBe("");
+    }
+    show("completed");
+    expect(region.textContent).toBe("Reply completed.");
+    const announcement = region.firstChild;
+    show("completed");
+    expect(region.firstChild).toBe(announcement);
+    show("starting");
+    expect(region.textContent).toBe("");
+    show("failed");
+    expect(region.textContent).toBe("Reply failed.");
+    show("running");
+    f.conversation.cached = true;
+    show("completed");
+    f.conversation.cached = false;
+    show("completed");
+    expect(region.textContent).toBe("");
+  } finally {
+    f.close();
+  }
+});
+
+it("retires cached history and transcript together when App observes a replacement workspace", async () => {
+  vi.useFakeTimers();
+  const f = workspace(1, 0, true);
+  vi.stubGlobal("history", { replaceState: vi.fn() });
+  const id = crypto.randomUUID();
+  location.hash = `#chat=${id}`;
+  const project = { id: "a".repeat(64), path: "/p", cwd: "/p", epoch: null };
+  const chat = {
+    ...f.conversation.summary!,
+    id,
+    updatedAt: Date.now(),
+    title: "Previous workspace",
+  };
+  const cache = new ConversationViewCache();
+  cache.put(id, null, {
+    summary: chat,
+    leaf: chat.leaf,
+    pinned: false,
+    branches: 1,
+    runs: [],
+    count: 1,
+    first: 0,
+    turns: toCachedTurns(f.conversation.turns),
+    scrollTop: 0,
+    stick: true,
+    measuredHeights: new Map(),
+  });
+  const api = { ...browserClient(), client: f.client };
+  vi.spyOn(f.client, "workbenchRead").mockResolvedValue({
+    kind: "error",
+    error: publicError("unavailable"),
+  });
+  vi.spyOn(shell, "AppShell").mockImplementation(
+    ({ navigation, content, status }) => (
+      <>
+        {navigation}
+        {content}
+        {status}
+      </>
+    ),
+  );
+  let workspaceId: string | undefined;
+  const useObservation = projects.useProjectObservation;
+  vi.spyOn(projects, "useProjectObservation").mockImplementation(
+    function useObservedProject(_id, _epoch, access) {
+      const initial = useObservation(undefined, null, access);
+      return workspaceId === undefined
+        ? initial
+        : {
+            ...initial,
+            readiness: "stopped",
+            value: {
+              kind: "project-observation",
+              status: "stopped",
+              epoch: null,
+              workspaceId,
+            },
+          };
+    },
+  );
+  const draw = () =>
+    act(async () => {
+      f.root.render(
+        <App
+          api={api}
+          project={project}
+          projectCache={cache}
+          projectSnapshot={{
+            observedWorkspace: true,
+            workspaceId: "original",
+            chatsHead: [chat],
+          }}
+        />,
+      );
+    });
+  try {
+    await draw();
+    const editor = f.textarea();
+    expect(f.container.one(".lp-panel").textContent).toContain(chat.title);
+    expect(f.pane().textContent).toContain("Initial reply");
+    vi.spyOn(console, "error").mockImplementation(source.no);
+    const groups = vi.spyOn(calendar, "groupByTime").mockImplementation(() => {
+      throw Error("broken history");
+    });
+    const sample = vi.spyOn(latency, "useLatency").mockImplementation(() => {
+      throw Error("broken status");
+    });
+    await draw();
+    expect(f.pane().textContent).toContain("Initial reply");
+    groups.mockRestore();
+    sample.mockRestore();
+    f.fire(f.container.one(".section-boundary-sidebar").one("button"), "click");
+    expect(f.container.one(".lp-panel").textContent).toContain(chat.title);
+    f.fire(f.container.one(".section-boundary-status").one("button"), "click");
+    expect(f.container.all(".section-boundary")).toHaveLength(0);
+    expect(f.textarea()).toBe(editor);
+    workspaceId = "replacement";
+    await draw();
+    expect(f.container.one(".lp-panel").textContent).not.toContain(chat.title);
+    expect(f.pane().textContent).not.toContain("Initial reply");
+    expect(f.textarea()).toBe(editor);
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it("keeps an expanded App sidebar memoized across shell updates and a failed palette", async () => {
+  vi.useFakeTimers();
+  const f = workspace(1);
+  vi.stubGlobal("history", { replaceState: vi.fn() });
+  vi.stubGlobal("HTMLElement", HostNode);
+  const api = { ...browserClient(), client: f.client };
+  const run = longRun();
+  const allocationSignal = new AbortController().signal;
+  const useWorkspace = viewers.useWorkspace;
+  vi.spyOn(viewers, "useWorkspace").mockImplementation(
+    function useRosterViewer(client, scope, _enabled, epoch, access) {
+      return {
+        ...useWorkspace(client, scope, false, epoch, access),
+        attached: true,
+        epoch: run.epoch,
+        allocationSignal,
+      };
+    },
+  );
+  vi.spyOn(f.client, "workbenchRead").mockImplementation(async (request) => {
+    if (request.kind === "workflow-active")
+      return { kind: "ok", value: { kind: request.kind, runs: [run] } };
+    throw Error(request.kind);
+  });
+  // Exercise App's real navigation slot and memo props without mounting the
+  // unrelated inspector or starting a live viewer.
+  vi.spyOn(shell, "AppShell").mockImplementation(
+    ({ navigation, notices, modalOpen }) => (
+      <main inert={modalOpen || undefined}>
+        {notices}
+        {navigation}
+      </main>
+    ),
+  );
+  const grouped = vi.spyOn(calendar, "groupByTime");
+  const draw = (notice: string) =>
+    act(async () => f.root.render(<App api={api} notices={notice} />));
+  try {
+    await lazyViews.LazyWorkflowCard.preload();
+    await draw("before");
+    const row = f.container.one(".history-run").one(".session-item");
+    await act(async () => {
+      f.fire(row, "click");
+    });
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(grouped).toHaveBeenCalled();
+    grouped.mockClear();
+    await draw("updated notice");
+    expect(f.container.textContent).toContain("updated notice");
+    expect(grouped).not.toHaveBeenCalled();
+    vi.spyOn(console, "error").mockImplementation(source.no);
+    vi.spyOn(lazyViews, "LazyCommandPalette").mockImplementation(() => {
+      throw Error("broken palette");
+    });
+    const search = f.container
+      .all("button")
+      .find(
+        (button) => button.getAttribute("aria-label") === "Search all messages",
+      );
+    if (!search) throw Error("missing history search");
+    f.fire(search, "click");
+    expect(f.container.one("main").attrs.has("inert")).toBe(true);
+    f.fire(f.container.one("dialog").one(".dialog-close"), "click");
+    expect(f.container.one("main").attrs.has("inert")).toBe(false);
+    expect(grouped).not.toHaveBeenCalled();
+    f.fire(row, "click");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(grouped).toHaveBeenCalled();
   } finally {
     f.close();
   }
@@ -2158,7 +2484,7 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
   };
   built.markdown = 0;
   try {
-    await LazyWorkflowCard.preload();
+    await lazyViews.LazyWorkflowCard.preload();
     await act(async () =>
       f.root.render(
         <div className="chat-messages">

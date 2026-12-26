@@ -25,6 +25,8 @@ Fold for display only; store, approve and send full text.
 Count Unicode characters once per paste body, not per marker move.
 Fixed height uses native overflow; only an auto-sized textarea above its minimum resets to measure shrinkage.
 Keep ordered run IDs stable across body updates so workflow watches, agent reports, history and file rows react only to relevant changes.
+An expanded execution deck retains only run IDs and epochs during the roster-to-history handoff.
+Reopen only on matching observations within the same conversation branch.
 
 Anchors: `web/src/composer/pasted-text.ts#pasteBody`, `web/src/components/workspace/ChatComposer.tsx`, `web/src/client/conversation-reader.ts`, `test/web/chat-interaction-work.test.tsx`
 

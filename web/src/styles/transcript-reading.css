@@ -50,7 +50,7 @@
   min-width: 0;
 }
 .msg-role {
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.8px;
@@ -60,14 +60,14 @@
   color: var(--skill-blue);
 }
 .msg-state {
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .msg-time {
   margin-left: auto;
   align-self: center;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .msg-body {
@@ -88,7 +88,7 @@
 .msg-ident {
   margin: 0;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
   overflow-wrap: anywhere;
 }
@@ -113,7 +113,7 @@
   border-color: transparent;
   background: transparent;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .msg-inspect:hover:not(:disabled),
 .msg-inspect[aria-expanded="true"] {
@@ -268,7 +268,7 @@
   border: 0;
 }
 .detail-identity {
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
   overflow-wrap: anywhere;
 }
@@ -302,7 +302,7 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-elev2);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .search-bar.toolbar > label {
@@ -310,7 +310,7 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .search-bar input {
@@ -396,7 +396,7 @@
 }
 .message-field .field-details {
   margin: 0 0 8px;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
 }
 .message-field .field-details > summary {
   color: var(--text-faint);

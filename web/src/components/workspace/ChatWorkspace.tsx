@@ -10,6 +10,7 @@ import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
 import { useWorkspaceGit } from "../../client/use-workspace-git";
 import { useT } from "../../i18n/locale";
+import { SectionBoundary } from "../../layout/SectionBoundary";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
 import { OrdinarySendFeedback } from "./ChatWelcome";
@@ -18,7 +19,7 @@ import { ChatComposerDock } from "./chat/ChatComposerDock";
 import { useChatDecisionViews } from "./chat/ChatDecisionPanel";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatSearchBar } from "./chat/ChatSearchBar";
-import { ChatTranscript, useTranscriptRows } from "./chat/ChatTranscript";
+import { ChatTranscript, ReplyAnnouncement } from "./chat/ChatTranscript";
 import {
   deriveComposerState,
   deriveWaitingAndImageLock,
@@ -61,7 +62,6 @@ import {
   dockedResearch,
 } from "./execution-deck-helpers";
 import { WorkflowStop } from "./workflow/WorkflowLine";
-import { placeWorkflows } from "./workflow/workflow-helpers";
 
 export type { ChatSummary };
 export {
@@ -683,16 +683,6 @@ export function ChatWorkspace({
   });
 
   const dockedRun = deckRuns && dockedResearch(deckRuns);
-  const placed = useMemo(
-    () =>
-      placeWorkflows(
-        conversation.turns,
-        wf.flows.runs.values(),
-        conversation.earlier,
-        mobile,
-      ),
-    [conversation.turns, wf.flows.runs, conversation.earlier, mobile],
-  );
   const record = useMemo(
     () => ({
       client,
@@ -711,14 +701,17 @@ export function ChatWorkspace({
       onWorkflowChanged,
     ],
   );
-  const history = useTranscriptRows({
+  const history = {
     onDiscuss,
     record,
     count: conversation.count,
     rows: scrollState.rows,
     lazy: scrollState.lazy,
     scrollRef: scrollState.scroll,
-    placed,
+    runs: wf.flows.runs,
+    turns: conversation.turns,
+    mobile,
+    earlier: conversation.earlier,
     dockedRun,
     latestSettledDeliveryId: mobile ? undefined : wf.latestSettledDeliveryId,
     onOpenAgent,
@@ -737,7 +730,7 @@ export function ChatWorkspace({
     onVersion: branching.versionStep,
     anchored: branching.anchored,
     searchReveal: chatTools.searchReveal,
-  });
+  };
 
   const routine = routineSend || sendState.busy;
   const gitLocation =
@@ -911,6 +904,14 @@ export function ChatWorkspace({
         </div>
       )}
       {!hidden && <OrdinarySendFeedback key={id} receipt={receiptId} />}
+      {!hidden && !conversation.pinned && (
+        <ReplyAnnouncement
+          key={id}
+          status={
+            observed && available && !conversation.error ? status : undefined
+          }
+        />
+      )}
       {showHeader && (
         <ChatHeader
           t={t}
@@ -949,69 +950,85 @@ export function ChatWorkspace({
           onClose={chatTools.closeSearch}
         />
       )}
-      <ChatTranscript
-        t={t}
-        tx={tx}
-        locale={locale}
-        observed={observed}
-        available={available}
-        activitySelected={activitySelected}
-        summary={summary}
-        earlier={conversation.earlier}
-        loadingEarlier={conversation.loadingEarlier}
-        history={history}
-        scrollRef={scrollState.scroll}
-        onScroll={scrollState.handleScroll}
-        slowReading={presence.slowReading}
-        showTranscriptReading={presence.showTranscriptReading}
-        echo={echo}
-        unsent={unsent}
-        onPutBack={putBack}
-        away={scrollState.away}
-        running={running}
-        hasNew={scrollState.hasNewWhileAway}
-        attempt={conversation.attempt}
-        pendingInputs={conversation.pending}
-        undelivered={conversation.undelivered}
-        canWithdraw={sendCtrl.inputCurrent() && !sendState.busy}
-        recallable={sendCtrl.recallable}
-        onWithdraw={(waiting, recall) =>
-          void sendCtrl.withdrawInput(waiting, recall)
-        }
-        onRestore={sendCtrl.restoreUndelivered}
-        state={state}
-        failedRunsCount={wf.failedRunsCount}
-        onRetryRuns={wf.flows.refresh}
-        error={matchedPending ? "" : sendState.error}
-        unconfirmedCommandId={unconfirmedCommandId}
-        onRefreshConversation={() => {
-          sendState.apply({ type: "observe", id: unconfirmedCommandId });
-          conversation.refresh();
-        }}
-        onScrollToLatest={scrollState.scrollToLatest}
-        target={branching.target}
-        questions={branching.questions}
-        activeQuestion={branching.activeQuestion}
-        onJump={branching.jumpTo}
-      />
-      {deckRuns && (
-        <ExecutionDeck
-          client={runReader ?? client}
-          runs={deckRuns}
-          context={readers.usage}
-          record={record}
-          onOpenAgent={onOpenAgent}
-          stop={
-            dockedRun && (
-              <WorkflowStop
-                client={client}
-                run={dockedRun}
-                canCancelWorkflow={canCancelWorkflow}
-                onChanged={onWorkflowChanged}
-              />
-            )
+      <SectionBoundary
+        area="transcript"
+        resetKey={branching.traceBranch}
+        hidden={hidden}
+      >
+        <ChatTranscript
+          t={t}
+          tx={tx}
+          locale={locale}
+          observed={observed}
+          available={available}
+          activitySelected={activitySelected}
+          summary={summary}
+          loadingEarlier={conversation.loadingEarlier}
+          history={history}
+          scrollRef={scrollState.scroll}
+          onScroll={scrollState.handleScroll}
+          slowReading={presence.slowReading}
+          showTranscriptReading={presence.showTranscriptReading}
+          echo={echo}
+          unsent={unsent}
+          onPutBack={putBack}
+          away={scrollState.away}
+          running={running}
+          hasNew={scrollState.hasNewWhileAway}
+          attempt={conversation.attempt}
+          pendingInputs={conversation.pending}
+          undelivered={conversation.undelivered}
+          canWithdraw={sendCtrl.inputCurrent() && !sendState.busy}
+          recallable={sendCtrl.recallable}
+          onWithdraw={(waiting, recall) =>
+            void sendCtrl.withdrawInput(waiting, recall)
           }
+          onRestore={sendCtrl.restoreUndelivered}
+          state={state}
+          failedRunsCount={wf.failedRunsCount}
+          onRetryRuns={wf.flows.refresh}
+          error={matchedPending ? "" : sendState.error}
+          unconfirmedCommandId={unconfirmedCommandId}
+          onRefreshConversation={() => {
+            sendState.apply({ type: "observe", id: unconfirmedCommandId });
+            conversation.refresh();
+          }}
+          onScrollToLatest={scrollState.scrollToLatest}
+          target={branching.target}
+          questions={branching.questions}
+          activeQuestion={branching.activeQuestion}
+          onJump={branching.jumpTo}
         />
+      </SectionBoundary>
+      {deckRuns && (
+        <SectionBoundary
+          area="workflow"
+          resetKey={branching.traceBranch}
+          hidden={hidden}
+        >
+          <ExecutionDeck
+            key={branching.traceBranch}
+            client={runReader ?? client}
+            runs={deckRuns}
+            observedRuns={wf.flows.runs}
+            unreadableRuns={wf.flows.unreadable}
+            onDisclose={wf.setDisclosed}
+            observationUnavailable={!available || !!conversation.error}
+            context={readers.usage}
+            record={record}
+            onOpenAgent={onOpenAgent}
+            stop={
+              dockedRun && (
+                <WorkflowStop
+                  client={client}
+                  run={dockedRun}
+                  canCancelWorkflow={canCancelWorkflow}
+                  onChanged={onWorkflowChanged}
+                />
+              )
+            }
+          />
+        </SectionBoundary>
       )}
       <ChatComposerDock
         t={t}
@@ -1037,7 +1054,15 @@ export function ChatWorkspace({
           draftState.sendAnchor.release();
           scrollState.textarea.current?.focus();
         }}
-        designCard={panel}
+        designCard={
+          <SectionBoundary
+            area="workflow"
+            resetKey={wf.activeDesign?.id ?? ""}
+            hidden={hidden}
+          >
+            {panel}
+          </SectionBoundary>
+        }
         git={git}
         costUsd={readers.cache?.costUsd}
         composerProps={composerProps}

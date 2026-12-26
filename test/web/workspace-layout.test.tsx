@@ -654,6 +654,11 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
     z("@media (max-width: 900px) / .drawer-backdrop.persistent"),
   ).toBeLessThan(z("@media (max-width: 900px) / .panel-drawer"));
 
+  // Keep the chart tooltip above the playhead but inside its mounted region.
+  expect(declaration(".timeline-mount", "isolation")).toBe("isolate");
+  expect(declaration(".rtr-tip", "z-index")).toBe("var(--z-tooltip)");
+  expect(z(".rtr-tlbody .rtr-playhead")).toBeLessThan(z(".rtr-tip"));
+
   // Local composer-dock stacking context.
   expect(z(".mention-menu")).toBeLessThan(z(".model-popover"));
 
@@ -819,6 +824,48 @@ it("mobile details sheet exposes palette, in-chat search, and export actions, cl
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("stacks a narrow timeline independently of the viewport and keeps both panes scrollable", () => {
+  expect(declaration(".timeline-view", "container")).toBe(
+    "timeline / inline-size",
+  );
+  const compact = "@container timeline (max-width: 680px) / ";
+  expect(declaration(`${compact}.timeline-mount`, "height")).toBe("auto");
+  expect(declaration(`${compact}.rtr-bd`, "flex-direction")).toBe("column");
+  expect(declaration(`${compact}.rtr-detail`, "min-width")).toBe("0");
+  expect(declaration(`${compact}.rtr-detail`, "width")).toBe("auto");
+  for (const pane of [".rtr-list", ".rtr-detail"]) {
+    expect(declaration(compact + pane, "overflow-y")).toBe("auto");
+    expect(declaration(compact + pane, "flex")).toBe("1 1 0");
+  }
+  expect(declaration(`${compact}.rtr-row time`, "flex-basis")).toBe("100%");
+  expect(declaration(".rtr-vis", "height")).toBe("100%");
+  expect(declaration(".rtr-tip", "max-width")).toContain("100% - 16px");
+});
+
+it("gives touch Send and Stop a larger target than secondary toolbar actions", () => {
+  const touch = "@media (pointer: coarse) / ";
+  for (const button of [
+    ".composer-toolbar > .primary",
+    ".composer-toolbar > .danger",
+    ".readonly-composer-stop",
+  ]) {
+    for (const dimension of ["width", "min-height"])
+      expect(
+        Number.parseFloat(ruleValue(touch + button, dimension)),
+      ).toBeGreaterThanOrEqual(44);
+  }
+  for (const button of [
+    ".deck-shortcut",
+    ".deck-toggle",
+    ".chat-composer .mode-toggle",
+    ".chat-composer .composer-toolbar .model-trigger",
+    ".page-controls > button",
+  ])
+    expect(
+      Number.parseFloat(ruleValue(touch + button, "min-height")),
+    ).toBeGreaterThanOrEqual(36);
 });
 
 it("places folded paste pills across the full narrow-viewport composer grid and sizes coarse-pointer split controls to 36px", () => {

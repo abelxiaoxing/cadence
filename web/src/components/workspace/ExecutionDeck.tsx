@@ -1,5 +1,6 @@
 /** Single-line workflow controls; detailed activity only mounts on request. */
 import {
+  type CSSProperties,
   type MouseEvent,
   type ReactNode,
   useCallback,
@@ -17,6 +18,7 @@ import {
   FiCpu,
   FiEye,
   FiFileText,
+  FiRotateCw,
   FiSearch,
   FiTerminal,
   FiX,
@@ -155,9 +157,46 @@ function PeekTranscript({
   );
 }
 
+function memberSurface({ step, issue, retrying, percent }: DeckMember) {
+  const tone =
+    step.status === "canceled"
+      ? "idle"
+      : retrying || step.status === "partial" || step.status === "blocked"
+        ? "warning"
+        : issue
+          ? "error"
+          : step.status === "completed"
+            ? "success"
+            : step.status === "running"
+              ? "active"
+              : "idle";
+  return {
+    "data-tone": tone,
+    "data-high-usage": (percent !== undefined && percent >= 90) || undefined,
+    style:
+      percent === undefined
+        ? undefined
+        : ({ "--deck-fill": `${Math.min(percent, 100)}%` } as CSSProperties),
+  };
+}
+
+function MemberIcon({ member }: { member: DeckMember }) {
+  if (member.retrying) return <FiRotateCw aria-hidden="true" />;
+  if (member.step.status === "canceled") return <FiX aria-hidden="true" />;
+  if (member.issue) return <FiAlertTriangle aria-hidden="true" />;
+  if (member.step.status === "completed") return <FiCheck aria-hidden="true" />;
+  return (
+    <span className={`agent-dot ${member.step.status}`} aria-hidden="true" />
+  );
+}
+
 interface ExecutionDeckProps {
   client: Pick<ServiceClient, "workbenchRead">;
   runs: readonly WorkflowRun[];
+  observedRuns?: ReadonlyMap<string, WorkflowRun>;
+  unreadableRuns?: ReadonlySet<string>;
+  onDisclose?(ids: readonly string[] | undefined): void;
+  observationUnavailable?: boolean;
   stop?: ReactNode;
   context?: ContextUsage;
   record?: WorkflowRecordAccess;
@@ -245,32 +284,44 @@ function DeckDetails({
     return () => observer.disconnect();
   }, []);
   const now = useNow(runs.some(workflowLive));
-  const byRun = useMemo(() => {
+  const { byRun, completed, running } = useMemo(() => {
     const byRun = new Map<WorkflowRun, DeckMember[]>();
+    let completed = 0;
+    let running = 0;
     for (const member of members) {
+      if (member.step.status === "completed") completed++;
+      if (member.step.status === "running") running++;
       const group = byRun.get(member.run);
       if (group) group.push(member);
       else byRun.set(member.run, [member]);
     }
-    return byRun;
+    return { byRun, completed, running };
   }, [members]);
+  const success = !running && runs.every((run) => run.status === "completed");
   return (
     <section
       className="deck-details"
+      data-success={success || undefined}
       ref={panel}
       id={id}
       aria-label={t("Workflow progress")}
     >
       <header className="deck-heading">
-        <strong>{t("Workflow progress")}</strong>
+        <strong>
+          {success && <FiCheck aria-hidden="true" />}
+          {success ? t("Workflow completed") : t("Workflow progress")}
+        </strong>
         {members.length > 0 && (
-          <span>
-            {t("{count} running", {
-              count: members.reduce(
-                (n, m) => n + Number(m.step.status === "running"),
-                0,
-              ),
-            })}
+          <span className="deck-counts">
+            <span>
+              {t("{count} / {total} completed", {
+                count: completed,
+                total: members.length,
+              })}
+            </span>
+            {running > 0 && (
+              <span>{t("{count} running", { count: running })}</span>
+            )}
           </span>
         )}
         <button
@@ -317,7 +368,7 @@ function DeckDetails({
                 viewingAgent?.runId === run.id &&
                 viewingAgent.stepId === step.id;
               return (
-                <div className="deck-row" key={key}>
+                <div className="deck-row" key={key} {...memberSurface(member)}>
                   <button
                     type="button"
                     className="ghost deck-row-open"
@@ -326,10 +377,7 @@ function DeckDetails({
                       open({ runId: run.id, stepId: step.id, label })
                     }
                   >
-                    <span
-                      className={`agent-dot ${step.status}`}
-                      aria-hidden="true"
-                    />
+                    <MemberIcon member={member} />
                     <span className="deck-row-name">
                       <strong>{label}</strong>
                       {model && <span>{model}</span>}
@@ -341,7 +389,12 @@ function DeckDetails({
                           {step.text.slice(0, 180)}
                         </span>
                       )}
-                      {context && <span>{context}</span>}
+                      {context && (
+                        <span>
+                          {context}{" "}
+                          <b className="deck-usage">{member.percent}%</b>
+                        </span>
+                      )}
                     </span>
                     <span className="deck-row-stats">
                       {start != null && end != null && (
@@ -398,10 +451,54 @@ export function ExecutionDeck(props: ExecutionDeckProps) {
       viewingAgent ? runs.filter((r) => r.id === viewingAgent.runId) : runs,
     [runs, viewingAgent],
   );
-  const primary = active[0];
+  // Only an explicitly open panel follows its exact runs through settlement.
+  const [opened, setOpened] = useState<Pick<WorkflowRun, "id" | "epoch">[]>([]);
+  const { observedRuns, onDisclose } = props;
+  useEffect(() => {
+    if (!opened.length || !onDisclose) return;
+    onDisclose(opened.map(({ id }) => id));
+    return () => onDisclose(undefined);
+  }, [opened, onDisclose]);
+  const visible = useMemo(() => {
+    if (!opened.length || !observedRuns || viewingAgent || active.length)
+      return active;
+    const settled: WorkflowRun[] = [];
+    for (const { id, epoch } of opened) {
+      const run = observedRuns.get(id);
+      if (!run || run.epoch !== epoch) return active;
+      settled.push(run);
+    }
+    return settled;
+  }, [active, opened, observedRuns, viewingAgent]);
+  const primary = visible[0];
+  const expanded =
+    !!primary &&
+    opened[0]?.id === primary.id &&
+    opened[0].epoch === primary.epoch;
+  // At coordinator settlement even a complete roster can be empty before
+  // history catches up. Keep the disclosure, not an unverified run snapshot.
+  if (
+    opened.length &&
+    !expanded &&
+    (primary ||
+      !observedRuns ||
+      props.observationUnavailable ||
+      opened.some(
+        ({ id, epoch }) =>
+          props.unreadableRuns?.has(id) ||
+          (observedRuns.has(id) && observedRuns.get(id)?.epoch !== epoch),
+      ))
+  )
+    setOpened([]);
   if (!primary) return null;
   return (
-    <DeckBar key={`${primary.epoch}:${primary.id}`} {...props} runs={active} />
+    <DeckBar
+      key={`${primary.epoch}:${primary.id}`}
+      {...props}
+      runs={visible}
+      expanded={expanded}
+      setOpened={setOpened}
+    />
   );
 }
 
@@ -414,15 +511,19 @@ function DeckBar({
   viewingAgent,
   onOpenAgent,
   onBackToMain,
-}: ExecutionDeckProps) {
+  expanded,
+  setOpened,
+}: ExecutionDeckProps & {
+  expanded: boolean;
+  setOpened(runs: Pick<WorkflowRun, "id" | "epoch">[]): void;
+}) {
   const translator = useT();
   const { t, tx } = translator;
-  const [expanded, setExpanded] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const toggle = (event: MouseEvent<HTMLButtonElement>) => {
     trigger.current = event.currentTarget;
-    setExpanded((shown) => !shown);
+    setOpened(expanded ? [] : runs.map(({ id, epoch }) => ({ id, epoch })));
   };
   const panelId = useId();
   const members = useMemo(
@@ -438,22 +539,24 @@ function DeckBar({
   const issues = members.reduce((n, member) => n + Number(member.issue), 0);
   const title = single
     ? primary.goal || tx(live ? workflowActivity(primary) : primary.status)
-    : t("{count} active runs", { count: runs.length });
+    : live
+      ? t("{count} active runs", { count: runs.length })
+      : t("Workflow progress");
   const toggleLabel = expanded
     ? t("Hide workflow progress")
     : t("Show workflow progress");
   const open = (agent: WorkflowAgent) => {
-    setExpanded(false);
+    setOpened([]);
     onOpenAgent?.(agent);
   };
   const close = useCallback(() => {
-    setExpanded(false);
+    setOpened([]);
     trigger.current?.focus({ preventScroll: true });
-  }, []);
+  }, [setOpened]);
   useEffect(() => {
     if (!expanded) return;
     const outside = (event: Event) => {
-      if (!shell.current?.contains(event.target as Node)) setExpanded(false);
+      if (!shell.current?.contains(event.target as Node)) setOpened([]);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
@@ -469,7 +572,7 @@ function DeckBar({
       document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [expanded, close]);
+  }, [expanded, close, setOpened]);
   return (
     <section
       className={`execution-deck${viewingAgent ? " viewing-agent" : ""}`}
@@ -519,7 +622,6 @@ function DeckBar({
                   context,
                   percent,
                   number,
-                  issue,
                 } = member;
                 const selected =
                   viewingAgent?.runId === run.id &&
@@ -529,7 +631,7 @@ function DeckBar({
                   label,
                   activity,
                   model,
-                  context,
+                  context && `${context} · ${percent}%`,
                   step.live && `${t("Tools")} ${step.live.toolCount}`,
                 ]
                   .filter(Boolean)
@@ -540,7 +642,7 @@ function DeckBar({
                     type="button"
                     className={`deck-shortcut ${step.status}`}
                     title={info}
-                    data-issue={issue || undefined}
+                    {...memberSurface(member)}
                     aria-label={`${t("Open subagent context")} ${number} · ${info}`}
                     aria-current={selected ? "true" : undefined}
                     onClick={() =>
@@ -549,15 +651,8 @@ function DeckBar({
                   >
                     {selected ? (
                       <FiEye aria-hidden="true" />
-                    ) : issue ? (
-                      <FiAlertTriangle aria-hidden="true" />
-                    ) : step.status === "completed" ? (
-                      <FiCheck aria-hidden="true" />
                     ) : (
-                      <span
-                        className={`agent-dot ${step.status}`}
-                        aria-hidden="true"
-                      />
+                      <MemberIcon member={member} />
                     )}
                     {number}
                     {percent !== undefined && (

@@ -51,15 +51,19 @@ export function useConversationRuns({
     terminal: RUN_WINDOW,
     browser: RUN_WINDOW,
   });
+  // The active roster and the durable conversation links advance separately.
+  // Keep verifying the visible panel even if neither source names it for a frame.
+  const [disclosed, setDisclosed] = useState<readonly string[]>();
   const watched = useMemo(
     () => [
       ...new Set([
         ...activeWorkflowIds,
+        ...(disclosed ?? []),
         ...conversation.runs.slice(-windows.terminal),
         ...(state?.runs ?? []).slice(-windows.browser),
       ]),
     ],
-    [activeWorkflowIds, conversation.runs, state?.runs, windows],
+    [activeWorkflowIds, disclosed, conversation.runs, state?.runs, windows],
   );
   const flows = useWorkflowRuns(
     runReader ?? reader,
@@ -156,5 +160,6 @@ export function useConversationRuns({
     activeImplementation,
     latestSettledDeliveryId,
     failedRunsCount: flows.failed?.size ?? 0,
+    setDisclosed,
   };
 }

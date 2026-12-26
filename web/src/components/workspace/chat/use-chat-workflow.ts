@@ -206,6 +206,7 @@ export function useChatWorkflow({
     retire: design.retire,
     runs: runObservation.runs,
     flows: runObservation.flows,
+    setDisclosed: runObservation.setDisclosed,
     liveWorkflow: runObservation.liveWorkflow,
     activeImplementation: runObservation.activeImplementation,
     latestSettledDeliveryId: runObservation.latestSettledDeliveryId,

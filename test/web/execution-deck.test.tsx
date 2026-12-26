@@ -228,12 +228,40 @@ describe("ExecutionDeck", () => {
       );
     const unknown = render(null);
     expect(unknown).not.toContain("<meter");
+    expect(unknown.match(/--deck-fill:\d+%/g)).toEqual([
+      "--deck-fill:0%",
+      "--deck-fill:100%",
+    ]);
     expect(unknown.match(/class="deck-percent">[^<]+/g)).toEqual([
       'class="deck-percent">0%',
       'class="deck-percent">120%',
     ]);
     expect(render(0)).toContain("<span>0%</span><meter");
     expect(render(120)).toMatch(/<span>120%<\/span><meter [^>]*value="100"/);
+  });
+
+  it("marks a re-asked question without changing the original failure or unrelated research", () => {
+    const run = makeRun({
+      steps: [
+        makeStep(`research-1-${randomUUID()}`, {
+          kind: "research",
+          status: "failed",
+        }),
+        makeStep(`research-1-${randomUUID()}`, { kind: "research" }),
+        makeStep(`research-2-${randomUUID()}`, { kind: "research" }),
+      ],
+    });
+    const html = renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <ExecutionDeck client={dummyClient} runs={[run]} />
+      </LocaleProvider>,
+    );
+    expect(html.match(/data-tone="\w+"/g)).toEqual([
+      'data-tone="error"',
+      'data-tone="warning"',
+      'data-tone="active"',
+    ]);
+    expect(html).toContain("重试中");
   });
 
   it("shows the selected agent's own context strip and read-only composer", () => {

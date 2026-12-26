@@ -9,6 +9,11 @@
   --text-body: light-dark(#2b2f36, #d8dce2);
   --text-secondary: light-dark(#505866, #9aa2af);
   --accent: light-dark(#5b45c9, #a78bfa);
+  --agent-active: light-dark(#174f73, #92c8e8);
+  --agent-success: light-dark(#125538, #72dba0);
+  --agent-error: light-dark(#90291f, #ff998e);
+  --agent-warning: light-dark(#694112, #f4b66a);
+  --agent-meta: light-dark(#414958, #bdc8d9);
   --focus: var(--accent);
   --action-fill: light-dark(#5b45c9, #7c6cf6);
   --on-action: #ffffff;
@@ -93,8 +98,7 @@
   --hl-keyword: var(--red);
   --term-bright-red: var(--red);
   --stop-glass-tint: #f43f5e;
-  --stop-red: var(--red);
-  --stop-red-hover: var(--red);
+  --stop-icon: light-dark(#a13d4d, #ffe2e7);
   --auth-green: var(--green);
   --hl-tag: var(--green);
   --hl-addition: var(--green);

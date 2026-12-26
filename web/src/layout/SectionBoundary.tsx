@@ -1,7 +1,14 @@
 import { Component, type ReactNode } from "react";
+import { ActionDialog } from "../components/actions/ActionDialog";
 import { useT } from "../i18n/locale";
 
 export type SectionBoundaryArea =
+  | "chat"
+  | "transcript"
+  | "workflow"
+  | "sidebar"
+  | "status"
+  | "dialog"
   | "turn"
   | "preview"
   | "agent"
@@ -34,6 +41,18 @@ function SectionBoundaryFallback({
   escapeLabel?: string;
 }) {
   const { t } = useT();
+  if (area === "dialog") {
+    return (
+      <ActionDialog
+        title={t("This section could not be displayed.")}
+        onClose={onEscape}
+      >
+        <button type="button" onClick={onRetry}>
+          {t("Try again")}
+        </button>
+      </ActionDialog>
+    );
+  }
   const body = (
     <div className={`section-boundary section-boundary-${area}`} role="alert">
       <p className="section-boundary-message">

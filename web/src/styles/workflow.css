@@ -4,7 +4,7 @@
   flex: none;
   max-width: 76px;
   overflow-wrap: anywhere;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 :where(.session-item) > .ep-state {
@@ -47,14 +47,14 @@
 }
 .receipt > h3 {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   font-weight: 700;
   letter-spacing: 0.6px;
   text-transform: uppercase;
   color: var(--text-faint);
 }
 .receipt > code {
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-dim);
 }
 .receipt > button {
@@ -88,7 +88,7 @@
   white-space: nowrap;
 }
 .conversation-heading > button {
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   flex: none;
 }
 .conversation-badge {
@@ -102,7 +102,7 @@
 }
 .conversation-info {
   margin: 2px 0 0;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .conversation-info p {
@@ -308,7 +308,7 @@ button.workflow-parallel-card:hover {
   flex: none;
   border: 1px solid currentColor;
   border-radius: 50%;
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
 }
 .workflow-stage.done {
   color: var(--green);
@@ -563,7 +563,7 @@ button.workflow-parallel-card:hover {
   flex-wrap: wrap;
   gap: 2px 12px;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .workflow-task-worktree {
   color: var(--accent-text);
@@ -571,7 +571,7 @@ button.workflow-parallel-card:hover {
 .workflow-task-path {
   display: block;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
 }
 .workflow-task-steps {
   display: flex;
@@ -580,16 +580,13 @@ button.workflow-parallel-card:hover {
   gap: 2px 6px;
   margin-top: 2px;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .workflow-task-steps > button {
   min-height: 22px;
   padding: 1px 7px;
   border-color: var(--border-soft);
-  font-size: 11.5px;
-  @media (pointer: coarse) {
-    min-height: 32px;
-  }
+  font-size: var(--workspace-meta-size);
 }
 .workflow-route > p {
   margin: 6px 0 2px;
@@ -799,7 +796,7 @@ button.workflow-parallel-card:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
 }
 /* The Tree tab: user messages as Pi's /tree shows them. Linear sessions read
  * as a quiet timeline; forks draw continuous active-path rails, fold long
@@ -871,7 +868,7 @@ button.workflow-parallel-card:hover {
 }
 .branches-pinned > button {
   padding: 2px 8px;
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .branch-rows {
   flex: 1;

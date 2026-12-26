@@ -653,7 +653,7 @@
   width: auto;
   gap: 5px;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .msg-omitted,
 .chat-turn-notice,

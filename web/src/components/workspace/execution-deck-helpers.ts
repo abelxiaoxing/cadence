@@ -24,6 +24,7 @@ export interface DeckMember {
   percent?: number;
   context?: string;
   issue: boolean;
+  retrying: boolean;
 }
 
 export function conversationDeckRuns(
@@ -55,6 +56,7 @@ export function subagentMembers(
 ): DeckMember[] {
   const members: DeckMember[] = [];
   for (const run of runs) {
+    let failedQuestions: Set<string> | undefined;
     for (const step of run.steps) {
       if (
         !step.childRunId &&
@@ -71,16 +73,28 @@ export function subagentMembers(
           : assignment);
       const { live, model } = step;
       const state = stepDisplayState(step);
+      // A fresh worker can re-ask a failed numbered research question in this run.
+      if (question && step.kind === "research" && state === "failed") {
+        failedQuestions ??= new Set();
+        failedQuestions.add(assignment);
+      }
+      const retrying =
+        state === "running" &&
+        step.kind === "research" &&
+        !!failedQuestions?.has(assignment);
       const used = live?.contextTokens;
       const window = live?.contextWindow;
       const percent =
-        used !== undefined && window ? contextPercent(used, window) : undefined;
+        state === "running" && used !== undefined && window
+          ? contextPercent(used, window)
+          : undefined;
       members.push({
         key: `${run.id}:${step.id}`,
         run,
         step,
         number: members.length + 1,
         label,
+        retrying,
         issue: [
           "failed",
           "timeout",
@@ -93,12 +107,14 @@ export function subagentMembers(
         activity:
           step.status !== "running"
             ? tx(state)
-            : live?.currentTarget ||
-              (live?.currentTool
-                ? t("Running {tool}", { tool: live.currentTool })
-                : step.kind === "research"
-                  ? t("Researching")
-                  : t("Thinking")),
+            : retrying
+              ? t("Retrying")
+              : live?.currentTarget ||
+                (live?.currentTool
+                  ? t("Running {tool}", { tool: live.currentTool })
+                  : step.kind === "research"
+                    ? t("Researching")
+                    : t("Thinking")),
         model:
           model &&
           (model.thinking && model.thinking !== "off"
@@ -107,10 +123,9 @@ export function subagentMembers(
         percent,
         context:
           percent !== undefined && used !== undefined && window
-            ? t("Context {used} / {window} · {percent}%", {
+            ? t("Context {used} / {window}", {
                 used: formatTokens(used),
                 window: formatTokens(window),
-                percent,
               })
             : undefined,
       });

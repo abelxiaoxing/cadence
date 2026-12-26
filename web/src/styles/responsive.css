@@ -214,9 +214,6 @@
   .fp-toc {
     flex: auto;
   }
-  .timeline-mount {
-    min-height: 420px;
-  }
   .model-popover-backdrop {
     display: block;
     position: fixed;
@@ -424,7 +421,7 @@
   .mobile-details-section > h3 {
     margin: 0 0 6px;
     color: var(--text-faint);
-    font-size: 11px;
+    font-size: var(--workspace-meta-size);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -841,12 +838,25 @@
   }
 }
 
-/* Finger-sized targets for coarse pointers. */
+/* Keep dense secondary controls at 36px and primary delivery actions at 44px.
+ * Specific controls set their own dimensions above the zero-specificity base. */
 @media (pointer: coarse) {
-  :where(button) {
-    min-height: 36px;
+  .composer-toolbar > .primary,
+  .composer-toolbar > .danger,
+  .readonly-composer-stop {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
   }
-  .composer-split > button {
+  .deck-telemetry .workflow-line-stop {
+    min-width: 44px;
+  }
+  .composer-split > button,
+  .chat-composer .composer-attach,
+  .notice-close,
+  .session-action,
+  .branch-act,
+  .msg-version-step {
     width: 36px;
     height: 36px;
     min-height: 36px;
@@ -854,46 +864,42 @@
   .composer-delivery {
     gap: 8px;
   }
+  :where(button),
+  .chat-composer .composer-toolbar .model-trigger,
+  .chat-composer .composer-toolbar .model-thinking-trigger,
+  .workflow-task-steps > button,
+  .page-controls > button,
+  .branch-row,
+  .branch-fold,
   .chip,
   .tb-tab,
   .rp-tab,
   .session-item,
+  .file-item,
   .lp-section-action,
   .ep-toggle {
-    min-height: 32px;
-  }
-  .notice-close {
-    width: 32px;
-    height: 32px;
-  }
-  .chat-turn .msg-action {
-    min-width: 32px;
-    min-height: 32px;
-  }
-  .lp-filter {
-    height: 34px;
-  }
-  .lp-filter-clear {
-    min-width: 32px;
-    min-height: 32px;
-    justify-content: center;
-  }
-  .session-action {
-    width: 32px;
-    height: 32px;
-  }
-  .branch-act,
-  .msg-version-step {
-    width: 32px;
-    min-height: 32px;
-    height: 32px;
-  }
-  .branch-row {
     min-height: 36px;
   }
+  .chat-turn .msg-action,
+  .chat-composer .mode-toggle,
+  .deck-shortcut,
+  .deck-toggle,
+  .deck-peek-toggle,
+  .lp-filter-clear {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .lp-filter {
+    height: 38px;
+  }
+  .lp-filter-clear {
+    justify-content: center;
+  }
   .branch-fold {
-    min-height: 28px;
     padding: 2px 10px 2px 6px;
+  }
+  .workflow-card .workflow-task-steps > button {
+    min-height: 44px;
   }
   .mention-item {
     min-height: 40px;

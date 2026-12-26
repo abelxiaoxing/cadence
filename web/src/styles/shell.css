@@ -961,10 +961,12 @@ button.status-cwd:disabled {
 /* ---- Timeline host ---- */
 .timeline-view {
   min-height: 0;
+  container: timeline / inline-size;
 }
 .timeline-mount {
-  height: 70dvh;
-  min-height: 450px;
+  position: relative;
+  isolation: isolate;
+  height: max(650px, 70dvh);
 }
 
 /* Conversation-first workspace: pi's project/session hierarchy, with Cadence
@@ -1053,7 +1055,7 @@ button.status-cwd:disabled {
 }
 .coverage-details {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 .coverage-details > summary {

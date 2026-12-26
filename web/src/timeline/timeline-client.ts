@@ -392,7 +392,10 @@ const timeline = {
     }
 
     function tlDom(): HTMLDivElement {
-      if (!tlDomEl) tlDomEl = document.createElement("div");
+      if (!tlDomEl) {
+        tlDomEl = document.createElement("div");
+        tlDomEl.className = "rtr-vis";
+      }
       return tlDomEl;
     }
 
@@ -547,7 +550,7 @@ const timeline = {
           zoomMax: 1000 * 60 * 60 * 24 * 30,
           margin: { item: 3, axis: 6 },
           tooltip: { followMouse: true, overflowMethod: "cap" },
-          height: matchMedia("(max-width: 640px)").matches ? "200px" : "252px",
+          height: "100%",
         });
         tl.on("select", (props) => {
           if (suppressSelect) return;

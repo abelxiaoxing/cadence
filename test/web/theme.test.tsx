@@ -372,15 +372,138 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
         contrast(color("--accent", scheme), surface),
       ).toBeGreaterThanOrEqual(GRAPHIC);
   });
+  it("keeps agent labels, models and high usage readable across the context fill and hover", () => {
+    const base = ".execution-deck [data-tone]";
+    const hover = `${base}:is(:hover, :focus-within, [aria-current])`;
+    const canvas = color("--bg", scheme);
+    const shell = over(ruleColor(".deck-shell", "background", scheme), canvas);
+    // The popover floats over the transcript, not inside the shell's paint.
+    const menu = ruleColor(".deck-details", "background", scheme);
+    const gradient = declaration(`${base}::before`, "background-image");
+    const stops = Array.from(
+      gradient.matchAll(
+        /color-mix\(in srgb, var\(--tone\) ([\d.]+)%, transparent\)/g,
+      ),
+      (m) => Number(m[1]) / 100,
+    );
+    expect(stops.length).toBeGreaterThanOrEqual(2);
+    expect(stops).toHaveLength(gradient.split("color-mix(").length - 1);
+    expect(declaration(base, "background-color")).toBe(
+      "color-mix(in srgb, var(--tone) var(--wash), transparent)",
+    );
+    // Hover adds a solid inset stroke, without covering the fill or the model.
+    expect(declaration(".deck-row-open:hover", "background")).toBe(
+      "transparent",
+    );
+    expect(declaration(hover, "border-color")).toBe("var(--tone)");
+    expect(declaration(hover, "box-shadow")).toContain(
+      "inset 0 0 0 1px var(--tone)",
+    );
+    for (const prop of ["background", "background-color", "color"])
+      expect(declarations.has(`${selectorKey(hover)} { ${prop} }`)).toBe(false);
+    for (const label of [
+      ".deck-shortcut[data-tone]",
+      ".deck-row-info > :first-child",
+      ".deck-usage",
+      ".deck-reason",
+    ])
+      expect(declaration(label, "color")).toBe("var(--tone)");
+    const high = ruleColor(
+      "[data-high-usage] :is(.deck-percent, .deck-usage)",
+      "color",
+      scheme,
+    );
+    const name = ruleColor(".deck-row-name strong", "color", scheme);
+    for (const state of ["idle", "active", "success", "error", "warning"]) {
+      const selector =
+        state === "idle" ? base : `.execution-deck [data-tone=${state}]`;
+      const tone = ruleColor(selector, "--tone", scheme);
+      const [r, g, b] = tone;
+      const wash =
+        declarations.get(`${selector} { --wash }`) ??
+        declaration(base, "--wash");
+      for (const [surface, label] of [
+        [shell, ".deck-percent"],
+        [over(menu, canvas), ".deck-row-open"],
+        [over(menu, color("--text", scheme)), ".deck-row-open"],
+      ] as const) {
+        const unfilled = over(
+          [r, g, b, Number.parseFloat(wash) / 100],
+          surface,
+        );
+        const meta = ruleColor(label, "color", scheme);
+        for (const alpha of [0, ...stops]) {
+          const backing = over([r, g, b, alpha], unfilled);
+          for (const ink of [tone, high, meta, name])
+            expect(
+              contrast(ink, backing),
+              `${state} ${label} at ${alpha}`,
+            ).toBeGreaterThanOrEqual(AA);
+        }
+      }
+    }
+  });
+  it("keeps both Stop glyphs distinct on tinted glass at rest and on hover", () => {
+    const canvas = color("--bg", scheme);
+    const capsule = over(
+      ruleColor(".composer-dock::before", "background", scheme),
+      canvas,
+    );
+    const shell = over(ruleColor(".deck-shell", "background", scheme), canvas);
+    const agent = over(
+      ruleColor(".readonly-composer-box", "background", scheme),
+      shell,
+    );
+    const fallback = ruleColor(
+      "@supports not (backdrop-filter: blur(1px)) / .composer-dock::before",
+      "background-color",
+      scheme,
+    );
+    for (const [button, surfaces] of [
+      [
+        ".composer-toolbar > .danger",
+        [capsule, over(color("--grain", scheme), capsule), fallback],
+      ],
+      [".readonly-composer-stop", [agent]],
+    ] as const) {
+      expect(declaration(`${button} > svg`, "fill")).toBe("currentColor");
+      const ink = ruleColor(button, "color", scheme);
+      const [r, g, b] = color("--stop-glass-tint", scheme);
+      const [rest, hover] = [button, `${button}:hover:not(:disabled)`].map(
+        (s) => {
+          const mix =
+            /^color-mix\(in srgb, var\(--stop-glass-tint\) ([\d.]+)%, transparent\)$/.exec(
+              declaration(s, "background"),
+            );
+          return Number(mix?.[1]) / 100;
+        },
+      );
+      expect(hover).toBeGreaterThan(rest);
+      for (const surface of surfaces)
+        for (const alpha of [rest, hover])
+          expect(
+            contrast(ink, over([r, g, b, alpha], surface)),
+          ).toBeGreaterThanOrEqual(GRAPHIC);
+    }
+  });
   it("reserves the cobalt Send face for an enabled action", () => {
     const idle = ".composer-toolbar > .primary:disabled";
     const send = ".composer-toolbar > .primary:enabled";
     const fill = ruleColor(send, "background", scheme);
     expect(ruleColor(idle, "background", scheme)).not.toEqual(fill);
     expect(declaration(idle, "box-shadow")).toBe("none");
-    expect(
-      contrast(ruleColor(send, "color", scheme), fill),
-    ).toBeGreaterThanOrEqual(GRAPHIC);
+    const mix =
+      /^color-mix\(in srgb, var\(--action-fill\) ([\d.]+)%, black\)$/.exec(
+        declaration(`${send}:hover`, "background"),
+      );
+    const amount = Number(mix?.[1]) / 100;
+    expect(amount).toBeLessThan(1);
+    const hover = over([fill[0], fill[1], fill[2], amount], [0, 0, 0, 1]);
+    // Send is an arrow, not a text label. Measure its glyph on both faces.
+    for (const face of [fill, hover])
+      expect(
+        contrast(ruleColor(send, "color", scheme), face),
+      ).toBeGreaterThanOrEqual(GRAPHIC);
   });
   it("separates folder and file strokes while keeping both visible on glass", () => {
     const wing = over(color("--glass-surface", scheme), color("--bg", scheme));
@@ -571,6 +694,15 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     const fallback = `@supports not (backdrop-filter: blur(1px)) / ${wing}`;
     const solid = ruleColor(fallback, "background-color", scheme);
     expect(solid[3]).toBe(1);
+    // Docked labels retain the faint root ink; compact drawers remap it below.
+    for (const surface of [over(fill, color("--bg", scheme)), solid]) {
+      const grain = over(color("--grain", scheme), surface);
+      for (const label of [".lp-section-title", ".panel-empty"])
+        expect(
+          contrast(ruleColor(label, "color", scheme), grain),
+          label,
+        ).toBeGreaterThanOrEqual(AA);
+    }
     for (const prop of ["background", "background-image", "background-size"])
       expect(declarations.has(`${fallback} { ${prop} }`)).toBe(false);
     const compact = `@media (max-width: 900px) / ${wing}`;
@@ -943,6 +1075,7 @@ it.each(["dark", "light"] as const)(
       for (const name of [
         "text",
         "text-secondary",
+        "text-faint",
         "link",
         "green",
         "red",

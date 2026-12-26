@@ -1,5 +1,5 @@
 /** Left navigation sidebar: persistent TaskSidebar shell. */
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, useCallback } from "react";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../src/service/contracts/workflow.ts";
 import type {
@@ -119,6 +119,7 @@ export function AppSidebar({
   signInRequired: boolean;
 }) {
   const { t } = useT();
+  const onNewConversation = useCallback(() => onSelectChat(), [onSelectChat]);
 
   return (
     <TaskSidebar
@@ -181,7 +182,7 @@ export function AppSidebar({
       }
       conversationId={chatId}
       onConversation={onSelectChat}
-      onNewConversation={() => onSelectChat()}
+      onNewConversation={onNewConversation}
       onSearchMessages={onSearchMessages}
       actionCurrent={actionCurrent}
       actionsUnavailable={historyActionsUnavailable}

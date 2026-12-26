@@ -1,5 +1,14 @@
 /** Streaming transcript region with lazy turn rows, and question rail. */
-import { Fragment, type ReactNode, type RefObject, useMemo } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { FiArrowDown } from "react-icons/fi";
 import type {
   CadenceConversation,
@@ -14,8 +23,11 @@ import {
   offBranch,
   type SendAnchor,
 } from "../../../client/conversation-anchor";
-import type { LoadedTurn } from "../../../client/conversation-reader";
-import { describeError, type Translator } from "../../../i18n/locale";
+import {
+  type LoadedTurn,
+  unsettled,
+} from "../../../client/conversation-reader";
+import { describeError, type Translator, useT } from "../../../i18n/locale";
 import { SectionBoundary } from "../../../layout/SectionBoundary";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import type {
@@ -34,7 +46,7 @@ import {
   WorkflowRecord,
   type WorkflowRecordAccess,
 } from "../workflow/WorkflowRecord";
-import type { placeWorkflows } from "../workflow/workflow-helpers";
+import { placeWorkflows } from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { SearchRevealTarget, Target } from "./types";
 
@@ -44,7 +56,10 @@ interface TranscriptRowsProps {
   rows: readonly (WindowRow & { turn: LoadedTurn })[];
   lazy: ReturnType<typeof useLazyWindow>;
   scrollRef: RefObject<HTMLDivElement | null>;
-  placed: ReturnType<typeof placeWorkflows>;
+  runs: ReadonlyMap<string, WorkflowRun>;
+  turns: readonly LoadedTurn[];
+  mobile: boolean;
+  earlier: boolean;
   dockedRun?: WorkflowRun;
   latestSettledDeliveryId?: string;
   onOpenAgent?(agent: WorkflowAgent): void;
@@ -74,9 +89,8 @@ export interface ChatTranscriptProps {
   available: boolean;
   activitySelected: boolean;
   summary?: ChatSummary;
-  earlier: boolean;
   loadingEarlier: boolean;
-  history: ReturnType<typeof useTranscriptRows>;
+  history: TranscriptRowsProps;
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll(): void;
   slowReading: boolean;
@@ -112,6 +126,37 @@ export interface ChatTranscriptProps {
   onJump(messageId: string): void;
 }
 
+/** Announce only a live-to-terminal edge observed in this visible chat. A
+ * historical, cached or newly selected reply is not a completion event. */
+export const ReplyAnnouncement = memo(function ReplyAnnouncement({
+  status,
+}: {
+  status?: ChatSummary["status"];
+}) {
+  const { t } = useT();
+  const live = useRef(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    const wasLive = live.current;
+    live.current = unsettled(status);
+    if (!wasLive || live.current) setMessage("");
+    else if (status === "completed") setMessage(t("Reply completed."));
+    else if (status === "failed" || status === "timeout")
+      setMessage(t("Reply failed."));
+    else if (status === "canceled") setMessage(t("Reply interrupted."));
+    else setMessage("");
+  }, [status, t]);
+  return (
+    <span
+      className="visually-hidden reply-announcement"
+      role="status"
+      aria-atomic="true"
+    >
+      {message}
+    </span>
+  );
+});
+
 function TranscriptNote({
   children,
   role,
@@ -129,13 +174,16 @@ function TranscriptNote({
 /** Keep the loaded history independent of draft-bound controls
  * and the Send's first-frame echo. Only the window's rendering inputs
  * matter here, not the identity of its controller. */
-export function useTranscriptRows({
+function useTranscriptRows({
   record,
   count,
   rows,
   lazy: { hidden, placeholder, recordMeasured, register },
   scrollRef,
-  placed,
+  runs,
+  turns,
+  mobile,
+  earlier,
   dockedRun,
   latestSettledDeliveryId,
   onOpenAgent,
@@ -156,29 +204,42 @@ export function useTranscriptRows({
   anchored,
   searchReveal,
 }: TranscriptRowsProps) {
+  const placed = useMemo(
+    () => placeWorkflows(turns, runs.values(), earlier, mobile),
+    [turns, runs, earlier, mobile],
+  );
   return useMemo(() => {
     const workflowLine = (run: WorkflowRun) => {
       if (run === dockedRun) return null;
       return (
-        <WorkflowLine
+        <SectionBoundary
           key={run.id}
-          client={record.client}
-          run={run}
-          defaultExpanded={run.id === latestSettledDeliveryId}
-          canCancelWorkflow={record.canCancelWorkflow}
-          record={
-            <WorkflowRecord {...record} id={run.id} onOpenAgent={onOpenAgent} />
-          }
-          onOpenStep={(step) =>
-            onOpenAgent?.({
-              runId: run.id,
-              stepId: step.id,
-              label: workflowAgentLabel(step.id),
-            })
-          }
-          onDiscuss={onDiscuss}
-          onChanged={record.onChanged}
-        />
+          area="workflow"
+          resetKey={`${run.epoch}:${run.status}`}
+        >
+          <WorkflowLine
+            client={record.client}
+            run={run}
+            defaultExpanded={run.id === latestSettledDeliveryId}
+            canCancelWorkflow={record.canCancelWorkflow}
+            record={
+              <WorkflowRecord
+                {...record}
+                id={run.id}
+                onOpenAgent={onOpenAgent}
+              />
+            }
+            onOpenStep={(step) =>
+              onOpenAgent?.({
+                runId: run.id,
+                stepId: step.id,
+                label: workflowAgentLabel(step.id),
+              })
+            }
+            onDiscuss={onDiscuss}
+            onChanged={record.onChanged}
+          />
+        </SectionBoundary>
       );
     };
 
@@ -292,9 +353,8 @@ export function ChatTranscript({
   available,
   activitySelected,
   summary,
-  earlier,
   loadingEarlier,
-  history,
+  history: rowProps,
   scrollRef,
   onScroll,
   slowReading,
@@ -324,6 +384,7 @@ export function ChatTranscript({
   activeQuestion,
   onJump,
 }: ChatTranscriptProps) {
+  const history = useTranscriptRows(rowProps);
   return (
     <div
       className="chat-messages-wrap"
@@ -356,7 +417,7 @@ export function ChatTranscript({
         )}
         {/* The row keeps its place: a ring while the earlier page is read,
             with the status word for readers of the page. */}
-        {history.rows.length > 0 && earlier && (
+        {history.rows.length > 0 && rowProps.earlier && (
           <div className="chat-earlier" role="status">
             {loadingEarlier && (
               <>
