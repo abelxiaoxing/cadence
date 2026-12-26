@@ -5,6 +5,7 @@ import {
   HOST_RESERVE_BYTES,
   HOST_WARMUP_MS,
   HostCapacity,
+  type HostCapacityRunOptions,
 } from "../src/service/host-capacity.ts";
 
 const GIB = 1024 ** 3;
@@ -26,6 +27,7 @@ function fixture(cores = 8, memory = 64 * GIB) {
     cost: (typeof HOST_COST)[keyof typeof HOST_COST],
     signal = never,
     queued?: (ahead: number) => void,
+    options?: HostCapacityRunOptions,
   ) =>
     capacity.run(
       cost,
@@ -36,6 +38,7 @@ function fixture(cores = 8, memory = 64 * GIB) {
           open.set(name, resolve);
         }),
       queued,
+      options,
     );
   const finish = async (name: string) => {
     open.get(name)?.();
@@ -197,4 +200,117 @@ it("cleans up queued waiter, abort listener and capacity when queued() throws", 
   expect(f.started).toEqual(["first", "next"]);
   await f.finish("next");
   await Promise.all([first, next]);
+});
+
+it("supports the integration cost tier alongside light and heavy", async () => {
+  expect(HOST_COST.integration).toEqual({ cores: 2, bytes: GIB });
+  // 4 cores fit two integration steps (2 cores each), queuing the third.
+  const f = fixture(4);
+  const all = [
+    f.step("int-1", HOST_COST.integration),
+    f.step("int-2", HOST_COST.integration),
+    f.step("int-3", HOST_COST.integration),
+  ];
+  await f.settle();
+  expect(f.started).toEqual(["int-1", "int-2"]);
+  await f.finish("int-1");
+  expect(f.started).toEqual(["int-1", "int-2", "int-3"]);
+  await f.finish("int-2");
+  await f.finish("int-3");
+  await Promise.all(all);
+});
+
+it("exclusive steps act as a global drain barrier and never overlap any other step", async () => {
+  const f = fixture(8);
+  const a = f.step("a", HOST_COST.light);
+  const b = f.step("b", HOST_COST.light);
+  await f.settle();
+  expect(f.started).toEqual(["a", "b"]);
+  // Queue an exclusive barrier followed by light steps that would otherwise fit.
+  const excl = f.step("excl", HOST_COST.light, never, undefined, {
+    exclusive: true,
+  });
+  const after1 = f.step("after-1", HOST_COST.light);
+  const after2 = f.step("after-2", HOST_COST.light);
+  await f.settle();
+  // Neither the exclusive step nor steps behind it start while a and b run.
+  expect(f.started).toEqual(["a", "b"]);
+  await f.finish("a");
+  expect(f.started).toEqual(["a", "b"]);
+  await f.finish("b");
+  // Once drained, excl runs completely alone.
+  expect(f.started).toEqual(["a", "b", "excl"]);
+  await f.finish("excl");
+  // After excl settles, queued steps resume concurrently.
+  expect(f.started).toEqual(["a", "b", "excl", "after-1", "after-2"]);
+  await f.finish("after-1");
+  await f.finish("after-2");
+  await Promise.all([a, b, excl, after1, after2]);
+});
+
+it("serializes steps sharing a resourceLock in strict FIFO while allowing distinct locks and unlocked work concurrently", async () => {
+  const f = fixture(8);
+  const db1 = f.step("db-1", HOST_COST.light, never, undefined, {
+    resourceLock: "db",
+  });
+  const db2 = f.step("db-2", HOST_COST.light, never, undefined, {
+    resourceLock: "db",
+  });
+  const db3 = f.step("db-3", HOST_COST.light, never, undefined, {
+    resourceLock: "db",
+  });
+  const gpu1 = f.step("gpu-1", HOST_COST.light, never, undefined, {
+    resourceLock: "gpu",
+  });
+  const plain = f.step("plain-1", HOST_COST.light);
+  await f.settle();
+  // db-1, gpu-1, and plain-1 run concurrently; db-2 and db-3 wait FIFO behind db-1.
+  expect(f.started).toEqual(["db-1", "gpu-1", "plain-1"]);
+  await f.finish("db-1");
+  expect(f.started).toEqual(["db-1", "gpu-1", "plain-1", "db-2"]);
+  await f.finish("db-2");
+  expect(f.started).toEqual(["db-1", "gpu-1", "plain-1", "db-2", "db-3"]);
+  await f.finish("db-3");
+  await f.finish("gpu-1");
+  await f.finish("plain-1");
+  await Promise.all([db1, db2, db3, gpu1, plain]);
+});
+
+it("aborting queued resourceLock and exclusive waiters cleans up without leaking locks or stalling later steps", async () => {
+  const f = fixture(8);
+  const db1 = f.step("db-1", HOST_COST.light, never, undefined, {
+    resourceLock: "db",
+  });
+  const abortDb2 = new AbortController();
+  const db2 = expect(
+    f.step("db-2", HOST_COST.light, abortDb2.signal, undefined, {
+      resourceLock: "db",
+    }),
+  ).rejects.toThrow("stale");
+  const db3 = f.step("db-3", HOST_COST.light, never, undefined, {
+    resourceLock: "db",
+  });
+  const abortExcl = new AbortController();
+  const excl = expect(
+    f.step("excl", HOST_COST.light, abortExcl.signal, undefined, {
+      exclusive: true,
+    }),
+  ).rejects.toThrow("stale");
+  const after = f.step("after", HOST_COST.light);
+  await f.settle();
+  // after is blocked behind the queued exclusive barrier.
+  expect(f.started).toEqual(["db-1"]);
+  // Aborting the exclusive barrier immediately admits `after` (since db-1 is non-exclusive).
+  abortExcl.abort();
+  await excl;
+  await f.settle();
+  expect(f.started).toEqual(["db-1", "after"]);
+  // Aborting db-2 hands the db lock directly to db-3 once db-1 settles.
+  abortDb2.abort();
+  await db2;
+  await f.finish("db-1");
+  expect(f.started).toEqual(["db-1", "after", "db-3"]);
+  await f.finish("db-3");
+  await f.finish("after");
+  await Promise.all([db1, db3, after]);
 });

@@ -86,6 +86,7 @@ const TOOLS: Readonly<
 > = {
   cadence_knowledge: [FiBookOpen, "read", "Read project knowledge"],
   cadence_research: [FiSearch, "search", "Research"],
+  cadence_step: [FiFileText, "read", "Read workflow step"],
   cadence_design: [FiSliders, "default", "Choose options"],
   cadence_deliver: [FiClipboard, "default", "Start implementation"],
   cadence_plan: [FiClipboard, "default", "Prepare plan"],

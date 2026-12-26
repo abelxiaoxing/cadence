@@ -200,10 +200,54 @@ export function runElapsedMs(
 }
 
 /** Truthful progress fill for a workflow card's hairline bar, derived from
- * owner-recorded delivery stages, DAG tasks, or recorded steps. */
+ * owner-recorded epic milestones, delivery stages, DAG tasks, or recorded steps. */
 export function workflowProgress(run: WorkflowRun): WorkflowProgressBar | null {
   const unmerged = run.delivery?.integration.status === "branch";
   const hasDeviations = !!run.deviations?.length;
+  if (run.epic && run.epic.milestones.length > 0) {
+    const total = run.epic.milestones.length;
+    const completed = run.epic.milestones.filter(
+      (milestone) => milestone.status === "done",
+    ).length;
+    if (run.status === "completed") {
+      return {
+        percent: 100,
+        tone: unmerged || hasDeviations ? "warning" : "success",
+        completed: total,
+        total,
+      };
+    }
+    if (run.status === "paused") {
+      return {
+        percent: Math.max(12, Math.round((completed / total) * 100)),
+        tone: "warning",
+        completed,
+        total,
+      };
+    }
+    if (workflowLive(run)) {
+      const hasActive = run.epic.milestones.some((m) => m.status === "active");
+      const raw = Math.round(
+        ((completed + (hasActive ? 0.35 : 0)) / total) * 100,
+      );
+      return {
+        percent: Math.max(12, Math.min(96, raw)),
+        tone: run.status === "queued" ? "idle" : "active",
+        indeterminate: completed === 0 && !hasActive,
+        completed,
+        total,
+      };
+    }
+    return {
+      percent: Math.max(10, Math.round((completed / total) * 100)),
+      tone:
+        run.status === "unknown" || run.status === "canceled"
+          ? "warning"
+          : "error",
+      completed,
+      total,
+    };
+  }
   if (run.stage && (run.delivery || run.execution)) {
     const stageIndex = deliveryStages.slice(-4).indexOf(run.stage);
     if (run.status === "completed") {

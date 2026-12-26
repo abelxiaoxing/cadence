@@ -28,6 +28,8 @@ import {
   Deviations,
 } from "../WorkflowEvidence";
 import { CadencePulse } from "./CadencePulse";
+import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
+import { EpicWavePanel } from "./EpicWavePanel";
 import {
   type PatchObservation,
   RecordedPatch,
@@ -46,6 +48,7 @@ import {
   workflowActivity,
   workflowDuration,
   workflowLive,
+  workflowPaused,
 } from "./workflow-helpers";
 import { subagentMembers, workflowProgress } from "./workflow-telemetry";
 
@@ -521,17 +524,19 @@ export function WorkflowLine({
   const goal = useId();
   const bodyId = useId();
   // Preserve explicit user collapse/expand across live polls while allowing
-  // live runs and the latest settled delivery to default expanded.
+  // live runs, paused circuit-breaker runs, and the latest settled delivery
+  // to default expanded.
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
-  const expanded = userToggled ?? defaultExpanded;
   const live = workflowLive(run);
+  const paused = workflowPaused(run);
+  const expanded = userToggled ?? (defaultExpanded || paused);
   const members = useMemo(
     () => (live ? subagentMembers([run], translator) : []),
     [live, run, translator],
   );
   const progress = useMemo(
-    () => (live ? workflowProgress(run) : null),
-    [live, run],
+    () => (live || paused ? workflowProgress(run) : null),
+    [live, paused, run],
   );
   // A completed delivery that departed from its agreement says so here.
   const deviations =
@@ -545,9 +550,20 @@ export function WorkflowLine({
   const d = run.delivery;
   const unmerged = d?.integration.status === "branch" ? d : undefined;
   const commit = merged(run);
+  const epic = run.epic;
+  const epicTag =
+    paused && epic?.activeBreaker
+      ? tx(epic.activeBreaker.reason)
+      : epic && !live && epic.totalWaves > 0
+        ? t("Wave {current} of {total}", {
+            current: Math.min(epic.currentWave + 1, epic.totalWaves),
+            total: epic.totalWaves,
+          })
+        : "";
   const lead = join([
     unmerged ? branchWarning(unmerged, t) : "",
     tx(run.status),
+    epicTag,
   ]);
   const tail = join([
     commit
@@ -623,7 +639,7 @@ export function WorkflowLine({
           />
         )}
       </div>
-      {live && progress && (
+      {(live || paused) && progress && (
         <div
           className="workflow-progress-bar"
           data-tone={progress.tone}
@@ -648,9 +664,12 @@ export function WorkflowLine({
         <WorkflowLineProgress
           id={bodyId}
           run={run}
+          client={client}
           reader={reader ?? client}
           workbenchStream={workbenchStream}
+          canCancelWorkflow={canCancelWorkflow}
           onDiscuss={onDiscuss}
+          onChanged={onChanged}
           record={record}
           onOpenStep={onOpenStep}
         />
@@ -663,33 +682,53 @@ export function WorkflowLine({
  * interactive timeline with context-filled subagent rows, and lazy metadata. */
 export function WorkflowLineProgress({
   run,
+  client,
   reader,
   workbenchStream,
+  canCancelWorkflow,
   now,
   id,
   record,
   onOpenStep,
   onDiscuss,
+  onChanged,
 }: {
   run: WorkflowRun;
+  client?: ServiceClient;
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
+  canCancelWorkflow?: CanCancelWorkflow;
   now?: number;
   id?: string;
   record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
+  onChanged?(): void;
 }) {
   const { t, tx } = useT();
   const live = workflowLive(run);
+  const paused = workflowPaused(run);
   return (
     <div className="workflow-line-body" id={id}>
       {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
-      {live && run.notice && (
+      {(live || paused) && run.notice && !run.epic?.activeBreaker && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
+      <CircuitBreakerPanel
+        run={run}
+        client={client}
+        canAct={canCancelWorkflow}
+        onChanged={onChanged}
+      />
+      <EpicWavePanel
+        run={run}
+        client={client}
+        canAct={canCancelWorkflow}
+        onChanged={onChanged}
+        onOpenStep={onOpenStep}
+      />
       {!!run.deviations?.length && <Deviations run={run} />}
-      {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
+      {!live && !paused && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
       <AssignmentBoard
         run={run}
         steps={run.steps}

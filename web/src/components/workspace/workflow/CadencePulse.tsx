@@ -1,4 +1,4 @@
-import { FiAlertTriangle, FiCheck, FiX } from "react-icons/fi";
+import { FiAlertTriangle, FiCheck, FiPauseCircle, FiX } from "react-icons/fi";
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 
 /** Decorative only: the adjacent phase or outcome supplies the actual state. */
@@ -11,6 +11,8 @@ export function CadencePulse({ run }: { run: WorkflowRun }) {
       <FiCheck className="pulse-complete" aria-hidden="true" />
     );
   }
+  if (run.status === "paused")
+    return <FiPauseCircle className="pulse-warning" aria-hidden="true" />;
   if (run.status === "unknown")
     return <FiAlertTriangle className="pulse-warning" aria-hidden="true" />;
   if (run.status !== "running" && run.status !== "queued")

@@ -33,6 +33,7 @@ import {
   clipUnits,
   WORKFLOW_LIMITS,
   type WorkflowCheck,
+  type WorkflowCheckOutputAssertions,
   type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowSetup,
@@ -96,12 +97,82 @@ import {
   RECORD_BYTES,
   STEP_UNITS,
   type StepProcess,
+  SUBMISSION_OVERSIZE,
   settledExit,
   structuredSubmission,
   WorkflowFailure,
 } from "./types.ts";
 
 export type CheckVerdict = "passed" | "fast-failed" | "heavy-failed";
+
+export interface OutputAssertionResult {
+  ok: boolean;
+  failures: string[];
+}
+
+/** Deterministically evaluate output regex assertions against combined
+ * stdout+stderr so exit-code-0 silent skips or error banners never pass. */
+export function evaluateOutputAssertions(
+  output: string,
+  assertions?: WorkflowCheckOutputAssertions,
+): OutputAssertionResult {
+  if (!assertions) return { ok: true, failures: [] };
+  const failures: string[] = [];
+  for (const pattern of assertions.mustMatch ?? []) {
+    try {
+      const re = new RegExp(pattern);
+      if (!re.test(output)) {
+        failures.push(
+          `Output assertion failed: required pattern ${JSON.stringify(pattern)} did not match command output.`,
+        );
+      }
+    } catch {
+      failures.push(
+        `Output assertion failed: invalid mustMatch pattern ${JSON.stringify(pattern)}.`,
+      );
+    }
+  }
+  for (const pattern of assertions.mustNotMatch ?? []) {
+    try {
+      const re = new RegExp(pattern);
+      if (re.test(output)) {
+        failures.push(
+          `Output assertion failed: forbidden pattern ${JSON.stringify(pattern)} matched command output.`,
+        );
+      }
+    } catch {
+      failures.push(
+        `Output assertion failed: invalid mustNotMatch pattern ${JSON.stringify(pattern)}.`,
+      );
+    }
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+const VERDICT_SUBMISSION_BYTES = 32768;
+
+/** Sanitized JSON text from a readonly verifier's `cadence_verdict` tool call,
+ * or empty string when none arrived. */
+function verdictSubmission(
+  recorder: WorkflowTranscript,
+  secrets: readonly string[],
+): string {
+  const submitted = recorder.submission("cadence_verdict");
+  if (submitted === undefined) return "";
+  try {
+    const sanitized = sanitizeData(
+      parseWireJson(submitted, VERDICT_SUBMISSION_BYTES),
+      secrets,
+    );
+    if (Buffer.byteLength(sanitized) > VERDICT_SUBMISSION_BYTES)
+      return SUBMISSION_OVERSIZE;
+    return sanitized;
+  } catch (error) {
+    if (error instanceof ContractError && error.code === "oversize")
+      return SUBMISSION_OVERSIZE;
+    return "";
+  }
+}
 
 /** Never put journal I/O on the spawn/stop critical path. Settlement saves these facts. */
 function observeTiming(
@@ -350,7 +421,8 @@ export class WorkflowRunner {
     if (
       (kind !== "implementation" &&
         kind !== "planning" &&
-        kind !== "research") ||
+        kind !== "research" &&
+        !(readonly && kind === "review")) ||
       canonicalJson(version) !== canonicalJson(live.execution.version)
     )
       throw new ContractError("stale");
@@ -360,7 +432,9 @@ export class WorkflowRunner {
     const purpose = readonly
       ? kind === "planning"
         ? "plan"
-        : "research"
+        : kind === "review"
+          ? "verify"
+          : "research"
       : "edit";
     const role = loadAgentDefinitions().find(
       (r) => r.role === roleForPurpose(purpose),
@@ -404,7 +478,7 @@ export class WorkflowRunner {
     // The worker starts preparing here. No await separates model capture, its
     // step identity and auth preparation; an in-flight worker never changes.
     this.store.assertRunning(live);
-    const modelRole = kind;
+    const modelRole = kind === "review" ? "planning" : kind;
     const model = workerModel(this.store, live, modelRole);
     const explicitlyBound = !!live.run.roleModels?.[modelRole];
     const attribution = `${kind}: ${modelLabel(model)}`;
@@ -675,7 +749,8 @@ export class WorkflowRunner {
                 previousPage !== transcript.transcript?.pages ||
                 event.kind === "worker-failure" ||
                 ((event.kind === "tool-start" || event.kind === "tool-end") &&
-                  event.name === "cadence_report");
+                  (event.name === "cadence_report" ||
+                    event.name === "cadence_verdict"));
               writer.refresh(immediate);
               this.store.notifyTranscript(live, step.id, immediate);
             }
@@ -760,7 +835,12 @@ export class WorkflowRunner {
               ...this.store.secrets(),
               ...credentials,
             ])
-          : undefined;
+          : completed.outcome === "completed" && kind === "review"
+            ? verdictSubmission(recorder, [
+                ...this.store.secrets(),
+                ...credentials,
+              ])
+            : undefined;
       if (completed.outcome === "completed") {
         // The runner's preview may cut through an owner literal before it is
         // sanitized: use the sanitized complete message, then bound it.
@@ -769,8 +849,9 @@ export class WorkflowRunner {
           selected === undefined &&
           recorder.complete &&
           !(
-            checkRoute &&
-            (kind === "planning" ? structured : !readonly && report)
+            (checkRoute &&
+              (kind === "planning" ? structured : !readonly && report)) ||
+            (kind === "review" && structured)
           )
         )
           throw new ContractError("corrupt-selected");
@@ -1084,8 +1165,23 @@ export class WorkflowRunner {
       const runCwd = this.store.executionCwd(live, cwd, cwdRelative);
       const temporary = live.environment?.forWorkspace(cwd);
       let groupSettled = false;
-      const result = await this.hostCapacity.run(
-        command.tier === "heavy" ? HOST_COST.heavy : HOST_COST.light,
+      const cost =
+        command.tier === "heavy"
+          ? HOST_COST.heavy
+          : command.tier === "integration"
+            ? HOST_COST.integration
+            : HOST_COST.light;
+      const capacityOptions =
+        command.exclusive || command.resourceLock
+          ? {
+              ...(command.exclusive ? { exclusive: true } : {}),
+              ...(command.resourceLock
+                ? { resourceLock: command.resourceLock }
+                : {}),
+            }
+          : undefined;
+      const rawResult = await this.hostCapacity.run(
+        cost,
         live.abort.signal,
         () => {
           if (step.text) {
@@ -1114,7 +1210,38 @@ export class WorkflowRunner {
           step.text = `Waiting for this machine to have room for it (${ahead} shell step${ahead === 1 ? "" : "s"} ahead).`;
           this.store.save(live);
         },
+        capacityOptions,
       );
+      let result = rawResult;
+      let assertionResult: OutputAssertionResult | undefined;
+      if (
+        settledExit(rawResult) &&
+        rawResult.outcome === "completed" &&
+        rawResult.exitCode === 0 &&
+        command.outputAssertions
+      ) {
+        const combinedOutput =
+          rawResult.output &&
+          rawResult.text &&
+          rawResult.text !== rawResult.output
+            ? `${rawResult.output}\n${rawResult.text}`
+            : rawResult.output || rawResult.text;
+        assertionResult = evaluateOutputAssertions(
+          combinedOutput,
+          command.outputAssertions,
+        );
+        if (!assertionResult.ok) {
+          const diagnostic = assertionResult.failures.join("\n");
+          result = {
+            ...rawResult,
+            outcome: "failed",
+            text: diagnostic,
+            output: rawResult.output
+              ? `${diagnostic}\n${rawResult.output}`
+              : diagnostic,
+          };
+        }
+      }
       if (result.outcome === "timeout" && !groupSettled)
         throw new WorkflowFailure(
           "unknown",
@@ -1163,6 +1290,7 @@ export class WorkflowRunner {
         undefined,
         {
           command,
+          ...(assertionResult ? { outputAssertions: assertionResult } : {}),
           cwd: runCwd,
           checkoutRoot: cwd,
           placement:
@@ -1470,12 +1598,16 @@ export class WorkflowRunner {
       process?: StepProcess;
       /** Explicit check list (with per-check directories) replacing `plan.checks`. */
       checks?: readonly ExecutableCheck[];
+      /** `"worktree"` skips `scope: "integration-only"` checks cleanly, leaving
+       * them for Phase 2 / `"integration"` (the default). */
+      executionScope?: "worktree" | "integration";
     } = {},
   ): Promise<CheckVerdict> {
     live.run.phase = "verifying";
     this.store.save(live);
     let verdict: CheckVerdict = "passed";
     const failFast = options.failFast ?? true;
+    const executionScope = options.executionScope ?? "integration";
     const process: StepProcess = options.process ?? {
       purpose: baseline ? "baseline" : "acceptance",
       candidate:
@@ -1488,13 +1620,18 @@ export class WorkflowRunner {
       throw new ContractError("corrupt-selected");
     const raw: readonly ExecutableCheck[] =
       options.checks ?? (baseline ? plan.baselineChecks : plan.checks);
-    // Run fast checks before heavy checks (preserving declared order inside
-    // each tier) so gating failures stop early before slow browser/integration runs.
+    const eligible =
+      executionScope === "worktree"
+        ? raw.filter((c) => c.scope !== "integration-only")
+        : raw;
+    // Run fast checks before integration and heavy checks (preserving declared
+    // order inside each tier) so gating failures stop early before slower runs.
     const ordered = baseline
-      ? raw
+      ? eligible
       : [
-          ...raw.filter((c) => (c.tier ?? "fast") === "fast"),
-          ...raw.filter((c) => c.tier === "heavy"),
+          ...eligible.filter((c) => (c.tier ?? "fast") === "fast"),
+          ...eligible.filter((c) => c.tier === "integration"),
+          ...eligible.filter((c) => c.tier === "heavy"),
         ];
     for (let i = 0; i < ordered.length; i++) {
       const c = ordered[i];

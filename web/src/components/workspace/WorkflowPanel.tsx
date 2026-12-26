@@ -6,6 +6,8 @@ export {
   Deviations,
   WorkflowStepSummary,
 } from "./WorkflowEvidence";
+export { CircuitBreakerPanel } from "./workflow/CircuitBreakerPanel";
+export { EpicWavePanel } from "./workflow/EpicWavePanel";
 export {
   WorkflowAttemptSummary,
   WorkflowCard,
@@ -18,7 +20,10 @@ export {
   nextRunWindow,
   placeWorkflows,
   RUN_WINDOW,
+  resumeWorkflow,
+  rollbackWave,
   workflowActivity,
   workflowLive,
+  workflowPaused,
   workflowStartedAt,
 } from "./workflow/workflow-helpers";
