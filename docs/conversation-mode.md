@@ -492,7 +492,14 @@ System-service installation and remote access remain separate explicit operation
 
 `/cadence-history [run-id]` provides readonly diagnostics without model calls or service startup; see [History and diagnostics](history.md).
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
-Expand a workflow in the conversation, then choose **Open workflow details**.
+The message box starts at one line and grows as you type unless you set its height manually.
+The workflow bar above it shows the goal and up to four numbered subagent shortcuts.
+Select a number to open that subagent or hover over it for its latest activity.
+Choose **Show workflow progress** to see all subagents, including any that need attention, and their models, context use and tool counts when available.
+Use the eye for a preview or **Timeline** for the full workflow; press Escape or click outside to dismiss the list without moving the conversation.
+When research is the only running workflow, select its goal to open workflow details or **Stop** beside it to request cancellation of that research.
+After it finishes, the result appears in the conversation.
+For any workflow shown there, expand it and choose **Open workflow details**.
 Read from the top, load **Earlier workflow steps**, or choose **Go to active step**.
 Expand a step to see its preview and request its recorded result separately.
 Models, execution context, Git delivery and runtime diagnostics have their own disclosures.
