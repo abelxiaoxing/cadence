@@ -1,6 +1,6 @@
 /** Project-scoped readonly view cache lifecycle, settlement-edge file sync,
  * and chat-to-preview file link registration. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import {
@@ -68,13 +68,17 @@ export function useAppCacheSync({
   // Project-scoped readonly display LRU cache (lifted to Workbench for instant
   // cross-project switching; falls back to local cache on standalone direct owners).
   // Cleared synchronously on access revocation (401/403) or sign-in required.
-  const localCache = useMemo(() => new ConversationViewCache(), []);
-  const conversationCache = projectCache ?? localCache;
-  if (signInRequired && conversationCache.size > 0) conversationCache.clear();
-  useEffect(
-    () => access.subscribe(() => conversationCache.clear()),
-    [access, conversationCache],
+  const conversationCache = useMemo(
+    () => projectCache ?? new ConversationViewCache(),
+    [projectCache],
   );
+  useLayoutEffect(() => {
+    if (signInRequired || access.signal.aborted) {
+      conversationCache.clear();
+      return;
+    }
+    return access.subscribe(() => conversationCache.clear());
+  }, [access, conversationCache, signInRequired]);
 
   // Record readonly per-project workspaceId and sidebar head snapshots once observed.
   const projectId = project?.id;
@@ -109,20 +113,17 @@ export function useAppCacheSync({
   // Quietly refresh FilesPanel and check open FilePreview only on turn or
   // workflow settlement edges (never on 150ms streaming ticks).
   const [filesSyncSeq, setFilesSyncSeq] = useState(0);
-  const syncHandlesRef = useRef({
-    filesTab,
-    previewPath,
-    onCheckDiskChanged,
-    onOpenFilePreview,
-    onCloseDrawer,
-  });
-  syncHandlesRef.current = {
+  const syncHandles = {
     filesTab,
     previewPath,
     onCheckDiskChanged,
     onOpenFilePreview,
     onCloseDrawer,
   };
+  const syncHandlesRef = useRef(syncHandles);
+  useLayoutEffect(() => {
+    syncHandlesRef.current = syncHandles;
+  });
   const prevBusyRef = useRef<{ chat: boolean; wfIds: readonly string[] }>({
     chat: isChatBusy,
     wfIds: activeWorkflowIds,
@@ -159,6 +160,7 @@ export function useAppCacheSync({
   const hasCachedChat = Boolean(
     project &&
       !signInRequired &&
+      !access.signal.aborted &&
       chatId &&
       projectSnapshot?.observedWorkspace &&
       conversationCache.has(chatId, leaf),

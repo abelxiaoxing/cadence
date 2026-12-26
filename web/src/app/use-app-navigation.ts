@@ -1,5 +1,12 @@
 /** App-level navigation, discriminated route state, view lifetime, and modal state. */
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
 import {
   activityRoute,
@@ -66,7 +73,10 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   const freshChatId =
     route.kind === "chat" && route.fresh ? route.chatId : null;
   const activityHash = route.kind === "chat" ? route.activityHash : "";
-  const activitySelection = activityRoute(activityHash, chatId ?? "");
+  const activitySelection = useMemo(
+    () => activityRoute(activityHash, chatId ?? ""),
+    [activityHash, chatId],
+  );
 
   const taskId = route.kind === "legacy-task" ? route.taskId : null;
   const scope = route.kind === "legacy-task" ? route.scope : null;
@@ -105,14 +115,14 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       entry.current = globalThis.document?.activeElement as HTMLElement | null;
     showAgent(next);
   }, []);
-  const backFromAgent = () => {
+  const backFromAgent = useCallback(() => {
     const origin = entry.current;
     showAgent(null);
     if (origin)
       requestAnimationFrame(() => {
         if (origin.isConnected) origin.focus({ preventScroll: true });
       });
-  };
+  }, []);
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<"files" | "branches" | "task">(() =>
     route.kind === "legacy-task" ? "task" : "files",
@@ -170,26 +180,30 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   }, [currentChatLocation]);
 
   const mounted = useRef(true);
-  const lifetime = useRef(new ViewLifetime());
+  const [lifetime] = useState(() => new ViewLifetime());
   const navigation = useRef(0);
   const departView = useCallback(() => {
     navigation.current++;
-    lifetime.current.depart();
-  }, []);
+    lifetime.depart();
+  }, [lifetime]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      departView();
     };
-  }, [departView]);
+  }, []);
 
-  const openBranches = () => {
+  const committedPanels = useRef(panels);
+  useLayoutEffect(() => {
+    committedPanels.current = panels;
+  });
+  const openBranches = useCallback(() => {
+    const current = committedPanels.current;
     setRightTab("branches");
-    if (panels.mobile) panels.setDrawer("right");
-    else if (!panels.inspector) panels.toggle("right");
-  };
+    if (current.mobile) current.setDrawer("right");
+    else if (!current.inspector) current.toggle("right");
+  }, []);
 
   const selectChat = (
     selected: string | undefined,

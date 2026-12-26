@@ -21,6 +21,7 @@ import {
   attachRunStream,
   watchRun,
 } from "../../web/src/client/workflow-observation";
+import { deferred } from "../helpers/service-http-fixture.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -119,6 +120,12 @@ describe("ConversationViewCache", () => {
     // Oversized entries are never admitted; clear purges immediately.
     cache.put("huge", null, make("huge", "x".repeat(5000)));
     expect(cache.get("huge", null)).toBeUndefined();
+    cache.put("metadata", null, {
+      ...make("metadata"),
+      runs: Array(100).fill("a".repeat(36)),
+    });
+    expect(cache.has("metadata", null)).toBe(false);
+    expect(cache.has("c", null)).toBe(true);
     cache.clear();
     expect(cache.size).toBe(0);
     expect(cache.get("a", null)).toBeUndefined();
@@ -402,12 +409,107 @@ describe("ConversationReader live stream acceleration", () => {
     expect(wb.getProject("proj-a")?.workspaceId).toBe("ws-a");
     expect(wb.getProject("proj-a")?.chatsHead).toHaveLength(1);
 
+    scopeB.put("c1", null, { ...entry, scrollTop: 999 });
+    wb.setProjectWorkspace("proj-a", "ws-a");
+    expect(scopeA.get("c1", null)?.scrollTop).toBe(120);
+    wb.setProjectWorkspace("proj-a", "ws-replacement");
+    expect(scopeA.has("c1", null)).toBe(false);
+    expect(wb.getProject("proj-a")?.chatsHead).toBeUndefined();
+    expect(scopeB.get("c1", null)?.scrollTop).toBe(999);
+    scopeA.put("c1", null, entry);
+
     // Clearing any scoped view clears the entire multi-project pool synchronously.
     scopeB.clear();
     expect(scopeA.has("c1", null)).toBe(false);
     expect(wb.getProject("proj-a")).toBeUndefined();
     expect(wb.size).toBe(0);
   });
+
+  it("coalesces explicit refreshes arriving during a shared workflow read", async () => {
+    vi.useFakeTimers();
+    const first = deferred<Reply<WorkbenchResult>>();
+    const workbenchRead = vi
+      .fn<() => Promise<Reply<WorkbenchResult>>>()
+      .mockResolvedValue({ kind: "error", error: publicError("unavailable") })
+      .mockReturnValueOnce(first.promise);
+    const reader = { workbenchRead };
+    const a = watchRun(reader, "one", () => {});
+    const b = watchRun(reader, "one", () => {});
+    a.refresh();
+    b.refresh();
+    expect(workbenchRead).toHaveBeenCalledTimes(1);
+    first.resolve({ kind: "error", error: publicError("invalid") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workbenchRead).toHaveBeenCalledTimes(2);
+    expect(a.snapshot()?.error).toBe("unavailable");
+    a.release();
+    b.release();
+  });
+
+  it.each([
+    ["stale", true, false],
+    ["stale", false, true],
+    ["forbidden", true, true],
+    ["unauthenticated", true, true],
+  ] as const)(
+    "%s with current reader %s: retires siblings = %s",
+    async (code, current, retired) => {
+      vi.useFakeTimers();
+      const first = deferred<Reply<WorkbenchResult>>();
+      const sibling = deferred<Reply<WorkbenchResult>>();
+      const success: Reply<WorkbenchResult> = {
+        kind: "ok",
+        value: {
+          kind: "workflow",
+          commandId: null,
+          response: {
+            type: "run",
+            run: {
+              id: "two",
+              epoch: "epoch",
+              goal: "Keep visible",
+              phase: "finished",
+              status: "completed",
+              steps: [],
+              notice: "",
+              humanReviewed: false,
+              mergedCommit: null,
+            },
+          },
+        },
+      };
+      const workbenchRead = vi
+        .fn<
+          (
+            _: WorkbenchRead,
+            signal?: AbortSignal,
+          ) => Promise<Reply<WorkbenchResult>>
+        >()
+        .mockResolvedValue({ kind: "error", error: publicError("invalid") })
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(sibling.promise);
+      const reader = { workbenchRead, isCurrent: () => current };
+      const a = watchRun(reader, "one", () => {});
+      const b = watchRun(reader, "two", () => {});
+      first.resolve({ kind: "error", error: publicError(code) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(workbenchRead.mock.calls[1][1]?.aborted).toBe(retired);
+      expect(b.snapshot()?.error).toBe(retired ? code : undefined);
+      if (retired) b.refresh();
+      sibling.resolve(success);
+      await vi.advanceTimersByTimeAsync(0);
+      if (!retired) expect(b.snapshot()?.run?.goal).toBe("Keep visible");
+      else
+        expect(b.snapshot()).toEqual({
+          error: code === "stale" ? "invalid" : code,
+        });
+      expect(workbenchRead).toHaveBeenCalledTimes(
+        retired && code === "stale" ? 3 : 2,
+      );
+      a.release();
+      b.release();
+    },
+  );
 
   it("RunScope backs off to 30s when stream is connected and refreshes immediately on matching workflow-active dirty", async () => {
     vi.useFakeTimers();

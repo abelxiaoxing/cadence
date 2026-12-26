@@ -135,7 +135,9 @@ export function useConversation(
   const watchedLeaf = view?.pinned ? view.leaf : initialLeaf;
   useEffect(() => {
     if (!reader || !readable || !stream) return;
-    const stopWatch = stream.watch(id, watchedLeaf);
+    const stopWatch = stream.watch(id, watchedLeaf, (selected) =>
+      reader.setStreamConnected(selected && stream.connected),
+    );
     const stopEvents = stream.onEvent((event) => {
       if (event.kind === "conversation-live") {
         if (event.conversationId === id) reader.applyLive(event);

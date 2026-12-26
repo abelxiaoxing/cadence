@@ -1,5 +1,12 @@
 /** Conversation/workflow activity rosters, directory selection, diagnostics, and mobile header state. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import type { ModelSelector } from "../../../src/service-contract.ts";
@@ -187,22 +194,37 @@ export function useAppRosters({
     workflows?: typeof background;
   }>({});
   const rosterScope = project
-    ? (expectedWorkspace ?? (wrongWorkspace ? null : chatWorkspace.current))
-    : chatWorkspace.current;
+    ? (expectedWorkspace ?? (wrongWorkspace ? null : chatWorkspace))
+    : chatWorkspace;
   const historyAllowed =
     !nav.detached && !signInRequired && !executionStopped && !independent;
-  if (
-    !historyAllowed ||
-    lastRoster.current.project !== project?.id ||
-    lastRoster.current.workspace !== rosterScope
-  ) {
-    lastRoster.current = { project: project?.id, workspace: rosterScope };
-  }
-  if (historyAllowed && !wrongWorkspace) {
-    if (activeChats) lastRoster.current.chats = activeChats;
-    if (background) lastRoster.current.workflows = background;
-  }
-  const historyRoster = lastRoster.current;
+  const projectId = project?.id;
+  const historyRoster = useMemo(() => {
+    const previous = lastRoster.current;
+    const retained =
+      historyAllowed &&
+      previous.project === projectId &&
+      previous.workspace === rosterScope
+        ? previous
+        : undefined;
+    const live = historyAllowed && !wrongWorkspace;
+    return {
+      project: projectId,
+      workspace: rosterScope,
+      chats: live && activeChats ? activeChats : retained?.chats,
+      workflows: live && background ? background : retained?.workflows,
+    };
+  }, [
+    projectId,
+    rosterScope,
+    historyAllowed,
+    wrongWorkspace,
+    activeChats,
+    background,
+  ]);
+  useLayoutEffect(() => {
+    lastRoster.current = historyRoster;
+  }, [historyRoster]);
   const showSidebar =
     conversationAvailable ||
     (!nav.detached && !signInRequired && !!chats.entries?.length) ||
@@ -238,10 +260,16 @@ export function useAppRosters({
   const lastModel = useRef<{ scope: string; model: ModelSelector } | null>(
     null,
   );
-  if (!conversationAvailable || lastModel.current?.scope !== modelScope)
-    lastModel.current = null;
-  if (activity?.model && conversationAvailable)
-    lastModel.current = { scope: modelScope, model: activity.model };
+  const retainedModel =
+    lastModel.current?.scope === modelScope ? lastModel.current.model : null;
+  const fallbackModel = conversationAvailable
+    ? (activity?.model ?? retainedModel)
+    : null;
+  useLayoutEffect(() => {
+    lastModel.current = fallbackModel
+      ? { scope: modelScope, model: fallbackModel }
+      : null;
+  }, [modelScope, fallbackModel]);
 
   const fallbackFileLocation = useMemo(
     () =>
@@ -330,21 +358,7 @@ export function useAppRosters({
       ? report.diagnostics
       : undefined;
 
-  const refreshStateRef = useRef({
-    readSelected,
-    entryRevoked,
-    actions,
-    chatIssues,
-    workflowActivity,
-    chatActivity,
-    projects,
-    entryObservation,
-    retained,
-    observeExecution,
-    workspace,
-    execution,
-  });
-  refreshStateRef.current = {
+  const refreshState = {
     readSelected,
     entryRevoked,
     actions,
@@ -358,6 +372,10 @@ export function useAppRosters({
     workspace,
     execution,
   };
+  const refreshStateRef = useRef(refreshState);
+  useLayoutEffect(() => {
+    refreshStateRef.current = refreshState;
+  });
   const refreshConnection = useCallback(() => {
     const s = refreshStateRef.current;
     if (!s.readSelected() || s.entryRevoked) return;
@@ -410,7 +428,7 @@ export function useAppRosters({
     projects,
     initialCwd,
     activity,
-    fallbackModel: lastModel.current?.model ?? null,
+    fallbackModel,
     fileLocation,
     workingFolder,
     canCancelWorkflow,

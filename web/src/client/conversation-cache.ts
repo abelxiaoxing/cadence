@@ -63,20 +63,46 @@ export function toCachedTurns(
   }));
 }
 
-function estimateBytes(entry: Omit<CachedConversationEntry, "approxBytes">) {
-  let bytes = 512;
-  if (entry.summary) bytes += entry.summary.title.length * 2 + 128;
+// Metadata is bounded, acyclic wire data. Count string payloads without
+// serializing a second copy of every loaded turn on each observation.
+function metadataBytes(value: unknown): number {
+  if (typeof value === "string") return value.length * 2;
+  if (!value || typeof value !== "object") return 0;
+  let bytes = 32;
+  for (const key in value) {
+    if (Object.hasOwn(value, key))
+      bytes += 8 + metadataBytes(Reflect.get(value, key));
+  }
+  return bytes;
+}
+
+function estimateBytes(
+  key: string,
+  entry: Omit<CachedConversationEntry, "approxBytes">,
+) {
+  let bytes =
+    512 +
+    key.length * 2 +
+    metadataBytes(entry.summary) +
+    metadataBytes(entry.leaf) +
+    metadataBytes(entry.context) +
+    metadataBytes(entry.runs);
   for (const turn of entry.turns) {
-    bytes += 128 + turn.header.notice.length * 2;
+    bytes += 64 + metadataBytes(turn.renderId) + metadataBytes(turn.header);
     for (const step of turn.steps) {
       bytes +=
-        64 +
-        step.text.length * 2 +
-        step.target.length * 2 +
-        step.name.length * 2;
+        96 +
+        (step.id.length +
+          step.text.length +
+          step.target.length +
+          step.name.length +
+          (step.renderId?.length ?? 0) +
+          (step.version?.length ?? 0)) *
+          2 +
+        metadataBytes(step.images);
     }
   }
-  bytes += entry.measuredHeights.size * 48;
+  for (const id of entry.measuredHeights.keys()) bytes += 48 + id.length * 2;
   return bytes;
 }
 
@@ -116,7 +142,7 @@ export class ConversationViewCache {
       this.totalBytes -= prev.approxBytes;
       this.entries.delete(key);
     }
-    const approxBytes = estimateBytes(input);
+    const approxBytes = estimateBytes(key, input);
     if (approxBytes > this.maxBytes) return;
     const entry: CachedConversationEntry = { ...input, approxBytes };
     this.entries.set(key, entry);
@@ -151,9 +177,18 @@ export class ConversationViewCache {
     });
   }
 
-  clear(): void {
-    this.entries.clear();
-    this.totalBytes = 0;
+  clear(projectId?: string): void {
+    if (projectId === undefined) {
+      this.entries.clear();
+      this.totalBytes = 0;
+      return;
+    }
+    const prefix = `${projectId}\0`;
+    for (const [key, entry] of this.entries) {
+      if (!key.startsWith(prefix)) continue;
+      this.totalBytes -= entry.approxBytes;
+      this.entries.delete(key);
+    }
   }
 
   get size(): number {
@@ -210,9 +245,12 @@ export class WorkbenchViewCache {
 
   setProjectWorkspace(projectId: string, workspaceId: string | null): void {
     const prev = this.projects.get(projectId);
-    if (prev?.observedWorkspace && prev.workspaceId === workspaceId) return;
+    if (prev?.observedWorkspace) {
+      if (prev.workspaceId === workspaceId) return;
+      this.store.clear(projectId);
+    }
     this.projects.set(projectId, {
-      ...prev,
+      chatsHead: prev?.observedWorkspace ? undefined : prev?.chatsHead,
       observedWorkspace: true,
       workspaceId,
     });

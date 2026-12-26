@@ -57,22 +57,30 @@ export function useWorkspace(
       connected: streamConnected,
       sessionWatchActive,
       onEvent: (listener) => observer.onWorkbenchEvent(listener),
-      watch: (conversationId, leaf) =>
-        observer.watchConversation(conversationId, leaf),
+      watch: (conversationId, leaf, onTarget) =>
+        observer.watchConversation(conversationId, leaf, onTarget),
     }),
     [observer, streamConnected, sessionWatchActive],
   );
-  return {
-    ...currentState,
-    stream,
-    refresh: () => observer.refresh(),
-    whenReady: (epoch: string, signal: AbortSignal, expectedVersion?: number) =>
-      observer.whenReady(epoch, signal, expectedVersion),
-    reconnect: () => {
-      access.check();
-      const version = observer.nextObservation();
-      setRevision((v) => v + 1);
-      return version;
-    },
-  };
+  const controls = useMemo(
+    () => ({
+      refresh: () => observer.refresh(),
+      whenReady: (
+        epoch: string,
+        signal: AbortSignal,
+        expectedVersion?: number,
+      ) => observer.whenReady(epoch, signal, expectedVersion),
+      reconnect: () => {
+        access.check();
+        const version = observer.nextObservation();
+        setRevision((v) => v + 1);
+        return version;
+      },
+    }),
+    [observer, access],
+  );
+  return useMemo(
+    () => ({ ...currentState, stream, ...controls }),
+    [currentState, stream, controls],
+  );
 }

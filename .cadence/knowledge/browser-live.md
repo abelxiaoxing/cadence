@@ -6,7 +6,9 @@
 
 On ordinary attachments (`scope === null`), `WS_PATH` carries `watch`, `pong`, `workbench-dirty`, and bounded `conversation-live` tail-step snapshots.
 `closeViewer` detaches the attachment only for task-scoped viewers or revoked auth; workbench-only drops clear `attachment.socket` only if identical and leave HTTP `transportStatus` and `actionsReady` intact.
-`WorkspaceObserver` exposes `streamConnected` and `sessionWatchActive` purely to back off polling to 30s (or 4s for history when `fs.watch` is inactive) and trigger quiet `nudge` refreshes on dirty topics.
+`WorkspaceObserver` accelerates only the last watched tail; displaced readers poll until restored.
+No watch or listener means no stream.
+Dirty events nudge reads; connected polling backs off to 30s (history without `fs.watch`: 4s).
 
 Anchors: `src/service/http.ts#ServiceHttpServer`, `src/service/workbench-stream.ts#WorkbenchStreamHub`, `web/src/client/observer.ts#WorkspaceObserver`, `test/workbench-stream.test.ts`
 
@@ -25,7 +27,8 @@ Anchors: `src/service/conversation-records.ts#ConversationRecords`, `src/service
 
 ### WorkbenchViewCache accelerates display without granting authority
 
-`WorkbenchViewCache` lifts a 16-entry (8 MiB) LRU of pure turn data, scroll/height state, and `workspaceId`/sidebar hints into `Workbench`, scoped by `(epoch, projectId)` and cleared synchronously on epoch change or `ObservationAccess` refusal.
+`WorkbenchViewCache` shares a 16-entry LRU (estimated 8 MiB) across projects.
+A changed workspace drops that project’s turns and sidebar head; epoch change or access refusal clears all projects.
 Hydrated readers rebind `detail`/`image` closures and emit `cached: true` (`observation: null`).
 `App` renders cached chats readonly before `projectObserved` when `observedWorkspace` matches while `useChatReaders` stabilizes `reader`; visual shells use `hasDisplaySnapshot`, whereas Send, `projectSend`, `replyReading`, and selection authority strictly require `observed` (`!cached && summary !== undefined`).
 
@@ -65,7 +68,9 @@ Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/sr
 
 `GatewayStreamHub` serves `/workbench/v1/events` (`pong` + `gateway-dirty`), keeping zero timers with no viewers and calling `ActivityDiscoveryReader.refresh()` without clearing `kept`.
 Gateway and owner WS clients probe bounded slow retries (`5s -> 15s -> 30s`) after a transient initial close, resting until visibility or refresh.
-`WorkflowRunner` coalesces `workflow-transcript` dirty frames at 150ms for `RunScope`, `WorkflowAgentView` and `WorkflowCard` (30s backoff).
+`WorkflowRunner` coalesces transcript events at 150ms.
+`RunScope` queues one follow-up per busy run.
+Only a current reader isolates `stale`; access refusal retires the whole scope.
 
 Anchors: `src/service/gateway-stream.ts#GatewayStreamHub`, `web/src/client/gateway-stream.ts#useGatewayStream`, `web/src/client/observer.ts#WorkspaceObserver`, `web/src/components/workspace/workflow/WorkflowCard.tsx`, `test/gateway-stream.test.ts`
 

@@ -1,6 +1,6 @@
 /** Command palette state, shell-only action catalog, and cross-conversation
  * search jump handoff to the active chat workspace. */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatSearchHit } from "../../../src/service/contracts/workbench.ts";
 import type {
   PaletteAction,
@@ -11,7 +11,12 @@ import { useT } from "../i18n/locale";
 import { chooseTheme, currentTheme, nextTheme } from "../layout/theme";
 import { formatShortcutHint, isApplePlatform } from "./use-app-shortcuts";
 
+// Only a brief handoff while the target chat mounts, never a saved query.
+const SEARCH_JUMP_MS = 30_000;
+
 export function useAppPalette({
+  chatId,
+  navigation,
   canSearchChat,
   canExportChat,
   canChooseFolder,
@@ -22,6 +27,8 @@ export function useAppPalette({
   onCloseDrawer,
   onBeforeOpenChatSearch,
 }: {
+  chatId?: string | null;
+  navigation?: { readonly current: number };
   canSearchChat: boolean;
   canExportChat: boolean;
   canChooseFolder: boolean;
@@ -40,22 +47,24 @@ export function useAppPalette({
   const [paletteSeedQuery, setPaletteSeedQuery] = useState("");
   const [chatSearchRequest, setChatSearchRequest] = useState(0);
   const [chatExportRequest, setChatExportRequest] = useState(0);
-  const [pendingSearchJump, setPendingSearchJump] =
-    useState<PendingSearchJump>();
+  const [pending, setPending] = useState<{
+    jump: PendingSearchJump;
+    navigation?: number;
+    expires: number;
+  }>();
   const searchJumpTicketRef = useRef(0);
 
-  const actionsRef = useRef({
-    onTogglePanel,
-    onRefresh,
-    onCloseDrawer,
-    onBeforeOpenChatSearch,
-  });
-  actionsRef.current = {
+  const actions = {
     onTogglePanel,
     onRefresh,
     onCloseDrawer,
     onBeforeOpenChatSearch,
   };
+
+  const actionsRef = useRef(actions);
+  useLayoutEffect(() => {
+    actionsRef.current = actions;
+  });
 
   const openPalette = useCallback(() => {
     actionsRef.current.onCloseDrawer();
@@ -96,21 +105,32 @@ export function useAppPalette({
         return;
       }
       const ticket = ++searchJumpTicketRef.current;
-      setPendingSearchJump({
-        conversationId: hit.conversationId,
-        hit,
-        query,
-        ticket,
+      setPending({
+        jump: { conversationId: hit.conversationId, hit, query, ticket },
+        navigation: navigation?.current,
+        expires: Date.now() + SEARCH_JUMP_MS,
       });
       actionsRef.current.onCloseDrawer();
     },
-    [selectChat],
+    [selectChat, navigation],
   );
   const onSearchJumpConsumed = useCallback((ticket: number) => {
-    setPendingSearchJump((prev) =>
-      prev?.ticket === ticket ? undefined : prev,
-    );
+    setPending((prev) => (prev?.jump.ticket === ticket ? undefined : prev));
   }, []);
+  const pendingSearchJump =
+    pending &&
+    pending.navigation === navigation?.current &&
+    (chatId === undefined || pending.jump.conversationId === chatId) &&
+    Date.now() < pending.expires
+      ? pending.jump
+      : undefined;
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const expire = () => onSearchJumpConsumed(pending.jump.ticket);
+    if (!pendingSearchJump) return expire();
+    const timer = setTimeout(expire, pending.expires - Date.now());
+    return () => clearTimeout(timer);
+  }, [pending, pendingSearchJump, onSearchJumpConsumed]);
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const apple = isApplePlatform();

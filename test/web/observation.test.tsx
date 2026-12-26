@@ -1033,6 +1033,31 @@ it("ordinary chat mode does not emit unchanged states on every 1s timer tick", a
   expect(s.states.length).toBe(settledCount);
 });
 
+it("restores the previous live tail and closes an idle stream without detaching the viewer", async () => {
+  const s = await setup();
+  const watch = vi.fn();
+  const close = vi.fn();
+  s.transport.openWorkbenchStream = vi.fn(() => ({ watch, close }));
+  s.select(null);
+  const target = vi.fn();
+  const first = s.observer.watchConversation("first", "branch", target);
+  await vi.waitFor(() => expect(watch).toHaveBeenCalledWith("first", "branch"));
+  const second = s.observer.watchConversation("second", null);
+  expect(target).toHaveBeenLastCalledWith(false);
+  expect(watch).toHaveBeenLastCalledWith("second", null);
+  second();
+  expect(watch).toHaveBeenLastCalledWith("first", "branch");
+  expect(target).toHaveBeenLastCalledWith(true);
+  const listen = s.observer.onWorkbenchEvent(() => {});
+  first();
+  await Promise.resolve();
+  expect(close).not.toHaveBeenCalled();
+  listen();
+  await Promise.resolve();
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(s.state()?.attached).toBe(true);
+});
+
 it("probes workbench WS with bounded slow retries after a transient initial close instead of giving up permanently", async () => {
   const s = await setup();
   let attempts = 0;

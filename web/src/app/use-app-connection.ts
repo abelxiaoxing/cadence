@@ -43,6 +43,16 @@ export const EMPTY_ACTIVE_RUNS: readonly Extract<
   { status: "complete" }
 >["runs"][number][] = Object.freeze([]);
 
+function useViewTicket(
+  lifetime: ViewLifetime,
+  identity: string,
+  access: ObservationAccess,
+) {
+  const ticket = lifetime.ticket(identity, access);
+  useLayoutEffect(() => lifetime.commit(ticket), [lifetime, ticket]);
+  return ticket;
+}
+
 export function useAppConnection({
   provided,
   project,
@@ -98,28 +108,32 @@ export function useAppConnection({
   // Preserve a previously eligible safety viewer across an inconclusive read,
   // not across a positive stop, lost association, or revoked access.
   const eligible = useRef<{
+    access: ObservationAccess;
     projectId: string;
     selected: string | null;
-    epoch: string;
+    epoch: string | null;
   }>(null);
-  if (project) {
-    if (executionReady && execution.value?.epoch)
-      eligible.current = {
-        projectId: project.id,
-        selected: project.epoch,
-        epoch: execution.value.epoch,
-      };
+  const projectId = project?.id;
+  const selectedEpoch = project?.epoch;
+  const previous = eligible.current;
+  let executionEpoch: string | null = null;
+  if (project && !entryRevoked && !refusal && !accessRevoked(execution.error)) {
+    if (executionReady) executionEpoch = execution.value?.epoch ?? null;
     else if (
-      eligible.current?.projectId !== project.id ||
-      eligible.current.selected !== project.epoch ||
-      running ||
-      executionStopped ||
-      refusal ||
-      accessRevoked(execution.error)
+      !running &&
+      !executionStopped &&
+      previous?.access === access &&
+      previous.projectId === projectId &&
+      previous.selected === selectedEpoch
     )
-      eligible.current = null;
+      executionEpoch = previous.epoch;
   }
-  const executionEpoch = eligible.current?.epoch ?? null;
+  useLayoutEffect(() => {
+    eligible.current =
+      projectId && selectedEpoch !== undefined
+        ? { access, projectId, selected: selectedEpoch, epoch: executionEpoch }
+        : null;
+  }, [access, projectId, selectedEpoch, executionEpoch]);
   const observeExecution =
     !entryRevoked && !refusal && (!project || executionEpoch !== null);
 
@@ -165,15 +179,17 @@ export function useAppConnection({
       ? (workspace.error ?? (wrongWorkspace ? "stale" : undefined))
       : undefined);
   const initialViewer = useRef(true);
-  if (
-    workspace.workspace ||
-    workspace.observation ||
-    projectError ||
-    viewerError ||
-    independent ||
-    executionStopped
-  )
-    initialViewer.current = false;
+  const connecting =
+    initialViewer.current &&
+    !workspace.workspace &&
+    !workspace.observation &&
+    !projectError &&
+    !viewerError &&
+    !independent &&
+    !executionStopped;
+  useLayoutEffect(() => {
+    if (!connecting) initialViewer.current = false;
+  }, [connecting]);
 
   // A readiness refusal is not a conversation identity failure. Keep readonly
   // history and drafts reachable; only an explicit user action can prepare execution.
@@ -221,7 +237,7 @@ export function useAppConnection({
     viewerError,
   });
 
-  const chatWorkspace = useRef<string | null>(null);
+  const lastWorkspace = useRef<string | null>(null);
   // On a direct owner the authenticated active roster already names the
   // workspace before the slower workspace read. Don't mount an editable
   // draft under a provisional namespace (or replace it when history arrives).
@@ -229,25 +245,30 @@ export function useAppConnection({
     workspace.workspace?.workspaceId ??
     workspace.activeRuns?.workspaceId ??
     execution.value?.workspaceId;
-  if (observedWorkspaceId) chatWorkspace.current = observedWorkspaceId;
-  const draftNamespace = project
-    ? `checkout:${project.path}`
-    : chatWorkspace.current;
+  const chatWorkspace = observedWorkspaceId ?? lastWorkspace.current;
+  useLayoutEffect(() => {
+    lastWorkspace.current = chatWorkspace;
+  }, [chatWorkspace]);
+  const draftNamespace = project ? `checkout:${project.path}` : chatWorkspace;
 
   const [receipts, setReceipts] = useState<CommandObservation[]>([]);
-  const [canceling, setCanceling] = useState(new Set<string>());
-  const setReceipt = (value: CommandObservation) => {
-    if (!nav.mounted.current) return;
-    setReceipts((previous) => {
-      const index = previous.findIndex(
-        (item) => item.commandId === value.commandId,
-      );
-      if (index < 0) return [...previous, value];
-      return previous.map((item, i) =>
-        i === index ? mergeObservation(item, value) : item,
-      );
-    });
-  };
+  const [canceling, setCanceling] = useState(() => new Set<string>());
+  const { mounted, lifetime, navigation } = nav;
+  const setReceipt = useCallback(
+    (value: CommandObservation) => {
+      if (!mounted.current) return;
+      setReceipts((previous) => {
+        const index = previous.findIndex(
+          (item) => item.commandId === value.commandId,
+        );
+        if (index < 0) return [...previous, value];
+        return previous.map((item, i) =>
+          i === index ? mergeObservation(item, value) : item,
+        );
+      });
+    },
+    [mounted],
+  );
 
   const viewIdentity = canonicalJson({
     taskId: nav.taskId,
@@ -256,6 +277,7 @@ export function useAppConnection({
     scope: nav.scope,
     selectedSnapshot: nav.selectedSnapshot ?? null,
     detached: nav.detached,
+    signInRequired,
     project: project?.id ?? null,
     selectedEpoch: project?.epoch ?? null,
     viewerEpoch: workspace.epoch ?? null,
@@ -264,9 +286,7 @@ export function useAppConnection({
     workspaceContext: workspace.workspace?.context ?? null,
     observationError: workspace.error ?? null,
   });
-  nav.lifetime.current.select(viewIdentity);
-
-  const resultTicket = nav.lifetime.current.ticket();
+  const resultTicket = useViewTicket(lifetime, viewIdentity, access);
   const renderedSignal = workspace.allocationSignal;
   const roster = workspace.activeRuns;
   const activeRuns =
@@ -291,10 +311,10 @@ export function useAppConnection({
   // mutable client's next attachment, even when the owner epoch is unchanged.
   const viewCurrent = useCallback(
     () =>
-      nav.mounted.current &&
-      nav.lifetime.current.current(resultTicket) &&
+      mounted.current &&
+      lifetime.current(resultTicket) &&
       !access.signal.aborted,
-    [nav.mounted, nav.lifetime, resultTicket, access],
+    [mounted, lifetime, resultTicket, access],
   );
   const allocated = useCallback(
     (epoch?: string) =>
@@ -311,9 +331,8 @@ export function useAppConnection({
     : executionStopped
       ? t("Send a message to enable.")
       : t("Unavailable");
-  const actions = useRef(new ViewLifetime());
-  actions.current.select(String(actionsReady));
-  const actionId = actions.current.ticket();
+  const [actions] = useState(() => ({ current: new ViewLifetime() }));
+  const actionId = useViewTicket(actions.current, String(actionsReady), access);
   const ticket = useMemo<ViewerTicket>(
     () => ({
       allocation: renderedSignal,
@@ -324,11 +343,20 @@ export function useAppConnection({
         actions.current.current(actionId) &&
         allocated(workspace.epoch),
     }),
-    [renderedSignal, workspace.epoch, allocated, actionsReady, actionId],
+    [
+      renderedSignal,
+      workspace.epoch,
+      allocated,
+      actionsReady,
+      actions,
+      actionId,
+    ],
   );
 
   const latestRoster = useRef(roster);
-  latestRoster.current = roster;
+  useLayoutEffect(() => {
+    latestRoster.current = roster;
+  }, [roster]);
   // Only the explicit operation that requested a new observation may receive
   // its committed action ticket. Older handlers retain their original signal.
   const claim = useRef<{
@@ -347,83 +375,107 @@ export function useAppConnection({
       request.accept(ticket);
   }, [ticket]);
 
-  const preparation = (purpose: ExecutionPreparation) =>
-    onPrepareExecution && !signInRequired
-      ? async (
-          signal: AbortSignal,
-          location?: ConversationLocation,
-          progress?: PreparationProgress,
-        ) => {
-          access.check();
-          if (
-            signal.aborted ||
-            !viewCurrent() ||
-            !actions.current.current(actionId) ||
-            renderedSignal?.aborted ||
-            handoffs ||
-            claim.current
-          )
-            throw new Error("stale");
-          const selected = nav.navigation.current;
-          const departed = () =>
-            signal.aborted || nav.navigation.current !== selected;
-          nav.lifetime.current.depart();
-          setHandoffs((count) => count + 1);
-          try {
-            const epoch = await onPrepareExecution(
-              purpose,
-              signal,
-              location,
-              progress,
-            );
+  const { reconnect, whenReady } = workspace;
+  const prepared = useRef(execution.prepared);
+  useLayoutEffect(() => {
+    prepared.current = execution.prepared;
+  }, [execution.prepared]);
+  const prepareSend = useMemo(
+    () =>
+      onPrepareExecution && !signInRequired
+        ? async (
+            signal: AbortSignal,
+            location?: ConversationLocation,
+            progress?: PreparationProgress,
+          ) => {
             access.check();
-            if (departed()) throw access.waitError(signal, "stale");
-            execution.prepared(epoch);
-            const observation = workspace.reconnect();
-            await workspace.whenReady(epoch, signal, observation);
-            access.check();
-            if (departed()) throw access.waitError(signal, "stale");
-            // whenReady observes service data, not a React commit. Release
-            // the handoff in finally and wait within the same caller deadline.
-            return new Promise<ViewerTicket>((resolve, reject) => {
-              const clear = () => {
-                claim.current = undefined;
-                signal.removeEventListener("abort", stop);
-                access.signal.removeEventListener("abort", stop);
-              };
-              const stop = () => {
-                clear();
-                reject(access.waitError(signal, "stale"));
-              };
-              signal.addEventListener("abort", stop, { once: true });
-              access.signal.addEventListener("abort", stop, { once: true });
-              claim.current = {
-                epoch,
-                previous: renderedSignal,
-                accept(next) {
+            if (
+              signal.aborted ||
+              !viewCurrent() ||
+              !actions.current.current(actionId) ||
+              renderedSignal?.aborted ||
+              handoffs ||
+              claim.current
+            )
+              throw new Error("stale");
+            const selected = navigation.current;
+            const markPrepared = prepared.current;
+            const departed = () =>
+              signal.aborted ||
+              !mounted.current ||
+              navigation.current !== selected;
+            lifetime.depart();
+            setHandoffs((count) => count + 1);
+            try {
+              const epoch = await onPrepareExecution(
+                "send",
+                signal,
+                location,
+                progress,
+              );
+              access.check();
+              if (departed()) throw access.waitError(signal, "stale");
+              markPrepared(epoch);
+              const observation = reconnect();
+              await whenReady(epoch, signal, observation);
+              access.check();
+              if (departed()) throw access.waitError(signal, "stale");
+              // whenReady observes service data, not a React commit. Release
+              // the handoff in finally and wait within the same caller deadline.
+              return new Promise<ViewerTicket>((resolve, reject) => {
+                const clear = () => {
+                  claim.current = undefined;
+                  signal.removeEventListener("abort", stop);
+                  access.signal.removeEventListener("abort", stop);
+                };
+                const stop = () => {
                   clear();
-                  resolve(next);
-                },
-              };
-            }).then(async (next) => {
-              // Pin the committed allocation through the final observer check.
-              if (departed() || !next.current())
-                throw access.waitError(signal, "stale");
-              await workspace.whenReady(epoch, signal, observation);
-              if (departed() || !next.current())
-                throw access.waitError(signal, "stale");
-              return next;
-            });
-          } finally {
-            setHandoffs((count) => count - 1);
+                  reject(access.waitError(signal, "stale"));
+                };
+                signal.addEventListener("abort", stop, { once: true });
+                access.signal.addEventListener("abort", stop, { once: true });
+                claim.current = {
+                  epoch,
+                  previous: renderedSignal,
+                  accept(next) {
+                    clear();
+                    resolve(next);
+                  },
+                };
+              }).then(async (next) => {
+                // Pin the committed allocation through the final observer check.
+                if (departed() || !next.current())
+                  throw access.waitError(signal, "stale");
+                await whenReady(epoch, signal, observation);
+                if (departed() || !next.current())
+                  throw access.waitError(signal, "stale");
+                return next;
+              });
+            } finally {
+              setHandoffs((count) => count - 1);
+            }
           }
-        }
-      : undefined;
-  const prepareSend = preparation("send");
+        : undefined,
+    [
+      onPrepareExecution,
+      signInRequired,
+      access,
+      viewCurrent,
+      actions,
+      actionId,
+      renderedSignal,
+      handoffs,
+      navigation,
+      mounted,
+      lifetime,
+      reconnect,
+      whenReady,
+    ],
+  );
 
   const result = (value: CommandObservation) => {
     setReceipt(value);
-    if (value.receipt && nav.lifetime.current.current(resultTicket)) {
+    if (value.receipt && viewCurrent()) {
       actions.current.depart();
       workspace.refresh();
     }
@@ -494,30 +546,35 @@ export function useAppConnection({
     project?.epoch,
     execution.value?.epoch ?? workspace.epoch,
   ]);
-  const latestChat = useRef(chatKey);
-  latestChat.current = chatKey;
-  const navTicket = nav.navigation.current;
+  const historyEligible = conversationAvailable && !wrongWorkspace;
+  const [chatLifetime] = useState(() => new ViewLifetime());
+  const chatTicket = useViewTicket(
+    chatLifetime,
+    `${historyEligible}:${chatKey}`,
+    access,
+  );
+  const navTicket = navigation.current;
   const readSelected = useCallback(
     () =>
-      nav.mounted.current &&
+      mounted.current &&
       !access.signal.aborted &&
-      nav.navigation.current === navTicket &&
-      latestChat.current === chatKey,
-    [nav.mounted, nav.navigation, chatKey, navTicket, access],
+      navigation.current === navTicket &&
+      chatLifetime.current(chatTicket),
+    [mounted, navigation, chatLifetime, chatTicket, navTicket, access],
   );
 
   // One read capability for the current project, access and navigation. It is
   // independent of the write allocation, and never starts an execution owner.
-  const historyEligible = conversationAvailable && !wrongWorkspace;
   const runReader = useMemo<RunReader & { retire(): void }>(() => {
     const pending = new Set<AbortController>();
+    const isCurrent = () => historyEligible && readSelected();
     return {
+      isCurrent,
       retire() {
         for (const read of pending) read.abort();
       },
       async workbenchRead(request, signal) {
-        if (!historyEligible || !readSelected())
-          return { kind: "error", error: publicError("stale") };
+        if (!isCurrent()) return { kind: "error", error: publicError("stale") };
         const controller = new AbortController();
         pending.add(controller);
         const wait = abortScope([controller.signal, signal, access.signal]);
@@ -540,24 +597,25 @@ export function useAppConnection({
   useLayoutEffect(() => {
     attachRunStream(runReader, runStream);
   }, [runReader, runStream]);
-  const connecting = initialViewer.current && !projectError && !viewerError;
-  const modelAvailability: ModelAvailability = executionStopped
-    ? {
-        status:
-          execution.readiness === "not-started" ? "not-started" : "stopped",
-      }
-    : observationFresh && workspace.epoch
-      ? {
-          status: "ready",
-          epoch: workspace.epoch,
-          attachmentVersion: workspace.attachmentVersion,
-        }
-      : {
-          status:
-            !projectError && !viewerError && !independent
-              ? "connecting"
-              : "unavailable",
-        };
+  const modelEpoch = observationFresh ? workspace.epoch : undefined;
+  const modelStatus = executionStopped
+    ? execution.readiness === "not-started"
+      ? "not-started"
+      : "stopped"
+    : !projectError && !viewerError && !independent
+      ? "connecting"
+      : "unavailable";
+  const modelAvailability = useMemo<ModelAvailability>(
+    () =>
+      modelEpoch
+        ? {
+            status: "ready",
+            epoch: modelEpoch,
+            attachmentVersion: workspace.attachmentVersion,
+          }
+        : { status: modelStatus },
+    [modelStatus, modelEpoch, workspace.attachmentVersion],
+  );
 
   return {
     api,

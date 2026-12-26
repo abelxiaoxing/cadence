@@ -49,7 +49,7 @@ Only the local final-answer save receipt on the same view can trigger design Sen
 WebUI saves answers via `cadence-design-edit` (anchored to `head`, keeping `submitted: false` if disconnected) and then submits via `cadence-send(intent:"design")`, which verifies revision, branch and answers before marking the batch submitted and admitting the turn.
 Capture its revision before preparation retires that viewer; dispatch with this Send's returned ticket.
 
-Anchors: `web/src/components/workspace/chat/use-design-session.ts#editDesign`, `web/src/components/workspace/chat/use-design-auto-send.ts#designRequest.current()`, `web/src/app/use-app-connection.ts#preparation("send")`
+Anchors: `web/src/components/workspace/chat/use-design-session.ts#editDesign`, `web/src/components/workspace/chat/use-design-auto-send.ts#designRequest.current()`, `web/src/app/use-app-connection.ts#prepareSend`
 
 ### Design Send and recovered commands do not own the composer draft
 

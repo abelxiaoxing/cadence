@@ -23,7 +23,11 @@ export interface WorkbenchStreamClient {
   readonly connected: boolean;
   readonly sessionWatchActive: boolean;
   onEvent(listener: (event: WorkbenchPushEvent) => void): () => void;
-  watch(conversationId: string | null, leaf: string | null): () => void;
+  watch(
+    conversationId: string | null,
+    leaf: string | null,
+    onTarget?: (selected: boolean) => void,
+  ): () => void;
 }
 
 export interface ViewerState {
@@ -88,9 +92,13 @@ export class WorkspaceObserver {
   private readonly workbenchListeners = new Set<
     (event: WorkbenchPushEvent) => void
   >();
-  private watchTarget: { conversationId: string | null; leaf: string | null } =
-    { conversationId: null, leaf: null };
-  private activeWatchCount = 0;
+  // The wire accepts one tail. Displaced readers resume HTTP polling until
+  // the newer selection leaves, even when the shared socket stays connected.
+  private readonly watches: {
+    conversationId: string | null;
+    leaf: string | null;
+    onTarget?: (selected: boolean) => void;
+  }[] = [];
   private activeWorkbenchStream: WorkbenchStreamHandle | undefined;
   private requestWorkbenchStream: (() => void) | undefined;
   onWorkbenchEvent(listener: (event: WorkbenchPushEvent) => void): () => void {
@@ -98,27 +106,41 @@ export class WorkspaceObserver {
     this.requestWorkbenchStream?.();
     return () => {
       this.workbenchListeners.delete(listener);
+      this.releaseStreamIfIdle();
     };
   }
   watchConversation(
     conversationId: string | null,
     leaf: string | null,
+    onTarget?: (selected: boolean) => void,
   ): () => void {
-    const token = { conversationId, leaf };
-    this.watchTarget = token;
-    this.activeWatchCount++;
-    this.requestWorkbenchStream?.();
-    this.activeWorkbenchStream?.watch(conversationId, leaf);
+    const token = { conversationId, leaf, onTarget };
+    this.watches.at(-1)?.onTarget?.(false);
+    this.watches.push(token);
+    if (this.activeWorkbenchStream)
+      this.activeWorkbenchStream.watch(conversationId, leaf);
+    else this.requestWorkbenchStream?.();
     return () => {
-      this.activeWatchCount = Math.max(0, this.activeWatchCount - 1);
-      if (this.watchTarget === token) {
-        this.watchTarget = { conversationId: null, leaf: null };
-        this.activeWorkbenchStream?.watch(null, null);
-      }
+      const index = this.watches.indexOf(token);
+      if (index < 0) return;
+      this.watches.splice(index, 1);
+      if (index !== this.watches.length) return;
+      const prior = this.watches.at(-1);
+      this.activeWorkbenchStream?.watch(
+        prior?.conversationId ?? null,
+        prior?.leaf ?? null,
+      );
+      prior?.onTarget?.(true);
+      this.releaseStreamIfIdle();
     };
   }
   private wantsWorkbenchStream(): boolean {
-    return this.workbenchListeners.size > 0 || this.activeWatchCount > 0;
+    return this.workbenchListeners.size > 0 || this.watches.length > 0;
+  }
+  private releaseStreamIfIdle() {
+    // React replaces subscriptions within one commit when connection flags change.
+    if (!this.wantsWorkbenchStream() && this.requestWorkbenchStream)
+      queueMicrotask(this.requestWorkbenchStream);
   }
   /** Wait for the existing observation owner; never allocate a second session.
    * The current explicit Send owns the abort/deadline and its context claim. */
@@ -384,9 +406,18 @@ export class WorkspaceObserver {
       if (!handle) return;
       wbStream = handle;
       this.activeWorkbenchStream = handle;
-      handle.watch(this.watchTarget.conversationId, this.watchTarget.leaf);
+      const target = this.watches.at(-1);
+      handle.watch(target?.conversationId ?? null, target?.leaf ?? null);
     };
-    this.requestWorkbenchStream = connectWorkbenchStream;
+    this.requestWorkbenchStream = () => {
+      if (!current() || scope) return;
+      if (this.wantsWorkbenchStream()) connectWorkbenchStream();
+      else if (wbStream || wbRetry !== undefined) {
+        socketVersion++;
+        stopWorkbenchStream();
+        emit();
+      }
+    };
     const retire = () => {
       socketVersion++;
       abort.abort();

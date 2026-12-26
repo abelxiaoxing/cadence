@@ -4,7 +4,10 @@ import { refusedAccess } from "./observation-read";
 import type { WorkbenchStreamClient } from "./observer";
 import { onPageVisible, pageHidden } from "./visibility";
 
-export type RunReader = Pick<ServiceClient, "workbenchRead">;
+export type RunReader = Pick<ServiceClient, "workbenchRead"> & {
+  /** Only a still-current navigation can isolate a stale reply to one run. */
+  isCurrent?(): boolean;
+};
 type Snapshot = { run?: WorkflowRun; error?: string };
 type Entry = {
   id: string;
@@ -95,10 +98,7 @@ class RunScope {
           )
             return;
           for (const entry of this.entries.values()) {
-            if (!event.runId || event.runId === entry.id) {
-              if (entry.controller) entry.queued = true;
-              else this.schedule(entry);
-            }
+            if (!event.runId || event.runId === entry.id) this.schedule(entry);
           }
         });
       }
@@ -117,7 +117,11 @@ class RunScope {
     }
   }
   private schedule(entry: Entry) {
-    if (this.denied || entry.controller || !entry.listeners.size) return;
+    if (this.denied || !entry.listeners.size) return;
+    if (entry.controller) {
+      entry.queued = true;
+      return;
+    }
     clearTimeout(entry.timer);
     entry.paused = pageHidden();
     if (entry.paused) return;
@@ -150,6 +154,8 @@ class RunScope {
     this.queue.delete(entry);
     entry.queued = false;
     entry.controller?.abort();
+    entry.controller = undefined;
+    entry.paused = false;
     clearTimeout(entry.timer);
   }
   private async read(entry: Entry) {
@@ -174,7 +180,10 @@ class RunScope {
     }
     if (controller.signal.aborted) return;
     entry.controller = undefined;
-    if (refusedAccess(error) || error === "stale") {
+    if (
+      refusedAccess(error) ||
+      (error === "stale" && !this.reader.isCurrent?.())
+    ) {
       this.denied = true;
       if (refusedAccess(error)) this.authDenied = true;
       for (const other of this.entries.values()) {
@@ -184,7 +193,11 @@ class RunScope {
       return;
     }
     const previous = entry.value?.run;
-    const run = next ? reconcile(previous, next) : previous;
+    const run = next
+      ? reconcile(previous, next)
+      : error === "stale"
+        ? undefined
+        : previous;
     this.publish(entry, { run, error });
     if (!entry.listeners.size) return;
     const live = (value?: WorkflowRun) =>
@@ -210,7 +223,7 @@ class RunScope {
       this.entries.set(id, entry);
     }
     entry.listeners.add(changed);
-    if (!entry.value) this.schedule(entry);
+    if (!entry.value && !entry.controller) this.schedule(entry);
     return {
       snapshot: () => entry.value,
       refresh: () => {

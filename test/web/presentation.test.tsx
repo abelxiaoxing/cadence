@@ -132,18 +132,38 @@ it("late pending lookup never replaces newer committed receipt or another ID", (
 });
 it("dismissal, selection, context and departure invalidate late view callbacks only", () => {
   const life = new ViewLifetime();
-  life.select("task-A/attachment-1");
-  const ticket = life.ticket();
-  life.select("task-A/attachment-1");
+  const access = {};
+  const ticket = life.ticket("task-A/attachment-1", access);
+  life.commit(ticket);
+  life.commit(life.ticket("task-A/attachment-1", access));
   expect(life.current(ticket)).toBe(true);
   life.depart();
   expect(life.current(ticket)).toBe(false);
-  const next = life.ticket();
-  life.select("task-A/attachment-2");
+  const next = life.ticket("task-A/attachment-1", access);
+  life.commit(next);
+  const another = life.ticket("task-A/attachment-2", access);
+  life.commit(another);
   expect(life.current(next)).toBe(false);
-  const another = life.ticket();
-  life.select("task-B/attachment-2");
+  life.commit(life.ticket("task-B/attachment-2", access));
   expect(life.current(another)).toBe(false);
+});
+it("discarded views leave the displayed viewer live and cannot borrow a later selection", () => {
+  const life = new ViewLifetime();
+  const access = {};
+  const first = life.ticket("A", access);
+  life.commit(first);
+  const discarded = life.ticket("B", access);
+  expect(life.current(first)).toBe(true);
+  const second = life.ticket("B", access);
+  life.commit(second);
+  expect(life.current(discarded)).toBe(false);
+  life.commit(life.ticket("A", access));
+  expect(life.current(first)).toBe(false);
+  expect(life.current(second)).toBe(false);
+  const racing = life.ticket("B", access);
+  life.depart();
+  life.commit(racing);
+  expect(life.current(racing)).toBe(false);
 });
 describe("durable reader adaptation", () => {
   it("enforces exact 1024 UTF-8 query bytes without clipping or carrying search proof", () => {
