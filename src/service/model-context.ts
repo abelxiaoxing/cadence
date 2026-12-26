@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
-import type { Api, AuthResult, Model } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  AuthResult,
+  CredentialStore,
+  Model,
+} from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { networkKeys } from "../sdk-network.ts";
 import {
@@ -224,6 +229,24 @@ function authProjection(
  * storage, refresh, probes or files. All raw identities remain private RAM. */
 const canonicalSelection = (v: ModelSelection) =>
   JSON.stringify(decodeModelSelection(v));
+/** Readonly empty credential store used when `auth.json` is absent so
+ * `ModelRuntime.create` does not eagerly materialize an empty `{}` file. */
+const ABSENT_CREDENTIALS: CredentialStore = Object.freeze<CredentialStore>({
+  async read(_providerId, options) {
+    options?.signal?.throwIfAborted();
+    return undefined;
+  },
+  async list(options) {
+    options?.signal?.throwIfAborted();
+    return [];
+  },
+  async modify() {
+    throw new ContractError("forbidden");
+  },
+  async delete() {
+    throw new ContractError("forbidden");
+  },
+});
 const runtimeOwners = new WeakMap<ServiceOwner, OwnerModelContext>();
 
 export class OwnerModelContext {
@@ -544,11 +567,15 @@ export class OwnerModelContext {
     if (installedOnly)
       return {
         ...this.#snapshot,
-        ...readPiAuth(this.#source),
+        ...(this.#snapshot.auth ? readPiAuth(this.#source) : {}),
         ...readPiSettings(this.#source),
       };
     const current = readPiSnapshot(this.#source);
-    if (!sameModels(this.#snapshot, current)) throw new ContractError("stale");
+    if (
+      !sameModels(this.#snapshot, current) ||
+      Boolean(this.#snapshot.auth) !== Boolean(current.auth)
+    )
+      throw new ContractError("stale");
     return current;
   }
   private catalogLiterals(snapshot: PiSnapshot): readonly string[] {
@@ -597,6 +624,7 @@ export class OwnerModelContext {
         if (
           !sameModels(before, after) ||
           (!refreshNetwork && !sameAuth(before, after)) ||
+          Boolean(before.auth) !== Boolean(after.auth) ||
           this.#snapshot !== installed
         )
           throw new ContractError("stale");
@@ -699,7 +727,9 @@ export class OwnerModelContext {
       this.#launch.PI_OFFLINE === undefined &&
       process.env.PI_OFFLINE === undefined;
     const runtime = await ModelRuntime.create({
-      authPath: source.authPath,
+      ...(snapshot.auth
+        ? { authPath: source.authPath }
+        : { credentials: ABSENT_CREDENTIALS }),
       modelsPath: source.modelsPath,
       ...(allowNetwork
         ? { modelsStorePath: source.modelsStorePath }
@@ -932,6 +962,7 @@ export class OwnerModelContext {
     );
     if (
       !sameModels(snapshot, this.#snapshot) ||
+      (this.#snapshot.auth && !snapshot.auth) ||
       sourceIdentity(snapshot, selected.selection.provider) !==
         selected.sourceIdentity ||
       (!resolvingOAuth &&

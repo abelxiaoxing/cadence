@@ -2,28 +2,68 @@
 // reload retention, auth.json priority, thinking projection and redaction
 // literals. No owner processes and no child SDK workers.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CreateModelRuntimeOptions } from "@earendil-works/pi-coding-agent";
 import { beforeEach, expect, it, vi } from "vitest";
 import { decodeModelCatalog } from "../src/service/contracts/models.ts";
 import { sourceIdentity } from "../src/service/model-config.ts";
 import { OwnerModelContext } from "../src/service/model-context.ts";
-import type { ModelSelector } from "../src/service-contract.ts";
+import type {
+  ModelSelection,
+  ModelSelector,
+  WorkerPublicRequest,
+} from "../src/service-contract.ts";
+import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const seam = vi.hoisted(() => ({
   runtime: {} as Record<string, unknown>,
   models: {} as Record<string, unknown[]>,
   thinking: (_model: unknown): readonly string[] => ["off", "high"],
+  create: undefined as
+    | ((options?: CreateModelRuntimeOptions) => Promise<unknown>)
+    | undefined,
+  realCreate: undefined as
+    | ((options?: CreateModelRuntimeOptions) => Promise<unknown>)
+    | undefined,
+  realThinking: undefined as
+    | ((model: unknown) => readonly string[])
+    | undefined,
+  createCalls: [] as (CreateModelRuntimeOptions | undefined)[],
 }));
-vi.mock("@earendil-works/pi-coding-agent", async (original) => ({
-  ...(await original<typeof import("@earendil-works/pi-coding-agent")>()),
-  ModelRuntime: { create: async () => seam.runtime },
-}));
-vi.mock("@earendil-works/pi-ai", () => ({
-  InMemoryModelsStore: class {},
-  getSupportedThinkingLevels: (model: unknown) => seam.thinking(model),
-}));
+vi.mock("@earendil-works/pi-coding-agent", async (original) => {
+  const mod =
+    await original<typeof import("@earendil-works/pi-coding-agent")>();
+  seam.realCreate = mod.ModelRuntime.create.bind(mod.ModelRuntime);
+  return {
+    ...mod,
+    ModelRuntime: {
+      create: async (options?: CreateModelRuntimeOptions) => {
+        seam.createCalls.push(options);
+        if (seam.create) return seam.create(options);
+        return seam.runtime;
+      },
+    },
+  };
+});
+vi.mock("@earendil-works/pi-ai", async (original) => {
+  const mod = await original<typeof import("@earendil-works/pi-ai")>();
+  seam.realThinking = mod.getSupportedThinkingLevels as (
+    model: unknown,
+  ) => readonly string[];
+  return {
+    ...mod,
+    InMemoryModelsStore: class {},
+    getSupportedThinkingLevels: (model: unknown) => seam.thinking(model),
+  };
+});
 
 const model = (id: string, provider = "fixture") => ({
   provider,
@@ -47,13 +87,15 @@ interface Fixture {
   agentDir: string;
   auth: string;
   models: string;
+  epoch: string;
 }
 
 async function fixture(
   options: {
-    auth?: Record<string, unknown>;
-    models?: Record<string, unknown>;
+    auth?: Record<string, unknown> | null;
+    models?: Record<string, unknown> | null;
     launch?: Record<string, string>;
+    load?: boolean;
   } = {},
 ): Promise<Fixture> {
   const home = mkdtempSync(join(tmpdir(), "cadence-model-context-fast-"));
@@ -63,26 +105,34 @@ async function fixture(
   mkdirSync(cwd, { mode: 0o700 });
   const auth = join(agentDir, "auth.json"),
     models = join(agentDir, "models.json");
-  writeJson(
-    auth,
-    options.auth ?? { fixture: { type: "api_key", key: "fixture-key-000000" } },
-  );
-  writeJson(
-    models,
-    options.models ?? {
-      providers: {
-        fixture: {
-          api: "openai-completions",
-          baseUrl: "http://127.0.0.1:9",
-          models: [{ id: "m" }],
+  if (options.auth !== null) {
+    writeJson(
+      auth,
+      options.auth ?? {
+        fixture: { type: "api_key", key: "fixture-key-000000" },
+      },
+    );
+  }
+  if (options.models !== null) {
+    writeJson(
+      models,
+      options.models ?? {
+        providers: {
+          fixture: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:9",
+            models: [{ id: "m" }],
+          },
         },
       },
-    },
-  );
+    );
+  }
+  const epoch = randomUUID();
   const owner = {
     state: "idle",
-    lease: { assert() {}, registration: { epoch: randomUUID() } },
+    lease: { assert() {}, registration: { epoch } },
     trackAuth() {},
+    assertQuiescent() {},
   };
   const context = new OwnerModelContext({
     home,
@@ -93,8 +143,54 @@ async function fixture(
     accounting: {},
     network: { initialize: async () => {}, assert() {}, literals: [] },
   } as unknown as ConstructorParameters<typeof OwnerModelContext>[0]);
-  await context.load();
-  return { context, agentDir, auth, models };
+  if (options.load !== false) await context.load();
+  return { context, agentDir, auth, models, epoch };
+}
+
+function workerRequest(selection: ModelSelection): WorkerPublicRequest {
+  return {
+    protocol: 2,
+    taskId: randomUUID(),
+    taskKind: "code",
+    runId: randomUUID(),
+    childRunId: randomUUID(),
+    assignmentId: "one",
+    purpose: "research",
+    model: selection,
+    role: { role: "design-explorer", sha256: "a".repeat(64) },
+    context: "Selected fabricated context",
+    instructions: "Read only",
+    prompt: "Inspect",
+    handoff: { graphRevision: 1, inputs: [] },
+  };
+}
+
+async function prepareApiKey(
+  f: Fixture,
+  selection: ModelSelection,
+): Promise<string | undefined> {
+  const preparation = f.context.prepareTracked({
+    runtime: fixtureRuntime(),
+    request: workerRequest(selection),
+    operationId: randomUUID(),
+    epoch: f.epoch,
+    signal: new AbortController().signal,
+    current: () => true,
+    journal: { preparation() {}, settlement() {} },
+  });
+  const result = await preparation.result;
+  await preparation.settled;
+  expect(result.status).toBe("prepared");
+  if (result.status !== "prepared") throw new Error("expected prepared");
+  let apiKey: string | undefined;
+  result.prepared.consume(
+    (material) => {
+      apiKey = material.auth.apiKey;
+      return JSON.stringify(material);
+    },
+    () => {},
+  );
+  return apiKey;
 }
 
 const selector = (provider: string, m: string): ModelSelector => ({
@@ -105,6 +201,8 @@ const selector = (provider: string, m: string): ModelSelector => ({
 });
 
 beforeEach(() => {
+  seam.create = undefined;
+  seam.createCalls = [];
   seam.models = { fixture: [model("m")] };
   seam.thinking = () => ["off", "high"];
   seam.runtime = {
@@ -473,4 +571,194 @@ it("accepts OpenRouter OAuth empty refresh, ignores volatile OAuth refresh field
       eligibility: "candidate",
     },
   ]);
+});
+
+it("loads with real ModelRuntime when auth.json is absent without creating auth.json or failing stale", async () => {
+  seam.create = (options) => seam.realCreate!(options);
+  seam.thinking = (m) => seam.realThinking!(m);
+  const f = await fixture({
+    auth: null,
+    models: {
+      providers: {
+        magpie: {
+          api: "openai-responses",
+          baseUrl: "http://127.0.0.1:3425/v1",
+          apiKey: "magpie",
+          models: [
+            {
+              id: "abel/LocalModel",
+              reasoning: true,
+              thinkingLevelMap: {
+                off: null,
+                minimal: null,
+                low: null,
+                medium: null,
+                high: null,
+                xhigh: "xhigh",
+                max: null,
+              },
+            },
+          ],
+        },
+      },
+    },
+    load: false,
+  });
+  expect(existsSync(f.auth)).toBe(false);
+  await f.context.load();
+  expect(existsSync(f.auth)).toBe(false);
+  expect(existsSync(`${f.auth}.lock`)).toBe(false);
+  expect(existsSync(join(f.agentDir, "models-store.json"))).toBe(false);
+
+  const call = seam.createCalls.at(-1);
+  expect(call?.authPath).toBeUndefined();
+  expect(call?.credentials).toBeDefined();
+  expect(call?.modelsPath).toBe(f.models);
+  expect(await call?.credentials?.read("magpie")).toBeUndefined();
+  expect(await call?.credentials?.list()).toEqual([]);
+  await expect(
+    call?.credentials?.modify("magpie", async () => undefined),
+  ).rejects.toThrow("forbidden");
+  await expect(call?.credentials?.delete("magpie")).rejects.toThrow(
+    "forbidden",
+  );
+
+  const catalog = f.context.catalog();
+  expect(catalog.entries).toContainEqual(
+    expect.objectContaining({
+      provider: "magpie",
+      model: "abel/LocalModel",
+      api: "openai-responses",
+      authSource: "config",
+      eligibility: "candidate",
+      thinking: [{ level: "xhigh", selectable: true }],
+    }),
+  );
+  const selection = f.context.select({
+    provider: "magpie",
+    model: "abel/LocalModel",
+    api: "openai-responses",
+    thinking: "xhigh",
+  });
+  expect(await prepareApiKey(f, selection)).toBe("magpie");
+  expect(existsSync(f.auth)).toBe(false);
+
+  // An agentDir missing both auth.json and models.json also loads cleanly and creates neither.
+  const empty = await fixture({ auth: null, models: null, load: false });
+  await empty.context.load();
+  expect(existsSync(empty.auth)).toBe(false);
+  expect(existsSync(empty.models)).toBe(false);
+});
+
+it("detects real concurrent auth.json creation and modification during load with stale", async () => {
+  seam.thinking = (m) => seam.realThinking!(m);
+
+  // 1. Initially absent auth.json created concurrently during load.
+  const absent = await fixture({
+    auth: null,
+    models: {
+      providers: {
+        magpie: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9/v1",
+          apiKey: "magpie",
+          models: [{ id: "local" }],
+        },
+      },
+    },
+    load: false,
+  });
+  seam.create = async (options) => {
+    const runtime = await seam.realCreate!(options);
+    writeJson(absent.auth, {
+      fixture: { type: "api_key", key: "concurrent-create-000000" },
+    });
+    return runtime;
+  };
+  await expect(absent.context.load()).rejects.toThrow("stale");
+
+  // 2. Existing auth.json modified concurrently during load.
+  const present = await fixture({ load: false });
+  seam.create = async (options) => {
+    const runtime = await seam.realCreate!(options);
+    writeJson(present.auth, {
+      fixture: { type: "api_key", key: "concurrent-modify-000000" },
+    });
+    return runtime;
+  };
+  await expect(present.context.load()).rejects.toThrow("stale");
+});
+
+it("preserves existing auth.json loading and transitions cleanly when auth.json is created or removed later", async () => {
+  seam.create = (options) => seam.realCreate!(options);
+  seam.thinking = (m) => seam.realThinking!(m);
+
+  // 1. Existing auth.json continues to pass authPath and resolve credentials.
+  const existing = await fixture();
+  expect(seam.createCalls.at(-1)?.authPath).toBe(existing.auth);
+  expect(seam.createCalls.at(-1)?.credentials).toBeUndefined();
+  const initialSelection = existing.context.select(selector("fixture", "m"));
+  expect(await prepareApiKey(existing, initialSelection)).toBe(
+    "fixture-key-000000",
+  );
+
+  // Removing auth.json fences the authPath-backed runtime before getAuth can recreate it.
+  unlinkSync(existing.auth);
+  expect(() => existing.context.assertCurrent(initialSelection)).toThrow(
+    "stale",
+  );
+  expect(existsSync(existing.auth)).toBe(false);
+  await existing.context.reloadCatalog();
+  expect(seam.createCalls.at(-1)?.authPath).toBeUndefined();
+  expect(seam.createCalls.at(-1)?.credentials).toBeDefined();
+  expect(existsSync(existing.auth)).toBe(false);
+
+  // 2. Starting without auth.json, then creating auth.json externally and reloading.
+  const late = await fixture({
+    auth: null,
+    models: {
+      providers: {
+        magpie: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9/v1",
+          apiKey: "magpie",
+          models: [{ id: "local" }],
+        },
+        fixture: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9/v1",
+          models: [{ id: "m" }],
+        },
+      },
+    },
+  });
+  const magpieSelection = late.context.retainSelection(
+    selector("magpie", "local"),
+  );
+  writeJson(late.auth, {
+    fixture: { type: "api_key", key: "late-auth-key-000000" },
+  });
+  // Unrelated retained selection stays live and newly written secrets are redacted immediately.
+  expect(() => late.context.assertCurrent(magpieSelection)).not.toThrow();
+  expect(late.context.viewRedactionLiterals()).toContain(
+    "late-auth-key-000000",
+  );
+  // Before reload, catalog stays aligned with the absent-auth runtime and new selections require reload.
+  expect(
+    late.context
+      .catalog()
+      .entries.find((e) => e.provider === "fixture" && e.model === "m")
+      ?.eligibility,
+  ).toBe("auth-unavailable");
+  expect(() => late.context.select(selector("fixture", "m"))).toThrow("stale");
+
+  // Reload upgrades to authPath while preserving the unaffected retained selection.
+  await late.context.reloadCatalog();
+  expect(seam.createCalls.at(-1)?.authPath).toBe(late.auth);
+  expect(seam.createCalls.at(-1)?.credentials).toBeUndefined();
+  expect(late.context.observe()).toEqual([magpieSelection]);
+  const fixtureSelection = late.context.select(selector("fixture", "m"));
+  expect(await prepareApiKey(late, fixtureSelection)).toBe(
+    "late-auth-key-000000",
+  );
 });
