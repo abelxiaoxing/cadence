@@ -22,6 +22,11 @@ import {
   decodeId,
   parseWireJson,
 } from "../contracts/core.ts";
+import {
+  decodeEpicLedger,
+  epicCheckpointRef,
+  type WaveRecord,
+} from "../contracts/epic.ts";
 import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import {
   decodeWorkflowRun,
@@ -51,6 +56,8 @@ import {
   provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
+import { sanitizeEpicProjection } from "./epic-store.ts";
+import { createCircuitBreaker } from "./policy-evaluator.ts";
 import {
   boundChangedFiles,
   findWorkflowStep,
@@ -147,9 +154,19 @@ export class WorkflowStore {
       throw error;
     }
     const body = canonicalJson(value, max);
+    let snapshot = expected;
+    if (!snapshot) {
+      const name = basename(path);
+      if (name === "route.json" || name === "acceptance-baseline.json") {
+        const runId = basename(dirname(path));
+        if (this.active.get(runId)?.epic) {
+          snapshot = this.files.read(path, max);
+        }
+      }
+    }
     try {
-      return expected
-        ? this.files.replace(path, expected, body, max)
+      return snapshot
+        ? this.files.replace(path, snapshot, body, max)
         : this.files.create(path, body, max);
     } catch (e) {
       // Only TranscriptWriter distinguishes a dropped display snapshot from
@@ -532,16 +549,169 @@ export class WorkflowStore {
         landingNote = `A landing had started: ${landing.branch} may already be at ${landing.after.slice(0, 12)} (it was at ${landing.before.slice(0, 12)}). Read the branch before acting; nothing is replayed.${typeof backup === "string" && typeof landing.worktree === "string" ? ` Uncommitted changes in ${landing.worktree} to files that landing changes were saved first and may have been set aside: they are in ${backup} (git stash apply --index ${backup}).` : ""}`;
       }
     }
-    run.notice = diagnosticText(
-      [run.notice, RESTARTED, landingNote, checkpointNote]
-        .filter(Boolean)
-        .join("\n"),
-      2048,
-    );
+    // When an interrupted rolling-wave Epic has verified completed wave
+    // checkpoints and no ambiguous in-flight landing, preserve those completed
+    // waves intact and mark the run paused/resumable from the next wave.
+    const epicRecovery = !landingNote
+      ? this.recoverEpicCheckpoints(id)
+      : undefined;
+    if (epicRecovery) {
+      run.status = epicRecovery.runStatus;
+      run.phase = "finished";
+      run.mergedCommit = epicRecovery.lastCheckpointCommit;
+      run.epic = sanitizeEpicProjection(epicRecovery.ledger, []);
+      run.notice = diagnosticText(
+        [run.notice, epicRecovery.notice, checkpointNote]
+          .filter(Boolean)
+          .join("\n"),
+        2048,
+      );
+    } else {
+      run.notice = diagnosticText(
+        [run.notice, RESTARTED, landingNote, checkpointNote]
+          .filter(Boolean)
+          .join("\n"),
+        2048,
+      );
+    }
     this.fitRecordBytes(run);
     this.write(path, run, file);
     const conversationId = run.execution?.version.conversation?.id;
     return conversationId ? { runId: id, conversationId } : undefined;
+  }
+
+  /** Inspect `runs/<id>/epic.json` during crash recovery and preserve verified
+   * committed wave checkpoints so the run can resume from the next wave without
+   * re-running completed waves. */
+  private recoverEpicCheckpoints(id: string):
+    | {
+        ledger: ReturnType<typeof decodeEpicLedger>;
+        runStatus: WorkflowRun["status"];
+        lastCheckpointCommit: string;
+        notice: string;
+      }
+    | undefined {
+    const epicPath = this.path(id, "epic.json");
+    const epicSnap = this.retained(epicPath);
+    if (!epicSnap) return undefined;
+    let ledger: ReturnType<typeof decodeEpicLedger>;
+    try {
+      ledger = decodeEpicLedger(
+        parseWireJson(epicSnap.bytes.toString("utf8"), RECORD_BYTES),
+      );
+    } catch {
+      return undefined;
+    }
+    if (ledger.runId !== id) return undefined;
+
+    // Verify completed/merged wave checkpoints against Git refs by exact OID.
+    const verified: WaveRecord[] = [];
+    for (const wave of ledger.waves) {
+      if (
+        (wave.status === "merged" || wave.status === "done") &&
+        wave.checkpointCommit &&
+        wave.checkpointRef === epicCheckpointRef(ledger.epicId, wave.index)
+      ) {
+        let observed: string | null = null;
+        try {
+          observed =
+            gitAnswer(this.cwd, [
+              "rev-parse",
+              "--verify",
+              "--quiet",
+              `${wave.checkpointRef}^{commit}`,
+            ])?.trim() ?? null;
+        } catch {
+          observed = null;
+        }
+        if (observed === wave.checkpointCommit) verified.push(wave);
+      }
+    }
+    if (!verified.length) return undefined;
+
+    const lastVerified = verified[verified.length - 1];
+    const lastIndex = lastVerified.index;
+    const completedIndices = verified.map((w) => w.index);
+    const nextWaveIndex = lastIndex + 1;
+
+    const updatedWaves: WaveRecord[] = ledger.waves.map((wave) => {
+      if (wave.index <= lastIndex && completedIndices.includes(wave.index)) {
+        return {
+          ...wave,
+          status: "done",
+          settledAt: wave.settledAt ?? Date.now(),
+        };
+      }
+      if (wave.index > lastIndex) {
+        const wasActive = [
+          "planning",
+          "executing",
+          "integrating",
+          "verifying",
+        ].includes(wave.status);
+        return {
+          ...wave,
+          status: wasActive ? "blocked" : wave.status,
+          baseCommit: lastVerified.checkpointCommit!,
+          checkpointCommit: null,
+          checkpointRef: null,
+          tasks: wave.tasks.map((t) =>
+            t.state === "running" ? { ...t, state: "failed" as const } : t,
+          ),
+        };
+      }
+      return wave;
+    });
+
+    if (nextWaveIndex < updatedWaves.length) {
+      const breaker = createCircuitBreaker({
+        id: `breaker-recover-w${nextWaveIndex}`,
+        reason: "retry-limit",
+        waveIndex: nextWaveIndex,
+        summary: `Owner restarted mid-wave; preserved verified completed wave(s) [${completedIndices.join(", ")}] up to ${lastVerified.checkpointCommit!.slice(0, 12)}. Resume from wave ${nextWaveIndex}, rollback to wave ${lastIndex}, or abort.`,
+        completedWaves: completedIndices,
+        evidence: verified.map(
+          (w) => `${w.checkpointRef}=${w.checkpointCommit}`,
+        ),
+      });
+      updatedWaves[nextWaveIndex] = {
+        ...updatedWaves[nextWaveIndex],
+        status: "blocked",
+        breaker,
+      };
+      const recoveredLedger = decodeEpicLedger({
+        ...ledger,
+        status: "blocked",
+        currentWave: nextWaveIndex,
+        waves: updatedWaves,
+        activeBreaker: breaker,
+        updatedAt: Date.now(),
+      });
+      this.write(epicPath, recoveredLedger, epicSnap);
+      return {
+        ledger: recoveredLedger,
+        runStatus: "paused",
+        lastCheckpointCommit: lastVerified.checkpointCommit!,
+        notice: `Interrupted mid-wave; preserved verified checkpoint(s) for wave(s) [${completedIndices.join(", ")}] (${lastVerified.checkpointRef} @ ${lastVerified.checkpointCommit!.slice(0, 12)}). Run paused for resume (breaker ${breaker.id}) or per-wave rollback.`,
+      };
+    }
+
+    // All waves already had verified committed checkpoints when interrupted.
+    const completedLedger = decodeEpicLedger({
+      ...ledger,
+      status: "completed",
+      currentWave: updatedWaves.length,
+      waves: updatedWaves,
+      activeBreaker: null,
+      updatedAt: Date.now(),
+    });
+    this.write(epicPath, completedLedger, epicSnap);
+    return {
+      ledger: completedLedger,
+      runStatus: "paused",
+      lastCheckpointCommit: lastVerified.checkpointCommit!,
+      notice: `Interrupted during finalization after all wave checkpoints [${completedIndices.join(", ")}] were verified on ${ledger.targetBranch} (${lastVerified.checkpointCommit!.slice(0, 12)}).`,
+    };
   }
 
   /** Clip step previews (and if still oversize, drop the advisory changed-file
