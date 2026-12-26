@@ -1,6 +1,6 @@
 /** Persistent, branch-aware conversation mode. No execution owner lives in Pi. */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -19,7 +19,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { type TSchema, Type } from "typebox";
 import { CADENCE_INSTRUCTIONS as INSTRUCTIONS } from "./cadence-instructions.ts";
 import {
   liveFileKey,
@@ -30,27 +30,40 @@ import {
 } from "./conversation-identity.ts";
 import {
   buildCoordinatorContext,
-  continuationStatus,
+  inlineContinuation,
+  observeCheckoutSummary,
 } from "./coordinator-context.ts";
+import {
+  bindSubmittedDesignForDelivery,
+  normalizeDeliverArguments,
+} from "./coordinator-deliver-normalize.ts";
 import {
   CoordinatorGuard,
   loopNotice,
-  nativeStatusToolInput,
+  statusToolInput,
+  stepToolInput,
 } from "./coordinator-status.ts";
 import {
   DESIGN_PARAMETERS,
+  deliverParameters,
   KNOWLEDGE_PARAMETERS,
   knowledgeToolInput,
-  PLAN_PARAMETERS,
   PREFER_STRICT,
   preparePlanArguments,
   RESEARCH_PARAMETERS,
+  STATUS_PARAMETERS,
+  STEP_PARAMETERS,
 } from "./coordinator-tools.ts";
 import {
   departure,
   NativeConnection,
   projectStopCommand,
 } from "./native-client.ts";
+import {
+  formatBreakerCliPrompt,
+  formatEpicCliSummary,
+  formatWaveDagLines,
+} from "./native-workflow-summary.ts";
 import {
   canonicalJson,
   closed,
@@ -67,7 +80,6 @@ import {
   recommendsDesign,
   reviseDesign,
   selectDesign,
-  submittedChoices,
 } from "./service/contracts/design.ts";
 import {
   catalogOffers,
@@ -80,6 +92,7 @@ import {
   decodeCadenceConversation,
 } from "./service/contracts/workbench.ts";
 import {
+  continuationCandidate,
   hasReviewHistory,
   readableDeliveryRun,
   recordedInvestigations,
@@ -119,6 +132,7 @@ const TOOLS = [
   "cadence_research",
   "cadence_deliver",
   "cadence_status",
+  "cadence_step",
   "cadence_cancel",
   "cadence_model",
 ];
@@ -128,7 +142,7 @@ const EXIT_HINT =
   "type `退出 Cadence` or `exit cadence`, or run `/cadence exit`";
 /** Native additions to the shared conversation policy. */
 const NATIVE =
-  "PI TERMINAL: The user leaves Cadence mode by typing 退出 Cadence or exit cadence, or by running /cadence exit; you cannot exit for them, so tell them exactly this when they ask. Workflow subagents appear in Pi's agent panel; cadence_status with a stepId (and transcript: true) reads one step's retained result or transcript.";
+  "PI TERMINAL: The user leaves Cadence mode by typing 退出 Cadence or exit cadence, or by running /cadence exit; you cannot exit for them, so tell them exactly this when they ask. Workflow subagents appear in Pi's agent panel; cadence_step({ runId, stepId, page?, transcript? }) reads one step's paginated result or transcript. After cadence_deliver starts a run, report the started status and end your turn immediately without polling cadence_status.";
 /** An Enter that closes a model-opened confirmation dialog must arrive after
  * the dialog settled and outside bracketed paste. */
 export const DIALOG_SETTLE_MS = 250;
@@ -337,12 +351,18 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       | "unbound"
       | ((fd: number) => boolean); // Existing file: verify the entry Pi appended.
     investigations: Set<string>;
+    stepSnapshots: Map<
+      string,
+      { totalPages: number; pageHashes: Map<number, string> }
+    >;
     confirmed?: DesignDraft;
     matchesSubmission?: () => boolean;
   };
   let send: Send | undefined;
   let guardCalls = new CoordinatorGuard();
   let lastObserved: WorkflowRun | undefined;
+  let deliverContinuable = false;
+  let syncDeliverSchema: (continuable: boolean) => void = () => {};
   // Bound on session_start, or when Pi first materializes a new session.
   let sessionSource: ReturnType<typeof nativeFileSource>;
   const bindFile = (manager: TrackedManager) => {
@@ -423,6 +443,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             ? "awaiting-append"
             : "bound",
     investigations: new Set(),
+    stepSnapshots: new Map(),
   });
   const boundSend = (ctx: ExtensionContext) => {
     const origin = send;
@@ -647,8 +668,23 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     if (!engaged(ctx)) throw new ContractError("forbidden");
     context = ctx;
   };
-  const summarize = (run: WorkflowRun) =>
-    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${stepDisplayState(s)}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
+  const summarize = (run: WorkflowRun) => {
+    const epicSummary = formatEpicCliSummary(run);
+    const waveLines = formatWaveDagLines(run);
+    const breakerPrompt = formatBreakerCliPrompt(run);
+    const continuation = inlineContinuation(run);
+    const epicBlock = [
+      epicSummary,
+      ...waveLines,
+      ...(breakerPrompt ? [breakerPrompt] : []),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const continuationLine = continuation
+      ? `\nContinuation: ${JSON.stringify(continuation)} (pass continueFrom: ${JSON.stringify(run.id)} to cadence_deliver)`
+      : "";
+    return `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}${epicBlock ? `\n${epicBlock}` : ""}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${stepDisplayState(s)}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${continuationLine}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
+  };
   const agentDir = () => getAgentDir();
   const routeTable = (ctx: ExtensionContext) => {
     try {
@@ -1378,7 +1414,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       r.response.run.id !== id
     )
       throw new ContractError("invalid");
-    if (id === state.runId && engaged(ctx)) lastObserved = r.response.run;
+    if (id === state.runId && engaged(ctx)) {
+      lastObserved = r.response.run;
+      syncDeliverSchema(continuationCandidate(r.response.run));
+    }
     return { run: r.response.run };
   };
   const forget = (id: string) => {
@@ -1509,6 +1548,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     ++generation;
     ownerControlSupported = false;
     pendingDismissDiscuss = undefined;
+    lastObserved = undefined;
+    syncDeliverSchema(false);
     forgetSend();
     revokeConsent();
     pending = [];
@@ -1532,6 +1573,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     status();
     const expected = ++generation;
     pendingDismissDiscuss = undefined;
+    lastObserved = undefined;
+    syncDeliverSchema(false);
     forgetSend();
     revokeConsent();
     pending = [];
@@ -1589,6 +1632,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       };
     }
     acknowledgedUnknown = undefined;
+    lastObserved = undefined;
+    syncDeliverSchema(false);
     if (engaged(ctx)) engage(ctx);
     else {
       release();
@@ -1672,7 +1717,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       engaged(ctx) &&
       !guardCalls.stopped &&
       event?.toolResults &&
-      guardCalls.finish(event.toolResults)
+      guardCalls.finish(event.toolResults, event.message)
     ) {
       activeReadonly = [];
       pi.setActiveTools([]);
@@ -1788,16 +1833,29 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       (!input.dispatch || input.dispatch === cadenceDispatch.getStore())
         ? input
         : undefined;
+    const currentObserved =
+      lastObserved && lastObserved.id === state.runId
+        ? lastObserved
+        : undefined;
+    const continuable = Boolean(
+      currentObserved && continuationCandidate(currentObserved),
+    );
+    syncDeliverSchema(continuable);
+    let repoRoot: string | undefined;
+    try {
+      repoRoot = resolveWorkspace(ctx.cwd).root;
+    } catch {
+      repoRoot = undefined;
+    }
     return {
       systemPrompt: `${event.systemPrompt}\n\n${INSTRUCTIONS}\n${NATIVE}${routeTable(ctx)}`,
       message: {
         customType: CONTEXT,
         content: buildCoordinatorContext({
+          repoRoot,
           runs: state.runId ? [state.runId] : [],
-          recent:
-            lastObserved && lastObserved.id === state.runId
-              ? [lastObserved]
-              : [],
+          recent: currentObserved ? [currentObserved] : [],
+          continuable,
           proposal: null,
           design: activePrompt?.design ?? state.design,
           surface: "native",
@@ -2142,15 +2200,20 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "cadence_knowledge",
     constrainedSampling: PREFER_STRICT,
-    label: "Read project knowledge",
+    label: "Recheck investigation",
     description:
-      "Read current checkout dependency/Git placement facts ({checkout}), recheck a retained investigation ({investigation}), or read a project doc/literal. Prefer read/grep/find/ls directly for ordinary source inspection.",
+      "Recheck a retained investigation by UUID ({ investigation }) against its cited sources to reuse the recorded answer. For reading project files, docs, or configs, use read/grep/find/ls directly.",
     parameters: KNOWLEDGE_PARAMETERS,
     prepareArguments: (raw) =>
       guardCalls.prepare("cadence_knowledge", raw, knowledgeToolInput),
-    async execute(_id, input, _signal, _update, ctx) {
+    async execute(callId, input, _signal, _update, ctx) {
       active(ctx);
-      const source = knowledgeToolInput(input);
+      const source = guardCalls.prepare(
+        "cadence_knowledge",
+        input,
+        knowledgeToolInput,
+      );
+      guardCalls.observeCall("cadence_knowledge", source, callId);
       await connect(ctx, false);
       const observed = value(
         await client().workbenchRead({ kind: "project-knowledge", source }),
@@ -2162,12 +2225,12 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_design",
-    constrainedSampling: PREFER_STRICT,
     label: "Design choices",
     description:
       'Show one editable batch of material product decisions, option costs, recommendations and acceptance. Set next: "discuss" to continue discussing after choices, or omit / "deliver" to start implementation right after submission.',
     parameters: DESIGN_PARAMETERS,
-    async execute(_id, input, signal, _update, ctx) {
+    async execute(callId, input, signal, _update, ctx) {
+      guardCalls.observeCall("cadence_design", input, callId);
       return changingSend(ctx, async (claim) => {
         active(ctx);
         const check = () => {
@@ -2211,15 +2274,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_research",
-    constrainedSampling: PREFER_STRICT,
     label: "Investigate project",
     description:
       "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. No code editing or task UI.",
     parameters: RESEARCH_PARAMETERS,
-    async execute(_id, input, signal, update, ctx) {
+    async execute(callId, input, signal, update, ctx) {
       const asked = coordinatorInput("cadence_research", input, () =>
         researchInput(input),
       );
+      guardCalls.observeCall("cadence_research", asked, callId);
       const origin = send;
       return changingSend(ctx, async (claim) => {
         let answers = boundSend(ctx)?.investigations;
@@ -2306,16 +2369,23 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       });
     },
   });
-  pi.registerTool({
+  const deliverToolDef = {
     name: "cadence_deliver",
     label: "Deliver implementation",
     description:
-      "Validate and immediately start implementation, verification, and agreed delivery under the persistent owner. Call only for explicit implementation requests once requirements are aligned (never for discussion, review, or read-only requests).",
-    parameters: PLAN_PARAMETERS,
-    prepareArguments: (raw) =>
+      "Validate and immediately start background implementation, verification, and agreed delivery under the persistent owner. Provide goal and structured Markdown spec (optional checks, delivery, installs, limits); the owner auto-derives builds, dependency links, test commands, and submitted design choices. Once accepted, report the started status and end your turn immediately without polling cadence_status.",
+    parameters: deliverParameters({ continuable: false }) as TSchema,
+    prepareArguments: (raw: unknown) =>
       guardCalls.prepare("cadence_deliver", raw, preparePlanArguments),
-    async execute(_id, input, signal, _update, ctx) {
+    async execute(
+      callId: string,
+      input: unknown,
+      signal: AbortSignal | undefined,
+      _update: unknown,
+      ctx: ExtensionContext,
+    ) {
       active(ctx);
+      guardCalls.observeCall("cadence_deliver", input, callId);
       const origin = send;
       if (!origin?.sendId)
         throw new Error(
@@ -2342,17 +2412,30 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         const design = state.design;
         const deliverDesign =
           design?.submitted && design.next === "deliver" ? design : undefined;
-        const plan = coordinatorInput("cadence_deliver", input, () =>
-          workflowProposalInput(input, {
-            projectChecks: (extra) =>
-              projectChecks(resolveWorkspace(ctx.cwd).root, extra),
-            answers: deliverDesign
-              ? submittedChoices(deliverDesign)
-              : undefined,
-            design: confirmed?.investigations,
-            current: [...(bound?.investigations ?? [])],
-          }),
-        );
+        const workspaceRoot = resolveWorkspace(ctx.cwd).root;
+        const plan = coordinatorInput("cadence_deliver", input, () => {
+          const normalized = normalizeDeliverArguments(input);
+          const boundDesign = deliverDesign
+            ? bindSubmittedDesignForDelivery(normalized, deliverDesign)
+            : undefined;
+          const targetBranch =
+            observeCheckoutSummary(workspaceRoot)?.branchRef ?? undefined;
+          return workflowProposalInput(
+            boundDesign ? boundDesign.args : normalized,
+            {
+              projectChecks: (extra) => projectChecks(workspaceRoot, extra),
+              ...(boundDesign
+                ? {
+                    answers: boundDesign.answers,
+                    submittedDesign: boundDesign.submittedDesign,
+                  }
+                : {}),
+              ...(targetBranch ? { targetBranch } : {}),
+              design: confirmed?.investigations,
+              current: [...(bound?.investigations ?? [])],
+            },
+          );
+        });
         origin.deliveryClaimed = true;
         const before = { runId: state.runId, design: state.design };
         let sent = false;
@@ -2401,6 +2484,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           );
           if (started.type !== "run") throw new ContractError("invalid");
           state.runId = started.run.id;
+          lastObserved = started.run;
+          syncDeliverSchema(false);
           pendingDismissDiscuss = undefined;
           if (
             design &&
@@ -2414,7 +2499,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           status("executing");
           watch(ctx, started.run.id);
           return result(
-            `${notice}Accepted and started. Implementation, verification and agreed delivery now run under the persistent owner. ${started.run.id}\nCadence remains enabled. Closing/switching the conversation does not cancel this work.`,
+            `${notice}Accepted and started. Implementation, verification and agreed delivery are now queued/running in the background under the persistent owner (${started.run.id}). Report this started status to the user and end your turn immediately — do NOT poll cadence_status or wait for completion.\nCadence remains enabled. Closing/switching the conversation does not cancel this work.`,
           );
         } catch (error) {
           if (generation === claim.generation && (!sent || definite(error))) {
@@ -2436,119 +2521,44 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         }
       });
     },
-  });
+  };
+  syncDeliverSchema = (continuable: boolean) => {
+    if (continuable === deliverContinuable) return;
+    deliverContinuable = continuable;
+    deliverToolDef.parameters = deliverParameters({ continuable });
+    pi.registerTool(deliverToolDef);
+  };
+  pi.registerTool(deliverToolDef);
   pi.registerTool({
     name: "cadence_status",
-    constrainedSampling: PREFER_STRICT,
     label: "Observe workflow",
     prepareArguments: (raw) =>
-      guardCalls.prepare("cadence_status", raw, nativeStatusToolInput),
+      guardCalls.prepare("cadence_status", raw, statusToolInput),
     description:
-      "Read the active design (design: true) or a retained workflow without replaying any action. Use runId + continuation: true for a continuation summary. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
-    parameters: Type.Object({
-      design: Type.Optional(Type.Boolean()),
-      continuation: Type.Optional(Type.Boolean()),
-      runId: Type.Optional(Type.String()),
-      stepId: Type.Optional(Type.String()),
-      transcript: Type.Optional(Type.Boolean()),
-      before: Type.Optional(Type.Integer()),
-      page: Type.Optional(
-        Type.Integer({
-          description:
-            "Archived transcript page, as listed in the current transcript.",
-        }),
-      ),
-    }),
-    async execute(_id, raw, _signal, _update, ctx) {
+      "Read actual workflow progress, milestones/waves summary, inlined continuation candidates, and active design for the current run or one specified runId. Never starts work.",
+    parameters: STATUS_PARAMETERS,
+    async execute(callId, raw, _signal, _update, ctx) {
       active(ctx);
-      const input = nativeStatusToolInput(raw);
-      if (input.design)
-        return result(
-          state.design
-            ? designSummary(state.design)
-            : "No current design choices.",
-        );
+      const input = guardCalls.prepare("cadence_status", raw, statusToolInput);
+      guardCalls.observeCall("cadence_status", input, callId);
+      const activeDesign = branchDesign(ctx, state.design);
+      const designBlock = activeDesign
+        ? `\n\nActive design:\n${designSummary(activeDesign)}`
+        : "";
       const id =
         input.runId === undefined ? state.runId : decodeId(input.runId);
       if (!id)
         return result(
-          "Cadence is enabled; no run yet. Continue clarifying the goal.",
+          `Cadence is enabled; no run yet. Continue clarifying the goal.${designBlock || "\nNo active design choices."}`,
         );
-      if (input.continuation) {
-        const seen = await observe(ctx, id);
-        return result(
-          "absent" in seen
-            ? "No retained observation of this run."
-            : JSON.stringify(continuationStatus(seen.run)),
-        );
-      }
-      if (input.before !== undefined && !input.stepId) {
-        await connect(ctx, false, true);
-        const page = value(
-          await client().workbenchRead({
-            kind: "workflow",
-            id,
-            before: input.before,
-          }),
-        );
-        if (
-          page.kind !== "workflow" ||
-          page.response.type !== "run" ||
-          page.response.run.id !== id
-        )
-          throw new ContractError("invalid");
-        return result(summarize(page.response.run));
-      }
-      if (input.stepId) {
-        const seen = await observe(ctx, id);
-        if (
-          "absent" in seen ||
-          (!seen.run.steps.some((s) => s.id === input.stepId) &&
-            !(seen.run.stepsBefore ?? 0))
-        )
-          throw new Error(
-            `Step ${input.stepId} does not belong to selected run ${id}. Supply the exact runId and stepId from the research result; no other run was searched.`,
-          );
-        await connect(ctx, false, true);
-        if (input.transcript) {
-          const t = value(
-            await client().workbenchRead({
-              kind: "workflow-transcript",
-              id,
-              stepId: input.stepId,
-              ...(input.page ? { page: input.page } : {}),
-            }),
-          );
-          if (
-            t.kind !== "workflow-transcript" ||
-            t.runId !== id ||
-            t.stepId !== input.stepId
-          )
-            throw new ContractError("invalid");
-          return result(transcriptText(t.turn));
-        }
-        const detail = value(
-          await client().workbenchRead({
-            kind: "workflow-detail",
-            id,
-            stepId: input.stepId,
-          }),
-        );
-        if (
-          detail.kind !== "file" ||
-          detail.path !== `workflow/${id}/${input.stepId}`
-        )
-          throw new ContractError("invalid");
-        return result(detail.text);
-      }
       const seen = await observe(ctx, id);
       if ("absent" in seen) {
         if (id !== state.runId)
           return result(
-            `Run ${id} is not known to this owner. Current selection was not changed.`,
+            `Run ${id} is not known to this owner. Current selection was not changed.${designBlock}`,
           );
         status("ready");
-        return result(`${forget(id)}Continue normally.`);
+        return result(`${forget(id)}Continue normally.${designBlock}`);
       }
       const run = seen.run;
       if (id === state.runId && ["running", "queued"].includes(run.status))
@@ -2556,8 +2566,98 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (id === state.runId && run.status === "unknown")
         acknowledgedUnknown = run.id;
       return result(
-        `${summarize(run)}${run.status === "unknown" && id === state.runId ? "\nThis explicit observation is recorded: research or a new delivery may now continue. A new delivery observes the current files; nothing about this run is assumed." : ""}`,
+        `${summarize(run)}${run.status === "unknown" && id === state.runId ? "\nThis explicit observation is recorded: research or a new delivery may now continue. A new delivery observes the current files; nothing about this run is assumed." : ""}${designBlock}`,
       );
+    },
+  });
+  pi.registerTool({
+    name: "cadence_step",
+    label: "Read step detail",
+    prepareArguments: (raw) =>
+      guardCalls.prepare("cadence_step", raw, stepToolInput),
+    description:
+      "Read one workflow step's paginated retained result (1-based page, defaulting to 1) or worker transcript (transcript: true) by exact { runId, stepId }. Never starts work.",
+    parameters: STEP_PARAMETERS,
+    async execute(callId, raw, _signal, _update, ctx) {
+      active(ctx);
+      const input = guardCalls.prepare("cadence_step", raw, stepToolInput);
+      guardCalls.observeCall("cadence_step", input, callId);
+      const id = input.runId;
+      const seen = await observe(ctx, id);
+      if (
+        "absent" in seen ||
+        (!seen.run.steps.some((s) => s.id === input.stepId) &&
+          !(seen.run.stepsBefore ?? 0))
+      )
+        throw new Error(
+          `Step ${input.stepId} does not belong to run ${id}. Supply the exact runId and stepId from cadence_research or cadence_status; no other run was searched.`,
+        );
+      await connect(ctx, false, true);
+      if (input.transcript) {
+        const t = value(
+          await client().workbenchRead({
+            kind: "workflow-transcript",
+            id,
+            stepId: input.stepId,
+            ...(input.page ? { page: input.page } : {}),
+          }),
+        );
+        if (
+          t.kind !== "workflow-transcript" ||
+          t.runId !== id ||
+          t.stepId !== input.stepId
+        )
+          throw new ContractError("invalid");
+        return result(transcriptText(t.turn));
+      }
+      const requestedPage = input.page ?? 1;
+      const detail = value(
+        await client().workbenchRead({
+          kind: "workflow-detail",
+          id,
+          stepId: input.stepId,
+          page: requestedPage,
+        }),
+      );
+      if (
+        detail.kind !== "file" ||
+        detail.path !== `workflow/${id}/${input.stepId}`
+      )
+        throw new ContractError("invalid");
+      const actualPage = detail.page ?? requestedPage;
+      const totalPages = detail.totalPages ?? 1;
+      const pageHash = createHash("sha256").update(detail.text).digest("hex");
+      const snapshots = send?.stepSnapshots;
+      const key = `${id}:${input.stepId}`;
+      let refreshed = false;
+      if (snapshots) {
+        const prev = snapshots.get(key);
+        if (prev) {
+          if (
+            prev.totalPages !== totalPages ||
+            (prev.pageHashes.has(actualPage) &&
+              prev.pageHashes.get(actualPage) !== pageHash)
+          ) {
+            refreshed = true;
+            prev.totalPages = totalPages;
+            prev.pageHashes.clear();
+          }
+          prev.pageHashes.set(actualPage, pageHash);
+        } else {
+          snapshots.set(key, {
+            totalPages,
+            pageHashes: new Map([[actualPage, pageHash]]),
+          });
+        }
+      }
+      const header = refreshed
+        ? "[Note: underlying step output changed since an earlier read in this turn.]\n"
+        : "";
+      const footer =
+        totalPages > 1
+          ? `\n[Page ${actualPage}/${totalPages}${actualPage < totalPages ? `; call cadence_step({ runId, stepId, page: ${actualPage + 1} }) for more` : ""}]`
+          : "";
+      return result(`${header}${detail.text}${footer}`);
     },
   });
   pi.registerTool({

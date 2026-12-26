@@ -1,11 +1,13 @@
 /** Pi's actual agent loop with a deterministic, offline model stream. */
+import { randomUUID } from "node:crypto";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import {
-  browserStatusToolInput,
   CoordinatorGuard,
+  statusToolInput,
+  stepToolInput,
   summarizeCoordinatorFailure,
 } from "../src/coordinator-status.ts";
 
@@ -32,11 +34,22 @@ it("projects only trusted coordinator paths, never values, from all three error 
       'Invalid coordinator input: plan: has no field "PRIVATE_SENTINEL"',
       "plan",
     ],
+    [
+      "Invalid coordinator input: installs: PRIVATE_SENTINEL",
+      "installs: expected a boolean",
+    ],
   ]) {
     const summary = summarizeCoordinatorFailure(name, text, []);
     expect(summary).toContain(expected);
     expect(summary).not.toMatch(/PRIVATE_SENTINEL|Received arguments/);
   }
+  expect(
+    summarizeCoordinatorFailure(
+      "cadence_step",
+      "Invalid coordinator input: offset: PRIVATE_SENTINEL",
+      [],
+    ),
+  ).toContain("cadence_step: offset:");
   const guard = new CoordinatorGuard();
   expect(
     summarizeCoordinatorFailure(
@@ -78,14 +91,154 @@ it("projects only trusted coordinator paths, never values, from all three error 
     ).toBe(stop);
 });
 
+it("treats refused:'unavailable' and duplicate zero-gain queries as transparent so pseudo-success never resets stalls or rejected fingerprints", () => {
+  const guard = new CoordinatorGuard();
+  const badStatus = () => {
+    try {
+      guard.prepare("cadence_status", { stepId: "orphan" }, statusToolInput);
+      return "";
+    } catch (e) {
+      return e.message;
+    }
+  };
+
+  // Turn 1: invalid error (stalls = 1)
+  const err1 = badStatus();
+  expect(err1).not.toContain("unchanged");
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_status",
+        isError: true,
+        content: [{ type: "text", text: err1 }],
+      },
+    ]),
+  ).toBe(false);
+
+  // Turn 2: pseudo-success refused:"unavailable" on the SAME tool — must NOT clear rejected or reset stalls!
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_status",
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              refused: "unavailable",
+              notice: "No confirmed observation.",
+            }),
+          },
+        ],
+      },
+    ]),
+  ).toBe(false);
+
+  // Turn 3: SAME invalid error -> MUST still report "unchanged" and advance stalls to 2!
+  const err2 = badStatus();
+  expect(err2).toContain("unchanged cadence_status arguments");
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_status",
+        isError: true,
+        content: [{ type: "text", text: err2 }],
+      },
+    ]),
+  ).toBe(false);
+
+  // Turn 4: another non-progress refusal (refused:"conflict") -> transparent!
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_step",
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              refused: "unavailable",
+              notice: "No retained result.",
+            }),
+          },
+        ],
+      },
+    ]),
+  ).toBe(false);
+
+  // Turn 5: third invalid error -> trips breaker!
+  const err3 = badStatus();
+  expect(err3).toContain("unchanged cadence_status arguments");
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_status",
+        isError: true,
+        content: [{ type: "text", text: err3 }],
+      },
+    ]),
+  ).toBe(true);
+  expect(guard.stopped).toBe(true);
+
+  // Duplicate identical-argument zero-gain queries also stay transparent.
+  guard.reset();
+  const runId = randomUUID();
+  const queryArgs = { runId, stepId: "s1", page: 1 };
+  const queryPayload = JSON.stringify({
+    runId,
+    stepId: "s1",
+    page: 1,
+    text: "same",
+  });
+
+  // Baseline first observation (genuine progress)
+  guard.prepare("cadence_step", queryArgs, stepToolInput);
+  expect(
+    guard.finish([
+      {
+        toolName: "cadence_step",
+        isError: false,
+        content: [{ type: "text", text: queryPayload }],
+      },
+    ]),
+  ).toBe(false);
+
+  // Repeat: error -> duplicate identical-arg zero-gain query -> error -> duplicate -> error => trips!
+  for (let i = 0; i < 3; i++) {
+    const e = badStatus();
+    if (i > 0) expect(e).toContain("unchanged cadence_status arguments");
+    const tripped = guard.finish([
+      {
+        toolName: "cadence_status",
+        isError: true,
+        content: [{ type: "text", text: e }],
+      },
+    ]);
+    expect(tripped).toBe(i === 2);
+    if (i < 2) {
+      guard.prepare("cadence_step", queryArgs, stepToolInput);
+      expect(
+        guard.finish([
+          {
+            toolName: "cadence_step",
+            isError: false,
+            content: [{ type: "text", text: queryPayload }],
+          },
+        ]),
+      ).toBe(false);
+    }
+  }
+  expect(guard.stopped).toBe(true);
+});
+
 it.each([false, true])(
   "ends at a real Pi tool batch boundary, preserving valid results and later prompts (mixed %s)",
   async (mixed) => {
     const guard = new CoordinatorGuard();
     const stop = vi.fn(),
       prior = vi.fn(),
-      valid = vi.fn(async () => ({
-        content: [{ type: "text", text: "done" }],
+      valid = vi.fn(async (_id, args) => ({
+        content: [{ type: "text", text: `done:${args?.id ?? ""}` }],
         details: undefined,
       }));
     const tools = [
@@ -95,14 +248,14 @@ it.each([false, true])(
         description: "status",
         parameters: Type.Object({}),
         prepareArguments: (args) =>
-          guard.prepare("cadence_status", args, browserStatusToolInput),
+          guard.prepare("cadence_status", args, statusToolInput),
         execute: valid,
       },
       {
         name: "cadence_knowledge",
         label: "knowledge",
         description: "knowledge",
-        parameters: Type.Object({}),
+        parameters: Type.Object({ id: Type.Optional(Type.String()) }),
         execute: valid,
       },
     ];
@@ -128,7 +281,11 @@ it.each([false, true])(
                 type: "toolCall",
                 id: `call-${calls}-${index}`,
                 name: tool.name,
-                arguments: index || calls === 2 ? {} : { stepId: "orphan" },
+                arguments: index
+                  ? { id: `distinct-${calls}` }
+                  : calls === 2
+                    ? {}
+                    : { stepId: "orphan" },
                 ...(!index && calls === 2
                   ? { argumentsError: "bad JSON: PRIVATE_SENTINEL" }
                   : {}),

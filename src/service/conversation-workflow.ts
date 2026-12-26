@@ -6,22 +6,24 @@ import { SHARED_CADENCE_INSTRUCTIONS } from "../cadence-instructions.ts";
 import {
   buildCoordinatorContext,
   COORDINATOR_CONTEXT_BYTES,
-  continuationStatus,
+  hasContinuableRun,
+  inlineContinuation,
+  observeCheckoutSummary,
 } from "../coordinator-context.ts";
 import {
-  browserStatusToolInput,
+  bindSubmittedDesignForDelivery,
+  normalizeDeliverArguments,
+} from "../coordinator-deliver-normalize.ts";
+import {
   coordinatorArgumentKey,
+  statusToolInput,
+  stepToolInput,
 } from "../coordinator-status.ts";
 import { knowledgeToolInput } from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
-import {
-  ContractError,
-  canonicalJson,
-  closed,
-  decodeId,
-} from "./contracts/core.ts";
+import { ContractError, canonicalJson, decodeId } from "./contracts/core.ts";
 import {
   type DesignDraft,
   designMessage,
@@ -33,6 +35,7 @@ import {
 import type { ChoiceVersion } from "./contracts/models.ts";
 import {
   type CadenceConversation,
+  type ChatTurn,
   DESIGN_MESSAGE_BYTES,
   decodeCadenceConversation,
   type KnowledgeLookup,
@@ -40,6 +43,7 @@ import {
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
 import {
+  clipUnits,
   type ProposalInput,
   recordedInvestigations,
   researchInput,
@@ -64,11 +68,10 @@ import {
   type FileSnapshot,
   hash,
 } from "./private-files.ts";
-import { coordinatorKnowledge } from "./project-knowledge.ts";
 import type { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
 import { projectChecks } from "./workflow-derived.ts";
-import { gitRun, WorkflowRefusal } from "./workflow-git.ts";
+import { WorkflowRefusal } from "./workflow-git.ts";
 import type { AdmittedWorkflowEvent } from "./workflows/queries.ts";
 import { UnacceptedWorkflowCommand } from "./workflows/types.ts";
 import type { Workflows } from "./workflows.ts";
@@ -111,9 +114,37 @@ export { buildCoordinatorContext, COORDINATOR_CONTEXT_BYTES };
 /** Pure static browser-coordinator policy; stays compact well under
  * LIMITS.instructionsBytes while per-turn working memory and the project
  * route table live in request.context via coordinator-context.ts. */
-export const BROWSER_COORDINATOR_INSTRUCTIONS = `${SHARED_CADENCE_INSTRUCTIONS}\nBROWSER: Ask for a goal on prefix-only entry. Users stop work with Stop. A refused call did nothing. Correct invalid/invalid-plan as above; explain other refusals without retrying.`;
-const DESIGN_DELIVER_INSTRUCTIONS = `${BROWSER_COORDINATOR_INSTRUCTIONS}\nThe user submitted their design choices. Proceed straight to cadence_deliver (do not wait for a second approval), mapping answered question IDs in outcomes[].forQuestions so the owner records the exact choices.`;
+export const BROWSER_COORDINATOR_INSTRUCTIONS = `${SHARED_CADENCE_INSTRUCTIONS}\nBROWSER: Ask for a goal on prefix-only entry. Users stop work with Stop. A refused call did nothing. Correct invalid/invalid-plan as above; explain other refusals without retrying. After cadence_deliver starts a run, report the started status and end your turn immediately without polling cadence_status.`;
+const DESIGN_DELIVER_INSTRUCTIONS = `${BROWSER_COORDINATOR_INSTRUCTIONS}\nThe user submitted their design choices. Proceed straight to cadence_deliver (do not wait for a second approval); the owner automatically binds the submitted design choices.`;
 const DESIGN_DISCUSS_INSTRUCTIONS = `${BROWSER_COORDINATOR_INSTRUCTIONS}\nThe user submitted design choices for discussion (next: "discuss"). Continue discussing and refining based on their answers; do NOT call cadence_deliver in this turn.`;
+
+const STEP_REFRESH_HEADER =
+  "[Note: underlying step output changed since an earlier read in this turn.]\n";
+
+function clipTranscript(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}\n… (truncated)` : text;
+}
+
+function formatStepTranscript(turn: ChatTurn | null): string {
+  if (!turn) return "No retained transcript for this step.";
+  const lines = [`Transcript (${turn.status})`];
+  const history = turn.transcript;
+  if (history?.pages && (history.omitted ?? 0) < history.pages)
+    lines.push(
+      `Archived pages: ${(history.omitted ?? 0) + 1}–${history.pages}. Pass page with transcript: true to read one.`,
+    );
+  if (history?.omitted)
+    lines.push(`Earlier pages 1–${history.omitted} omitted.`);
+  if (turn.omitted.other) lines.push("Some activity was clipped or omitted.");
+  for (const item of turn.items)
+    lines.push(
+      item.role === "tool"
+        ? `tool ${item.name}${item.error ? " (error)" : ""} ${clipTranscript(item.args, 512)}\n→ ${clipTranscript(item.text, 4096)}`
+        : `${item.role}: ${clipTranscript(item.text, 8192)}`,
+    );
+  if (turn.notice) lines.push(turn.notice);
+  return clipTranscript(lines.join("\n\n"), 48 * 1024);
+}
 
 /** Internal/historical fields are not exposed to the coordinator. */
 function visibleDesign({
@@ -193,36 +224,7 @@ export class ConversationWorkflow {
   async knowledge(source: KnowledgeLookup) {
     if ("investigation" in source)
       return this.o.workflows.investigationSummary(source.investigation);
-    if (!this.o.cwd) throw new ContractError("unavailable");
-    if ("checkout" in source) {
-      const entries = source.checkout.map((path) => ({
-        path,
-        kind: this.o.files.dependencyEntry(path),
-      }));
-      const [head, branch] = await Promise.all([
-        gitRun(this.o.cwd, [
-          "--no-lazy-fetch",
-          "rev-parse",
-          "--verify",
-          "HEAD",
-        ]),
-        gitRun(this.o.cwd, ["symbolic-ref", "--quiet", "HEAD"]),
-      ]);
-      return {
-        checkout: sanitizeText(this.o.cwd, this.o.secrets()),
-        head: head.code === 0 ? head.stdout.trim() : null,
-        branch:
-          branch.code === 0
-            ? sanitizeText(branch.stdout.trim(), this.o.secrets())
-            : null,
-        entries,
-        notice:
-          "Preparation evidence only. cadence_deliver requires Git commit identity for local delivery; unrelated dirty files do not require a clean checkout. Omit links for local-merge (when policy.installs is false) to let the owner auto-discover ignored node_modules, pass [] to disable, or list explicit paths; use setup only for non-link commands.",
-      };
-    }
-    return coordinatorKnowledge(this.o.cwd, source, this.o.secrets(), (path) =>
-      this.o.files.read(path),
-    );
+    throw new ContractError("invalid");
   }
   private run(id: string): WorkflowRun {
     const view = this.o.workflows.view(id);
@@ -262,15 +264,24 @@ export class ConversationWorkflow {
         !("goal" in plan)
       )
         throw new ContractError("stale");
-      // The native coordinator resolves forQuestions locally. A matching ID
-      // cannot make an agreement constructed from different answers current.
-      const expected = new Set(submittedChoices(d).values());
-      const actual = new Set(plan.outcomes?.flatMap((o) => o.choices ?? []));
-      if (
-        actual.size !== expected.size ||
-        [...expected].some((choice) => !actual.has(choice))
-      )
-        throw new ContractError("stale");
+      // Verify the delivered agreement carries the exact submitted design
+      // choices (either via contract.submittedDesign or legacy outcomes.choices).
+      const expected = submittedChoices(d);
+      const snapshot = plan.contract?.submittedDesign;
+      const snapshotMatches =
+        snapshot !== undefined &&
+        snapshot.id === d.id &&
+        snapshot.revision === d.revision &&
+        Object.keys(snapshot.choices).length === expected.size &&
+        [...expected.entries()].every(([k, v]) => snapshot.choices[k] === v);
+      const expectedValues = new Set(expected.values());
+      const actualValues = new Set(
+        plan.outcomes?.flatMap((o) => o.choices ?? []),
+      );
+      const outcomesMatch =
+        actualValues.size === expectedValues.size &&
+        [...expectedValues].every((choice) => actualValues.has(choice));
+      if (!snapshotMatches && !outcomesMatch) throw new ContractError("stale");
       return;
     }
     if (
@@ -385,10 +396,42 @@ export class ConversationWorkflow {
   private preview(run: WorkflowRun, bytes: number, steps: number) {
     const clip = (value: string, maximum: number) =>
       diagnosticText(value, maximum, this.o.secrets());
+    const continuation = inlineContinuation(run);
+    const epicSummary = run.epic
+      ? {
+          epicId: run.epic.epicId,
+          status: run.epic.status,
+          currentWave: Math.min(
+            run.epic.currentWave + 1,
+            Math.max(1, run.epic.totalWaves),
+          ),
+          totalWaves: Math.max(1, run.epic.totalWaves),
+          milestones: run.epic.milestones.map((m) => ({
+            id: m.id,
+            title: m.title,
+            status: m.status,
+          })),
+          waves: run.epic.waves.map((w) => ({
+            wave: w.index + 1,
+            status: w.status,
+            milestones: w.milestoneIds,
+            tasks: w.tasks.map((t) => ({
+              id: t.id,
+              stage: t.stage,
+              state: t.state,
+            })),
+          })),
+          ...(run.epic.activeBreaker
+            ? { activeBreaker: run.epic.activeBreaker }
+            : {}),
+        }
+      : undefined;
     return {
       ...run,
       goal: clip(run.goal, 320),
       notice: clip(run.notice, 512),
+      ...(continuation ? { continuation } : {}),
+      ...(epicSummary ? { epicSummary } : {}),
       stepsOmitted: Math.max(0, run.steps.length - steps),
       steps: run.steps.slice(-steps).map((s) => {
         const text = clip(s.text, bytes);
@@ -435,101 +478,143 @@ export class ConversationWorkflow {
       notice: clip(run.notice, 1024),
       ...(anyTruncated
         ? {
-            hint: "Truncated answers retain full output on the owner; call cadence_status with a question's result { runId, stepId } before asking another investigation.",
+            hint: "Truncated answers retain full output on the owner; call cadence_step({ runId, stepId, page: 1 }) before asking another investigation.",
           }
         : {}),
       questions: items,
     };
   }
-  private result(current: Usable, args: unknown) {
-    let runId: string, stepId: string, offset: number, digest: unknown;
+  private step(
+    current: Usable,
+    args: unknown,
+    seenSteps: Map<
+      string,
+      { totalPages: number; pageHashes: Map<number, string> }
+    >,
+  ) {
+    let parsed: ReturnType<typeof stepToolInput>;
     try {
-      const input = closed(args, [
-        "runId",
-        "stepId",
-        ...["offset", "digest"].filter((key) =>
-          Object.hasOwn((args ?? {}) as object, key),
-        ),
-      ]);
-      runId = decodeId(input.runId);
-      if (!current.state.runs.includes(runId))
-        throw new Error("runId: use a run recorded in this conversation");
-      if (
-        typeof input.stepId !== "string" ||
-        !input.stepId ||
-        input.stepId.length > 160
-      )
-        throw new Error(
-          "stepId: use the exact step from the research result or status",
-        );
-      stepId = input.stepId;
-      offset = input.offset === undefined ? 0 : (input.offset as number);
-      digest = offset === 0 && input.digest === "" ? undefined : input.digest;
-      if (!Number.isSafeInteger(offset) || offset < 0)
-        throw new Error(
-          "offset: use the nonnegative position returned in next",
-        );
-      if (
-        (offset > 0 || digest !== undefined) &&
-        (typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest))
-      )
-        throw new Error(
-          "digest: pass the exact next object to continue reading",
-        );
+      parsed = stepToolInput(args);
     } catch (error) {
       return refusal(
         "invalid",
-        `${error instanceof Error && !(error instanceof ContractError) ? error.message : "runId/stepId: supply a recorded result identity, with only offset and digest for continuation"}. No work started.`,
+        diagnosticText(
+          error instanceof Error
+            ? error.message
+            : "cadence_step: invalid input",
+          512,
+          this.o.secrets(),
+        ),
       );
     }
-    try {
-      const detail = this.o.workflows.detail(runId, stepId);
-      if (detail.kind !== "file") throw new ContractError("unavailable");
-      const identity = hash(
-        JSON.stringify({
+    const { runId, stepId, page, transcript } = parsed;
+    if (!current.state.runs.includes(runId))
+      return refusal(
+        "invalid",
+        "runId: use a run recorded in this conversation. No work started.",
+      );
+    if (transcript) {
+      try {
+        const res = this.o.workflows.transcript(runId, stepId, page);
+        if (res.kind !== "workflow-transcript")
+          throw new ContractError("unavailable");
+        return {
           runId,
           stepId,
-          text: detail.text,
-          limited: detail.limited,
-        }),
+          transcript: true,
+          ...(page !== undefined ? { page } : {}),
+          text: formatStepTranscript(res.turn),
+        };
+      } catch {
+        return refusal(
+          "unavailable",
+          "No retained transcript can be read for this step. This is not evidence of completion or permission to repeat work.",
+        );
+      }
+    }
+    const requestedPage = page ?? 1;
+    try {
+      const detail = this.o.workflows.detail(
+        runId,
+        stepId,
+        requestedPage,
+        RESULT_UNITS,
       );
-      if (digest !== undefined && digest !== identity)
-        return refusal(
-          "changed-result",
-          "The retained result projection changed. Read this result again from offset 0; do not combine its previous pages or repeat the investigation.",
-        );
-      if (
-        offset > detail.text.length ||
-        (offset > 0 && /^[\udc00-\udfff]/u.test(detail.text.slice(offset)))
-      )
-        return refusal(
-          "invalid",
-          "offset: use the position returned in next, without splitting a Unicode character.",
-        );
-      let end = Math.min(offset + RESULT_UNITS, detail.text.length);
-      if (
-        end < detail.text.length &&
-        /[\ud800-\udbff]$/u.test(detail.text.slice(offset, end))
-      )
-        end--;
+      if (detail.kind !== "file") throw new ContractError("unavailable");
+      let actualPage = detail.page ?? requestedPage;
+      let totalPages = detail.totalPages ?? 1;
+      let pageText = detail.text;
+      let limited = detail.limited;
+      // Fallback slicing when an isolated mock detail() returns unpaged text.
+      if (detail.page === undefined || detail.totalPages === undefined) {
+        const pages: string[] = [];
+        let offset = 0;
+        while (offset < detail.text.length) {
+          const slice = clipUnits(detail.text.slice(offset), RESULT_UNITS);
+          pages.push(slice);
+          offset += slice.length;
+        }
+        totalPages = Math.max(1, pages.length);
+        if (requestedPage > totalPages) {
+          return refusal(
+            "invalid",
+            `page: step has ${totalPages} page(s); use 1..${totalPages}.`,
+          );
+        }
+        actualPage = requestedPage;
+        pageText = pages[actualPage - 1] ?? "";
+        limited = detail.limited || actualPage < totalPages;
+      }
+      const key = `${runId}:${stepId}`;
+      const pageHash = hash(pageText);
+      const prev = seenSteps.get(key);
+      let refreshed = false;
+      if (prev) {
+        if (
+          prev.totalPages !== totalPages ||
+          (prev.pageHashes.has(actualPage) &&
+            prev.pageHashes.get(actualPage) !== pageHash)
+        ) {
+          refreshed = true;
+          prev.totalPages = totalPages;
+          prev.pageHashes.clear();
+        }
+        prev.pageHashes.set(actualPage, pageHash);
+      } else {
+        seenSteps.set(key, {
+          totalPages,
+          pageHashes: new Map([[actualPage, pageHash]]),
+        });
+      }
       return {
         runId,
         stepId,
-        offset,
-        digest: identity,
-        text: detail.text.slice(offset, end),
-        limited: detail.limited,
-        next:
-          end < detail.text.length
-            ? { runId, stepId, offset: end, digest: identity }
-            : null,
-        ...(end < detail.text.length
+        page: actualPage,
+        totalPages,
+        limited,
+        ...(refreshed ? { refreshed: true } : {}),
+        text: refreshed ? `${STEP_REFRESH_HEADER}${pageText}` : pageText,
+        nextPage: actualPage < totalPages ? actualPage + 1 : null,
+        ...(actualPage < totalPages
           ? {
-              hint: "More retained output follows; call cadence_status with next unchanged to continue.",
+              hint: `More retained output follows (page ${actualPage} of ${totalPages}); call cadence_step({ runId, stepId, page: ${actualPage + 1} }) to continue.`,
             }
           : {}),
       };
     } catch {
+      if (requestedPage > 1) {
+        try {
+          const first = this.o.workflows.detail(runId, stepId, 1, RESULT_UNITS);
+          if (first.kind === "file" && first.totalPages !== undefined) {
+            return refusal(
+              "invalid",
+              `page: step has ${first.totalPages} page(s); use 1..${first.totalPages}.`,
+            );
+          }
+        } catch {
+          /* Fall through to unavailable refusal. */
+        }
+      }
       return refusal(
         "unavailable",
         "No retained result can be read for this step. This is not evidence of completion or permission to repeat work.",
@@ -688,7 +773,10 @@ export class ConversationWorkflow {
     };
     const originals = new Set<Promise<unknown>>();
     const projectRoot = this.o.cwd;
-    let invalidCursor: string | undefined;
+    const seenSteps = new Map<
+      string,
+      { totalPages: number; pageHashes: Map<number, string> }
+    >();
     const instructions = submitting
       ? discussOnlySubmission
         ? DESIGN_DISCUSS_INSTRUCTIONS
@@ -698,22 +786,25 @@ export class ConversationWorkflow {
       instructions,
       ...(enabled
         ? {
-            context: (execution) =>
-              buildCoordinatorContext({
+            context: (execution) => {
+              const recent = state.runs.slice(-4).map((id) => {
+                try {
+                  return this.run(id);
+                } catch {
+                  return { id };
+                }
+              });
+              return buildCoordinatorContext({
                 execution,
                 runs: state.runs,
-                recent: state.runs.slice(-3).map((id) => {
-                  try {
-                    return this.run(id);
-                  } catch {
-                    return { id };
-                  }
-                }),
+                recent,
+                continuable: hasContinuableRun(recent),
                 proposal: state.archivedProposal ?? null,
                 design,
                 projectRoot,
                 secrets,
-              }),
+              });
+            },
           }
         : {
             reply: "",
@@ -743,9 +834,9 @@ export class ConversationWorkflow {
               ? current.state.design
               : undefined;
           if (name === "cadence_status") {
-            let effectiveArgs: Record<string, unknown>;
+            let effectiveArgs: { runId?: string };
             try {
-              effectiveArgs = browserStatusToolInput(args);
+              effectiveArgs = statusToolInput(args);
             } catch (error) {
               return refusal(
                 "invalid",
@@ -758,7 +849,8 @@ export class ConversationWorkflow {
                 ),
               );
             }
-            if (effectiveArgs.continuation) {
+            const draft = branchDesign(delivered()?.user);
+            if (effectiveArgs.runId) {
               const id = decodeId(effectiveArgs.runId);
               if (!current.state.runs.includes(id))
                 return refusal(
@@ -766,7 +858,10 @@ export class ConversationWorkflow {
                   "runId: use a run recorded in this conversation",
                 );
               try {
-                return continuationStatus(this.run(id));
+                return {
+                  ...(draft ? { design: visibleDesign(draft) } : {}),
+                  run: this.preview(this.run(id), 512, 16),
+                };
               } catch {
                 return refusal(
                   "unavailable",
@@ -774,31 +869,6 @@ export class ConversationWorkflow {
                 );
               }
             }
-            if (Object.keys(effectiveArgs).length) {
-              const page = this.result(current, effectiveArgs);
-              const bad =
-                "refused" in page &&
-                page.refused === "invalid" &&
-                /^(offset|digest):/u.test(page.notice);
-              const key = bad ? canonicalJson(effectiveArgs) : undefined;
-              if (key && key === invalidCursor) {
-                const first = this.result(current, {
-                  runId: (effectiveArgs as { runId: unknown }).runId,
-                  stepId: (effectiveArgs as { stepId: unknown }).stepId,
-                });
-                if (!("refused" in first))
-                  return {
-                    ...first,
-                    restarted: true,
-                    notice:
-                      "Repeated invalid cursor. This is a fresh first page; discard earlier pages and continue with next.",
-                  };
-              }
-              invalidCursor = key;
-              return page;
-            }
-            closed(effectiveArgs, []);
-            const draft = branchDesign(delivered()?.user);
             return {
               ...(draft ? { design: visibleDesign(draft) } : {}),
               runs: current.state.runs.slice(-4).map((id) => {
@@ -815,10 +885,11 @@ export class ConversationWorkflow {
               }),
             };
           }
+          if (name === "cadence_step") {
+            return this.step(current, args, seenSteps);
+          }
           if (name === "cadence_knowledge") {
-            if (!this.o.cwd)
-              return refusal("unavailable", "Project directory unavailable.");
-            let source: KnowledgeLookup;
+            let source: { investigation: string };
             try {
               source = knowledgeToolInput(args);
             } catch (error) {
@@ -827,7 +898,7 @@ export class ConversationWorkflow {
                 diagnosticText(
                   error instanceof Error
                     ? error.message
-                    : "Expected a knowledge lookup.",
+                    : "Expected an investigation lookup.",
                   512,
                   this.o.secrets(),
                 ),
@@ -837,19 +908,11 @@ export class ConversationWorkflow {
               return await this.knowledge(source);
             } catch (error) {
               if (this.o.owner.state !== "idle") throw error;
-              const field =
-                "checkout" in source
-                  ? "checkout"
-                  : "investigation" in source
-                    ? "investigation"
-                    : "path";
               const code =
                 error instanceof ContractError ? error.code : "unavailable";
               return refusal(
                 code,
-                field === "checkout"
-                  ? "checkout: the owner could not observe that entry. Name an allowed dependency directly, not through a linked ancestor."
-                  : `${field}: the owner could not read that source; use an allowed project source.`,
+                "investigation: the owner could not read that recorded investigation.",
               );
             }
           }
@@ -1022,13 +1085,35 @@ export class ConversationWorkflow {
     const inherited = matchedDesign?.investigations;
     let input: ProposalInput;
     try {
-      input = workflowProposalInput(args, {
-        projectChecks: (extra) =>
-          this.o.cwd ? projectChecks(this.o.cwd, extra) : extra,
-        current: investigations,
-        design: inherited,
-        answers: matchedDesign ? submittedChoices(matchedDesign) : undefined,
-      });
+      const normalized = normalizeDeliverArguments(args);
+      const boundDesign = matchedDesign
+        ? bindSubmittedDesignForDelivery(normalized, matchedDesign)
+        : undefined;
+      const checkout = this.o.cwd
+        ? observeCheckoutSummary(this.o.cwd)
+        : undefined;
+      const targetBranch =
+        checkout?.branchRef &&
+        sanitizeText(checkout.branchRef, this.o.secrets()) ===
+          checkout.branchRef
+          ? checkout.branchRef
+          : undefined;
+      input = workflowProposalInput(
+        boundDesign ? boundDesign.args : normalized,
+        {
+          projectChecks: (extra) =>
+            this.o.cwd ? projectChecks(this.o.cwd, extra) : extra,
+          current: investigations,
+          design: inherited,
+          ...(boundDesign
+            ? {
+                answers: boundDesign.answers,
+                submittedDesign: boundDesign.submittedDesign,
+              }
+            : {}),
+          ...(targetBranch ? { targetBranch } : {}),
+        },
+      );
     } catch (error) {
       if (error instanceof ContractError && error.code !== "invalid")
         throw error;
@@ -1149,7 +1234,7 @@ export class ConversationWorkflow {
         goal: run.goal,
         ...(proposalMeta ?? {}),
         notice:
-          "Delivery accepted and started under the persistent owner. Implementation, verification, and agreed delivery run in the background; closing or switching the conversation does not cancel it.",
+          "Delivery accepted and queued/running in the background under the persistent owner. Report the started status to the user and end this turn immediately — do NOT poll cadence_status or wait for completion. Closing or switching the conversation does not cancel this work.",
       },
     };
   }

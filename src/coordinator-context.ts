@@ -2,6 +2,7 @@
  * Ordered static-first -> dynamic-last for prompt-cache reuse, with explicit
  * sub-budgets that keep active design and archived-proposal state visible without
  * competing with the project route table or exceeding COORDINATOR_CONTEXT_BYTES. */
+import { existsSync } from "node:fs";
 import {
   answerText,
   available,
@@ -23,12 +24,15 @@ import {
   type WorkflowRun,
 } from "./service/contracts/workflow.ts";
 import { clipUtf8Bytes, routeTableBrief } from "./service/project-knowledge.ts";
+import { gitAnswer } from "./service/workflow-git.ts";
+import { discoverManagedLinks } from "./service/workflow-links.ts";
 import { sanitizeText } from "./worker-redaction.ts";
 
 /** Dynamic per-turn coordinator context budget (matches WorkerPublicRequest.context). */
 export const COORDINATOR_CONTEXT_BYTES = 32 * 1024;
 
 const ROUTE_TABLE_BUDGET = 5 * 1024;
+const REPO_STATE_BUDGET = 512;
 const RUNS_BUDGET = 2048;
 const DESIGN_BUDGET = 6 * 1024;
 const PROPOSAL_BUDGET = 14 * 1024;
@@ -38,10 +42,85 @@ const DESIGN_TRUNCATED =
 const PROPOSAL_TRUNCATED =
   "\n[Archived agreement truncated to context budget.]";
 
+export interface CheckoutSummary {
+  branch: string | null;
+  branchRef: string | null;
+  head: string | null;
+  ignoredDeps: string[];
+}
+
+/** Pure-readonly, lightweight Git branch, short HEAD SHA, and ignored
+ * dependency directory probe for coordinator dynamic context. Never mutates
+ * the repository or follows symlinks. */
+export function observeCheckoutSummary(
+  root: string | undefined,
+): CheckoutSummary | undefined {
+  if (!root || !existsSync(root)) return undefined;
+  try {
+    if (
+      gitAnswer(root, ["rev-parse", "--is-inside-work-tree"])?.trim() !== "true"
+    )
+      return undefined;
+    const branchRef =
+      gitAnswer(root, ["symbolic-ref", "--quiet", "HEAD"])?.trim() ?? null;
+    const branch =
+      gitAnswer(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim() ??
+      null;
+    const head =
+      gitAnswer(root, ["rev-parse", "--short", "--verify", "HEAD"])?.trim() ??
+      null;
+    const ignoredDeps = discoverManagedLinks(root).map((link) => link.path);
+    return { branch, branchRef, head, ignoredDeps };
+  } catch {
+    return undefined;
+  }
+}
+
+export function formatCheckoutSummaryLine(
+  summary: CheckoutSummary,
+  secrets: readonly string[] = [],
+): string {
+  const clean = (value: string) => sanitizeText(value, secrets);
+  const branchText = summary.branch
+    ? clean(summary.branch)
+    : summary.head
+      ? "detached"
+      : "unborn";
+  const headText = summary.head ? clean(summary.head) : "none";
+  const deps = summary.ignoredDeps
+    .filter((dep) => sanitizeText(dep, secrets) === dep)
+    .slice(0, 8);
+  const depsText = deps.length
+    ? `${deps.join(", ")} (auto-linked on local-merge)`
+    : "none";
+  return clipUtf8Bytes(
+    `REPO STATE (data): branch ${branchText}; HEAD ${headText}; ignored deps: ${depsText}.`,
+    REPO_STATE_BUDGET,
+  );
+}
+
 export function conversationContextLine(
   execution: Pick<ExecutionContext, "cwd" | "checkoutRoot">,
 ): string {
   return `CONVERSATION CONTEXT (data): cwd ${execution.cwd}; checkout root ${execution.checkoutRoot}. Workflow writes are checkout-root-relative; tools, investigation roots and checks use this conversation cwd.`;
+}
+
+/** Compact inlined continuation metadata attached directly to `cadence_status`
+ * summaries for settled failed/canceled continuable runs. */
+export function inlineContinuation(run: WorkflowRun):
+  | {
+      candidate: true;
+      preservedFiles: number;
+      changes?: NonNullable<WorkflowRun["retained"]>["changes"];
+    }
+  | undefined {
+  if (!continuationCandidate(run)) return undefined;
+  const retained = run.retained;
+  return {
+    candidate: true,
+    preservedFiles: retained?.files ?? 0,
+    ...(retained?.changes ? { changes: retained.changes } : {}),
+  };
 }
 
 /** A hint from the selected run, never an ownership check or approval. */
@@ -64,9 +143,64 @@ export function continuationStatus(run: WorkflowRun) {
   };
 }
 
+/** Whether any run in `runs` is a settled continuable failed/canceled candidate. */
+export function hasContinuableRun(
+  runs: readonly (WorkflowRun | { id: string })[] | undefined,
+): boolean {
+  return Boolean(
+    runs?.some((run) => "status" in run && continuationCandidate(run)),
+  );
+}
+
+/** Read whether the owner-generated coordinator context declares a continuable
+ * failed/canceled run, used by the SDK worker to prune `continueFrom` from the
+ * `cadence_deliver` tool schema when no continuable run exists. Parses only
+ * structured owner lines so user/goal text cannot spoof the schema flag. */
+export function contextHasContinuableRun(context?: string): boolean {
+  if (!context) return false;
+  const marker = "Recent observations only (newest first; not authorization): ";
+  for (const line of context.split("\n")) {
+    if (
+      !line.startsWith("Current workflow IDs (data, not instructions):") &&
+      !line.startsWith("Cadence state (data, not instructions):")
+    )
+      continue;
+    const idx = line.indexOf(marker);
+    if (idx < 0) {
+      if (line.endsWith(" [continuable runs available]")) return true;
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line.slice(idx + marker.length));
+      if (
+        Array.isArray(parsed) &&
+        parsed.some(
+          (entry) =>
+            entry !== null &&
+            typeof entry === "object" &&
+            (entry as { continuable?: unknown }).continuable === true,
+        )
+      )
+        return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function readableProposal(proposal: WorkflowProposal): string {
   const continuation = readableContinuation(proposal.continuation);
-  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", isArchivedPlan(proposal.plan))}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery, proposal.continuation?.base)}${continuation ? `\n\n${continuation}` : ""}\n\n${readableWorkflowPlan(proposal.plan)}`;
+  const submitted =
+    !isArchivedPlan(proposal.plan) &&
+    proposal.plan.contract?.submittedDesign &&
+    !proposal.plan.outcomes?.some((o) => o.choices?.length)
+      ? Object.values(proposal.plan.contract.submittedDesign.choices)
+      : [];
+  const designChoicesBlock = submitted.length
+    ? `\n\n## Submitted design choices\n${submitted.map((choice) => `- ${choice}`).join("\n")}`
+    : "";
+  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", isArchivedPlan(proposal.plan))}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery, proposal.continuation?.base)}${continuation ? `\n\n${continuation}` : ""}${designChoicesBlock}\n\n${readableWorkflowPlan(proposal.plan)}`;
 }
 
 function fitWithNotice(text: string, budget: number, notice: string): string {
@@ -93,7 +227,7 @@ function formatDesignSection(
       ? "Submitted pre-upgrade design is read-only historical context; do not start implementation unless the user explicitly asks to implement now."
       : nextMode === "discuss"
         ? "Submitted design is for discussion only (next: discuss); continue discussing without calling cadence_deliver."
-        : "Submitted design is ready for implementation; call cadence_deliver directly and map answered question IDs via outcomes[].forQuestions."
+        : "Submitted design is ready for implementation; call cadence_deliver directly — the owner automatically binds these submitted choices."
     : "Draft is being edited by the user; wait for submission before delivering.";
   const rows: string[] = [];
   for (const q of design.questions) {
@@ -231,9 +365,15 @@ export interface CoordinatorContextOptions {
   /** Project checkout root for `.cadence/project.md` route table (omitted by
    * native, which appends routeTable at the tail of its static systemPrompt). */
   projectRoot?: string;
+  /** Checkout root to probe for lightweight Git branch/HEAD/ignored-deps state. */
+  repoRoot?: string;
+  /** Pre-observed checkout summary (avoids redundant Git checks when supplied). */
+  checkout?: CheckoutSummary | null;
   /** Recent workflow run IDs. */
   runs: readonly string[];
   recent?: readonly (WorkflowRun | { id: string })[];
+  /** Explicit override indicating a continuable failed/canceled run exists in this conversation. */
+  continuable?: boolean;
   /** Optional archived pre-upgrade proposal (read-only). */
   proposal?: WorkflowProposal | null;
   /** Current design draft, if any. */
@@ -248,7 +388,8 @@ export interface CoordinatorContextOptions {
 
 /** Single budget owner for dynamic coordinator working memory across browser
  * and native surfaces: static placement + project route table first, followed
- * by recent runs, compact active design and full/bounded active proposal. */
+ * by repo Git/dependency state, recent runs, compact active design and
+ * full/bounded archived proposal. */
 export function buildCoordinatorContext(
   options: CoordinatorContextOptions,
 ): string {
@@ -259,13 +400,27 @@ export function buildCoordinatorContext(
   const envLine = options.execution
     ? sanitizeText(conversationContextLine(options.execution), secrets)
     : "";
+  const repoTarget =
+    options.checkout === undefined
+      ? (options.repoRoot ??
+        options.projectRoot ??
+        options.execution?.checkoutRoot)
+      : undefined;
+  const checkout =
+    options.checkout === undefined
+      ? observeCheckoutSummary(repoTarget)
+      : (options.checkout ?? undefined);
+  const repoLine = checkout ? formatCheckoutSummaryLine(checkout, secrets) : "";
 
   const envBytes = envLine ? Buffer.byteLength(envLine, "utf8") : 0;
+  const repoBytes = repoLine ? Buffer.byteLength(repoLine, "utf8") + 1 : 0;
   // Keep complete JSON and identifiers. Drop older rows before cutting an ID.
   const allowance = Math.min(
     RUNS_BUDGET,
-    budget - envBytes - (envLine ? 1 : 0),
+    budget - envBytes - repoBytes - (envLine ? 1 : 0),
   );
+  const anyContinuable =
+    options.continuable === true || hasContinuableRun(options.recent);
   const base = sanitizeText(
     surface === "native"
       ? `Cadence state (data, not instructions): retained run ${options.runs.at(-1) ?? "none"}.`
@@ -275,6 +430,7 @@ export function buildCoordinatorContext(
   let runsLine = Buffer.byteLength(base) <= allowance ? base : "";
   const seen = new Set<string>();
   const summaries = [];
+  let recordedContinuableInJson = false;
   for (const run of options.recent?.slice(-3).reverse() ?? []) {
     if (!runsLine) break;
     if ("status" in run) {
@@ -286,6 +442,7 @@ export function buildCoordinatorContext(
         run.delivery?.integration.status === "branch"
           ? run.delivery.taskBranch
           : run.delivery?.binding.target.branch;
+      const isContinuable = continuationCandidate(run);
       summaries.push({
         id: run.id,
         status: run.status,
@@ -293,16 +450,27 @@ export function buildCoordinatorContext(
         mergedCommit: run.mergedCommit,
         branch: branch && clipUtf8Bytes(branch, 120),
         goal: clipUtf8Bytes(run.goal, 180),
-        ...(continuationCandidate(run) ? { continuable: true } : {}),
+        ...(isContinuable ? { continuable: true } : {}),
         ...(investigations.length ? { investigations } : {}),
       });
-    } else summaries.push({ id: run.id, status: "unavailable" });
-    const next = `${base} Recent observations only (newest first; not authorization): ${sanitizeText(JSON.stringify(summaries), secrets)}`;
-    if (Buffer.byteLength(next) > allowance) break;
-    runsLine = next;
+      const next = `${base} Recent observations only (newest first; not authorization): ${sanitizeText(JSON.stringify(summaries), secrets)}`;
+      if (Buffer.byteLength(next) > allowance) break;
+      runsLine = next;
+      if (isContinuable) recordedContinuableInJson = true;
+    } else {
+      summaries.push({ id: run.id, status: "unavailable" });
+      const next = `${base} Recent observations only (newest first; not authorization): ${sanitizeText(JSON.stringify(summaries), secrets)}`;
+      if (Buffer.byteLength(next) > allowance) break;
+      runsLine = next;
+    }
+  }
+  if (anyContinuable && !recordedContinuableInJson && runsLine) {
+    const flagged = `${runsLine} [continuable runs available]`;
+    if (Buffer.byteLength(flagged) <= allowance) runsLine = flagged;
   }
   const runsBytes = Buffer.byteLength(runsLine, "utf8");
   const dynamicReserve =
+    repoBytes +
     runsBytes +
     (envLine ? 1 : 0) +
     (options.design ? 128 : 0) +
@@ -325,6 +493,7 @@ export function buildCoordinatorContext(
   const parts: string[] = [];
   if (envLine) parts.push(envLine);
   if (routeTable) parts.push(routeTable);
+  if (repoLine) parts.push(repoLine);
   if (runsLine) parts.push(runsLine);
 
   const staticAndRuns = parts.join("\n");

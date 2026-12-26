@@ -349,7 +349,7 @@ function host(
       handlers.set(name, [...(handlers.get(name) ?? []), fn]),
     registerTool: (t: any) => {
       tools.set(t.name, t);
-      active.push(t.name);
+      if (!active.includes(t.name)) active.push(t.name);
     },
     registerCommand: (n: string, c: any) => commands.set(n, c),
     getActiveTools: () => active,
@@ -634,40 +634,59 @@ it("/cadence accepts multiline pasted goals without dropping them, supports /cad
     expect(r.message.content).not.toContain("CADENCE CONVERSATION MODE");
   }
   expect(h.active()).toContain("cadence_deliver");
+  expect(h.active()).toContain("cadence_step");
   expect(h.active()).not.toContain("cadence_plan");
   expect(h.active()).not.toContain("cadence_start");
   const status = h.tools.get("cadence_status");
+  const step = h.tools.get("cadence_step");
+  expect(h.tools.get("cadence_knowledge").constrainedSampling).toEqual({
+    type: "json_schema",
+    strict: "prefer",
+  });
   for (const name of [
     "cadence_design",
     "cadence_research",
     "cadence_status",
-    "cadence_knowledge",
+    "cadence_step",
+    "cadence_deliver",
   ])
-    expect(h.tools.get(name).constrainedSampling).toEqual({
-      type: "json_schema",
-      strict: "prefer",
-    });
-  for (const field of ["before", "page"])
-    expect(status.parameters.properties[field]).not.toHaveProperty("minimum");
+    expect(h.tools.get(name).constrainedSampling).toBeUndefined();
+  expect(step.parameters.properties.page).not.toHaveProperty("minimum");
   const nativeDeliver = h.tools.get("cadence_deliver");
-  expect(nativeDeliver.constrainedSampling).toBeUndefined();
+  expect(nativeDeliver.parameters.properties).not.toHaveProperty(
+    "continueFrom",
+  );
   expect(() =>
     nativeDeliver.prepareArguments({ ...plan(), policy: { installs: "true" } }),
   ).toThrow(/Invalid coordinator input: policy.installs/);
-  const empty = {
-    runId: "",
-    stepId: "",
-    before: 0,
-    design: false,
-    transcript: false,
-  };
-  expect(status.prepareArguments(empty)).toEqual({});
-  expect(
-    status.prepareArguments({ ...empty, stepId: "s", transcript: true }),
-  ).toEqual({ stepId: "s", transcript: true });
-  expect(() => status.prepareArguments({ transcript: true })).toThrow(/stepId/);
+  for (const placeholder of [
+    {},
+    { runId: "" },
+    { runId: null },
+    { runId: false },
+    { runId: 0 },
+  ])
+    expect(status.prepareArguments(placeholder)).toEqual({});
+  const sampleRunId = randomUUID();
+  expect(status.prepareArguments({ runId: sampleRunId })).toEqual({
+    runId: sampleRunId,
+  });
+  expect(() => status.prepareArguments({ transcript: true })).toThrow(
+    /cadence_step/,
+  );
   expect(() => status.prepareArguments({ proposal: true })).toThrow();
-  expect(() => status.prepareArguments({ before: -1 })).toThrow(/before/);
+  expect(
+    step.prepareArguments({
+      runId: sampleRunId,
+      stepId: "s",
+      page: 0,
+      transcript: true,
+    }),
+  ).toEqual({ runId: sampleRunId, stepId: "s", transcript: true });
+  expect(() => step.prepareArguments({ runId: sampleRunId })).toThrow(/stepId/);
+  expect(() =>
+    step.prepareArguments({ runId: sampleRunId, stepId: "s", page: -1 }),
+  ).toThrow(/page/);
   expect(h.active()).toEqual(
     expect.arrayContaining(["read", "grep", "find", "ls", "cadence_deliver"]),
   );
@@ -958,14 +977,15 @@ it("an unknown outcome blocks new work until it is explicitly observed, and is n
   await h.send("check");
   await h.call("cadence_research", { goal: "g", questions: ["q"] });
   h.run.status = "unknown";
-  const hint = await h.call("cadence_status", {
+  const observed = await h.call("cadence_status", {
     runId: h.run.id,
-    continuation: true,
   });
-  expect(JSON.parse(hint.content[0].text)).toMatchObject({
-    candidate: false,
-    status: "unknown",
-  });
+  expect(observed.content[0].text).toContain("Outcome unknown");
+  expect(observed.content[0].text).not.toContain('"candidate":true');
+  // Calling cadence_status({ runId }) already observed the unknown outcome cleanly;
+  // check blocking before observation on a fresh unknown run.
+  await h.call("cadence_research", { goal: "g2", questions: ["q2"] });
+  h.run.status = "unknown";
   await expect(h.call("cadence_deliver", plan())).rejects.toThrow(
     "unknown outcome",
   );
@@ -1522,19 +1542,32 @@ it("status selects an exact older run and step without replacing current identit
     ],
   });
   await expect(
-    h.call("cadence_status", { stepId: first.steps[0].id, transcript: true }),
-  ).rejects.toThrow(`selected run ${second.id}`);
+    h.call("cadence_step", {
+      runId: second.id,
+      stepId: first.steps[0].id,
+      transcript: true,
+    }),
+  ).rejects.toThrow(`run ${second.id}`);
   for (const transcript of [true, false]) {
-    await h.call("cadence_status", {
+    await h.call("cadence_step", {
       runId: first.id,
       stepId: first.steps[0].id,
       transcript,
     });
-    expect(injected.client.workbenchRead).toHaveBeenLastCalledWith({
-      kind: transcript ? "workflow-transcript" : "workflow-detail",
-      id: first.id,
-      stepId: first.steps[0].id,
-    });
+    expect(injected.client.workbenchRead).toHaveBeenLastCalledWith(
+      transcript
+        ? {
+            kind: "workflow-transcript",
+            id: first.id,
+            stepId: first.steps[0].id,
+          }
+        : {
+            kind: "workflow-detail",
+            id: first.id,
+            stepId: first.steps[0].id,
+            page: 1,
+          },
+    );
     expect(h.last().runId).toBe(second.id);
   }
   await h.emit("session_shutdown");
@@ -1743,57 +1776,27 @@ it("the registered knowledge tool sends exactly one canonical lookup or names th
   const h = host();
   await h.start();
   const read = injected.client.workbenchRead;
-  expect(() =>
-    h.tools
-      .get("cadence_knowledge")
-      .prepareArguments({ checkout: "node_modules" }),
-  ).toThrow("checkout");
-  const padded = {
-    checkout: [],
-    path: "",
-    section: "",
-    match: "",
-    investigation: "",
-  };
   const investigation = randomUUID();
-  for (const source of [
-    { checkout: ["node_modules"] },
-    { checkout: [] },
-    { path: "docs.md" },
-    { path: "docs.md", section: "Build" },
-    { path: "package.json", match: "verify" },
-    { path: "package.json", match: " verify " },
-    { investigation },
-  ]) {
-    for (const args of [source, { ...padded, ...source }]) {
-      read
-        .mockClear()
-        .mockResolvedValueOnce(
-          ok({ kind: "file", path: "project-knowledge", text: "observed" }),
-        );
-      expect((await h.call("cadence_knowledge", args)).content[0].text).toBe(
-        "observed",
-      );
-      expect(read.mock.calls).toEqual([
-        [{ kind: "project-knowledge", source }],
-      ]);
-    }
-  }
+  read
+    .mockClear()
+    .mockResolvedValueOnce(
+      ok({ kind: "file", path: "project-knowledge", text: "observed" }),
+    );
+  expect(
+    (await h.call("cadence_knowledge", { investigation })).content[0].text,
+  ).toBe("observed");
+  expect(read.mock.calls).toEqual([
+    [{ kind: "project-knowledge", source: { investigation } }],
+  ]);
   for (const [args, field] of [
-    [{ extra: "", path: "x" }, "extra"],
-    [{ path: 0 }, "path"],
-    [{ checkout: null }, "checkout"],
-    [{ checkout: [""] }, "checkout"],
-    [{ checkout: ["node_modules"], path: "x" }, "checkout"],
+    [{ extra: "", investigation }, "extra"],
+    [{ path: "docs.md" }, "path"],
+    [{ path: "docs.md", section: "Build" }, "path"],
+    [{ path: "package.json", match: "verify" }, "path"],
+    [{ checkout: ["node_modules"] }, "checkout"],
     [{ investigation: "bad" }, "investigation"],
-    [{ path: "x", investigation }, "investigation"],
-    [{ match: "x", checkout: [] }, "path"],
-    [{ section: "x" }, "path"],
-    [{ path: "x", match: "x", section: "y" }, "match"],
-    [{ path: "  " }, "path"],
-    [{ path: "x", match: "x".repeat(257) }, "match"],
-    [{ path: "../x" }, "path"],
-    [{}, "path"],
+    [{ investigation: "" }, "investigation"],
+    [{}, "investigation"],
   ] as const) {
     read.mockClear();
     await expect(h.call("cadence_knowledge", args)).rejects.toThrow(field);
@@ -2243,11 +2246,11 @@ it("anchors a native design to its Pi branch during offline and connected restor
   h.manager.branch(base);
   await h.emit("session_tree");
   const status = async () =>
-    (await h.call("cadence_status", { design: true })).content[0].text;
-  expect(await status()).toContain("No current design");
+    (await h.call("cadence_status", {})).content[0].text;
+  expect(await status()).toContain("No active design");
   await h.send("按你推荐的来");
   await h.call("cadence_research", { goal: "g", questions: ["q"] });
-  expect(await status()).toContain("No current design");
+  expect(await status()).not.toContain("Active design:");
   expect(state().design?.submitted).toBe(false);
   await h.emit("session_shutdown");
 });

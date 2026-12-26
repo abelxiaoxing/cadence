@@ -4,101 +4,133 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { canonicalJson, closed, decodeId, LIMITS } from "./worker-public.ts";
 import { sanitizeText } from "./worker-redaction.ts";
 
-const example =
-  'Use {} for progress, {"runId":"<uuid>","continuation":true} for continuation, or {"runId":"<uuid>","stepId":"<id>"} for a result.';
-const browserKeys = ["continuation", "runId", "stepId", "offset", "digest"];
-const nativeKeys = [
-  "continuation",
-  "design",
-  "runId",
+const statusExample =
+  'Use {} for current progress or {"runId":"<uuid>"} for one recorded run.';
+const stepExample =
+  'Use {"runId":"<uuid>","stepId":"<id>"} (optional 1-based page or transcript: true).';
+
+const STATUS_REDIRECT_TO_STEP = new Set([
   "stepId",
-  "before",
   "transcript",
   "page",
-];
-function fields(input: unknown, allowed: readonly string[]) {
+  "offset",
+  "digest",
+]);
+const MUTATING_COORDINATOR_TOOLS = new Set([
+  "cadence_deliver",
+  "cadence_design",
+  "cadence_cancel",
+  "cadence_model",
+]);
+const MAX_SEEN_QUERIES = 64;
+
+function isEmptyPlaceholder(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    value === false ||
+    value === 0
+  );
+}
+
+/** Unified status validator for both WebUI and Pi CLI: accepts `{}` or `{ runId }`,
+ * absorbing benign empty placeholders (`""`, `false`, `0`, `null`) on `runId`. */
+export function statusToolInput(input: unknown): { runId?: string } {
   if (!input || typeof input !== "object" || Array.isArray(input))
-    throw Error("cadence_status: expected an object");
+    throw Error(`cadence_status: expected an object. ${statusExample}`);
   const raw = closed(input, Object.keys(input));
   for (const key of Object.keys(raw)) {
-    if (!allowed.includes(key))
-      throw Error(`cadence_status.${key.slice(0, 64)}: unknown field; omit it`);
-    const value = raw[key];
-    if (value == null) {
-      delete raw[key];
-      continue;
-    }
-    if (["design", "transcript", "continuation"].includes(key)) {
-      if (typeof value !== "boolean")
-        throw Error(`${key}: use true or omit it`);
-      if (!value) delete raw[key];
-    } else if (["before", "offset", "page"].includes(key)) {
-      if (
-        !Number.isSafeInteger(value) ||
-        (key !== "offset" && (value as number) < 0)
-      )
-        throw Error(`${key}: expected a nonnegative integer`);
-    } else {
-      if (typeof value !== "string") throw Error(`${key}: expected a string`);
-      if (value === "") delete raw[key];
-    }
+    if (key === "runId") continue;
+    if (STATUS_REDIRECT_TO_STEP.has(key))
+      throw Error(
+        `${key}: moved to cadence_step({ runId, stepId, page?, transcript? }). ${statusExample}`,
+      );
+    if (key === "continuation")
+      throw Error(
+        `continuation: continuation details are already inlined in cadence_status. ${statusExample}`,
+      );
+    if (key === "design")
+      throw Error(
+        `design: active design is already included in cadence_status. ${statusExample}`,
+      );
+    throw Error(`cadence_status.${key.slice(0, 64)}: unknown field; omit it`);
   }
-  if (raw.offset === 0 && raw.digest === undefined) delete raw.offset;
-  if (raw.before === 0) delete raw.before;
-  if (raw.page === 0) delete raw.page;
-  if (raw.continuation && (!raw.runId || Object.keys(raw).length !== 2))
-    throw Error("continuation: use only with a recorded runId");
-  return raw;
-}
-
-export function browserStatusToolInput(input: unknown) {
-  const args = fields(input, browserKeys);
-  if (
-    !args.continuation &&
-    Object.keys(args).length &&
-    (!args.runId || !args.stepId)
-  )
+  const value = raw.runId;
+  if (isEmptyPlaceholder(value)) return {};
+  if (typeof value !== "string")
+    throw Error(`runId: expected a recorded UUID string. ${statusExample}`);
+  try {
+    return { runId: decodeId(value) };
+  } catch {
     throw Error(
-      `${args.runId ? "stepId" : "runId/stepId"}: missing result identity. ${example}`,
+      `runId: use a recorded UUID or omit for current run. ${statusExample}`,
     );
-  if (args.runId) {
-    try {
-      decodeId(args.runId);
-    } catch {
-      throw Error(`runId: use a recorded UUID. ${example}`);
-    }
-    if (args.stepId && (args.stepId as string).length > 160)
-      throw Error(`stepId: use the recorded step. ${example}`);
   }
-  // Cursor binding and a repeated invalid cursor's fresh first page belong to the owner.
-  return args;
 }
 
-export function nativeStatusToolInput(input: unknown) {
-  const args = fields(input, nativeKeys);
-  if (args.design && Object.keys(args).length !== 1)
-    throw Error('design: pass {"design":true} alone');
-  if (args.transcript && !args.stepId)
-    throw Error("stepId: required for transcript");
-  if (args.page && !args.transcript)
-    throw Error("page: use only with transcript: true");
-  if (args.before && args.stepId)
-    throw Error("before: use only to page the run");
-  if (args.runId)
-    try {
-      decodeId(args.runId);
-    } catch {
-      throw Error("runId: use a recorded UUID or omit for current run");
-    }
-  return args as {
-    continuation?: boolean;
-    design?: boolean;
-    runId?: string;
-    stepId?: string;
-    before?: number;
-    transcript?: boolean;
+/** Unified aliases preserved for compatibility with existing imports. */
+export const browserStatusToolInput = statusToolInput;
+export const nativeStatusToolInput = statusToolInput;
+
+/** Single-purpose step reader validator for both WebUI and Pi CLI:
+ * `{ runId, stepId, page?, transcript? }` with 1-based page pagination and no
+ * manual `offset`/`digest` cursors. */
+export function stepToolInput(input: unknown): {
+  runId: string;
+  stepId: string;
+  page?: number;
+  transcript?: true;
+} {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw Error(`cadence_step: expected an object. ${stepExample}`);
+  const raw = closed(input, Object.keys(input));
+  const allowed = ["runId", "stepId", "page", "transcript"];
+  for (const key of Object.keys(raw)) {
+    if (key === "offset" || key === "digest")
+      throw Error(
+        `${key}: manual offset/digest cursors are removed; use 1-based page (defaults to 1). ${stepExample}`,
+      );
+    if (!allowed.includes(key))
+      throw Error(`cadence_step.${key.slice(0, 64)}: unknown field; omit it`);
+  }
+  if (isEmptyPlaceholder(raw.runId) && isEmptyPlaceholder(raw.stepId))
+    throw Error(`runId/stepId: missing step identity. ${stepExample}`);
+  if (isEmptyPlaceholder(raw.runId))
+    throw Error(`runId: missing recorded workflow run UUID. ${stepExample}`);
+  if (typeof raw.runId !== "string")
+    throw Error(`runId: expected a recorded UUID string. ${stepExample}`);
+  let runId: string;
+  try {
+    runId = decodeId(raw.runId);
+  } catch {
+    throw Error(`runId: use a recorded UUID. ${stepExample}`);
+  }
+  if (isEmptyPlaceholder(raw.stepId))
+    throw Error(`stepId: missing recorded step ID. ${stepExample}`);
+  if (typeof raw.stepId !== "string" || raw.stepId.length > 160)
+    throw Error(`stepId: use the recorded step ID. ${stepExample}`);
+  const out: {
+    runId: string;
+    stepId: string;
     page?: number;
-  };
+    transcript?: true;
+  } = { runId, stepId: raw.stepId };
+  if (!isEmptyPlaceholder(raw.page)) {
+    if (
+      typeof raw.page !== "number" ||
+      !Number.isSafeInteger(raw.page) ||
+      raw.page < 1
+    )
+      throw Error(`page: expected a 1-based positive integer. ${stepExample}`);
+    out.page = raw.page;
+  }
+  if (!isEmptyPlaceholder(raw.transcript)) {
+    if (raw.transcript !== true)
+      throw Error(`transcript: use true or omit it. ${stepExample}`);
+    out.transcript = true;
+  }
+  return out;
 }
 
 export const LOOP_NOTICE =
@@ -109,8 +141,9 @@ const validation = "Validation failed for tool ";
 const malformed = "Invalid arguments for tool ";
 const diagnosticFields = new Set(
   [
-    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom delivery acceptanceKind policy installs",
-    "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs",
+    "plan goal spec design decisions acceptance assumptions areas documents investigations parallel continueFrom delivery acceptanceKind policy installs",
+    "limits maxWaves maxParallel maxTaskRetries maxWaveRetries maxScopeViolations maxVerifierRepairs maxBudgetUsd",
+    "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs scope exclusive resourceLock outputAssertions mustMatch mustNotMatch",
     "questions options recommended reason question option label id cost when agreement outcome",
     "roots checkout investigation match section proposal continuation runId stepId offset digest before page transcript",
   ].flatMap((group) => group.split(" ")),
@@ -120,13 +153,22 @@ function correction(field: string) {
   if (field.endsWith(".timeoutMs"))
     return "use 100–2147483647 ms or omit for no timeout";
   if (field.endsWith(".command")) return "provide a valid command string";
-  if (field === "policy.installs" || field === "parallel")
+  if (
+    field === "installs" ||
+    field === "policy.installs" ||
+    field === "parallel"
+  )
     return "expected a boolean";
   if (field === "agreement" || field.endsWith(".outcome"))
     return "omit this field; use cadence_deliver after choices are submitted";
   if (field.includes(".forQuestions"))
     return "reference the submitted questions";
-  if (field === "runId/stepId") return "provide both IDs for a result";
+  if (field === "runId/stepId") return "provide both IDs for a step";
+  if (field === "stepId")
+    return "use cadence_step({ runId, stepId }) for step details or transcripts";
+  if (field === "offset" || field === "digest")
+    return "omit offset/digest; use cadence_step with 1-based page";
+  if (field === "page") return "use a 1-based positive integer";
   return "invalid input";
 }
 
@@ -139,7 +181,7 @@ export function summarizeCoordinatorFailure(
 ): string | undefined {
   if (!tool.startsWith("cadence_")) return;
   const name =
-    /^cadence_(?:design|deliver|research|knowledge|status|cancel|model)$/u.test(
+    /^cadence_(?:design|deliver|research|knowledge|status|step|cancel|model)$/u.test(
       tool,
     )
       ? tool
@@ -186,40 +228,122 @@ export function coordinatorArgumentKey(input: unknown) {
   }
 }
 
+function textDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function isNonProgressRefusal(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(trimmed) as { refused?: unknown };
+    return (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof parsed.refused === "string" &&
+      parsed.refused.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractMessageToolCallArgs(
+  assistantMessage?: unknown,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (
+    !assistantMessage ||
+    typeof assistantMessage !== "object" ||
+    !("content" in assistantMessage)
+  )
+    return map;
+  const content = (assistantMessage as { content?: unknown }).content;
+  if (!Array.isArray(content)) return map;
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === "object" &&
+      (block as { type?: unknown }).type === "toolCall" &&
+      typeof (block as { id?: unknown }).id === "string"
+    ) {
+      const key = coordinatorArgumentKey(
+        (block as { arguments?: unknown }).arguments,
+      );
+      if (key) map.set((block as { id: string }).id, key);
+    }
+  }
+  return map;
+}
+
 /** Count rejected tool results at Pi's completed batch boundary. This also sees
- * pre-execution/schema errors, which never reach the tool_call extension. */
+ * pre-execution/schema errors, which never reach the tool_call extension.
+ * Non-progress refusals (e.g. `refused: "unavailable"`) and duplicate
+ * identical-argument zero-gain queries are transparent to stall counting: they
+ * never clear `rejected` fingerprints or reset `stalls`. */
 export class CoordinatorGuard {
   private stalls = 0;
   private invalid = 0;
   stopped = false;
+  readonly continuable: boolean;
   private readonly rejected = new Map<string, string>();
+  private readonly seenQueries = new Map<string, string>();
+  private readonly callArgsById = new Map<string, string>();
+  private readonly pendingArgs = new Map<string, string[]>();
   lastError?: string;
+
+  constructor(options?: { continuable?: boolean }) {
+    this.continuable = options?.continuable === true;
+  }
+
   reset() {
     this.rejected.clear();
+    this.seenQueries.clear();
+    this.callArgsById.clear();
+    this.pendingArgs.clear();
     this.lastError = undefined;
     this.invalid = this.stalls = 0;
     this.stopped = false;
   }
+
+  /** Record arguments for an outbound tool call so `finish()` can detect
+   * repeated identical-argument zero-gain queries reliably. */
+  observeCall(name: string, args: unknown, callId?: string) {
+    const key = coordinatorArgumentKey(args);
+    if (!key) return;
+    if (callId) {
+      this.callArgsById.set(callId, key);
+    } else {
+      const queue = this.pendingArgs.get(name) ?? [];
+      queue.push(key);
+      this.pendingArgs.set(name, queue);
+    }
+  }
+
   /** Only fingerprints survive. Every attempt runs validation again. */
   prepare<T>(name: string, input: unknown, validate: (raw: unknown) => T): T {
-    // Successful queries are never cached or hashed.
+    // Successful queries are never cached; only their argument fingerprint is
+    // remembered for zero-gain repeat detection within the current user turn.
     try {
-      return validate(input);
+      const validated = validate(input);
+      this.observeCall(name, validated);
+      return validated;
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "invalid arguments";
       let normalized = input;
-      try {
-        if (validate === browserStatusToolInput)
-          normalized = fields(input, browserKeys);
-        if (validate === nativeStatusToolInput)
-          normalized = fields(input, nativeKeys);
-      } catch {
-        /* A malformed field is part of the exact rejected input. */
+      if (input && typeof input === "object" && !Array.isArray(input)) {
+        const cleaned: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+          if (!isEmptyPlaceholder(v)) cleaned[k] = v;
+        }
+        if (Object.keys(cleaned).length) normalized = cleaned;
       }
       return this.reject(name, normalized, message);
     }
   }
+
   reject(name: string, input: unknown, message: string): never {
     const key = coordinatorArgumentKey(input);
     const repeated = key && this.rejected.get(name) === key;
@@ -228,6 +352,7 @@ export class CoordinatorGuard {
       `${invalidInput} ${repeated ? `unchanged ${name} arguments. ` : ""}${message}`,
     );
   }
+
   bind(agent: AgentSession["agent"], stop: () => void) {
     const previous = agent.finishTurn;
     agent.finishTurn = async (turn, signal) => {
@@ -235,7 +360,7 @@ export class CoordinatorGuard {
       if (
         !signal?.aborted &&
         turn.message.stopReason === "toolUse" &&
-        this.finish(turn.toolResults)
+        this.finish(turn.toolResults, turn.message)
       ) {
         stop();
         return { action: "end" };
@@ -243,29 +368,83 @@ export class CoordinatorGuard {
       return decision ?? undefined;
     };
   }
+
   finish(
     results: readonly {
       toolName: string;
+      toolCallId?: string;
+      args?: unknown;
       isError: boolean;
       content: readonly { type: string; text?: string }[];
     }[],
+    assistantMessage?: unknown,
   ) {
     if (!results.length) return false;
-    let errors = 0;
-    for (const result of results) {
-      if (!result.isError) {
+    const messageArgs = extractMessageToolCallArgs(assistantMessage);
+    let invalidErrors = 0;
+    let progress = 0;
+
+    try {
+      for (const result of results) {
+        const text = result.content.find((b) => b.type === "text")?.text ?? "";
+        if (result.isError) {
+          const reason = summarizeCoordinatorFailure(result.toolName, text);
+          if (reason) {
+            this.lastError = reason;
+            invalidErrors++;
+          }
+          // Non-validation errors (e.g. unavailable/stale/conflict) are
+          // transparent: they neither reset stalls nor clear rejected keys.
+          continue;
+        }
+        // Structured non-progress refusals (e.g. { refused: "unavailable" })
+        // are transparent to stall counting and must never reset stalls or
+        // wipe rejected argument fingerprints.
+        if (isNonProgressRefusal(text)) continue;
+
+        const argKey =
+          (result.toolCallId
+            ? (this.callArgsById.get(result.toolCallId) ??
+              messageArgs.get(result.toolCallId))
+            : undefined) ??
+          (result.args !== undefined
+            ? coordinatorArgumentKey(result.args)
+            : undefined) ??
+          this.pendingArgs.get(result.toolName)?.shift();
+
+        const resultHash = textDigest(text);
+        const queryKey =
+          argKey !== undefined ? `${result.toolName}:${argKey}` : undefined;
+        if (
+          queryKey !== undefined &&
+          !MUTATING_COORDINATOR_TOOLS.has(result.toolName) &&
+          this.seenQueries.get(queryKey) === resultHash
+        ) {
+          // Identical-argument zero-gain repeat query: transparent!
+          continue;
+        }
+
+        progress++;
         this.rejected.delete(result.toolName);
-        continue;
+        if (MUTATING_COORDINATOR_TOOLS.has(result.toolName)) {
+          this.seenQueries.clear();
+        } else if (queryKey !== undefined) {
+          if (this.seenQueries.size >= MAX_SEEN_QUERIES) {
+            const oldest = this.seenQueries.keys().next().value;
+            if (oldest !== undefined) this.seenQueries.delete(oldest);
+          }
+          this.seenQueries.set(queryKey, resultHash);
+        }
       }
-      const text = result.content.find((b) => b.type === "text")?.text ?? "";
-      const reason = summarizeCoordinatorFailure(result.toolName, text);
-      if (reason) {
-        this.lastError = reason;
-        errors++;
-      }
+    } finally {
+      this.callArgsById.clear();
+      this.pendingArgs.clear();
     }
-    this.stalls = errors === results.length ? this.stalls + 1 : 0;
-    this.invalid += errors;
+
+    if (progress > 0) this.stalls = 0;
+    else if (invalidErrors > 0) this.stalls += 1;
+    // Turns containing only transparent results leave `stalls` and `rejected` untouched.
+    this.invalid += invalidErrors;
     this.stopped = this.stalls >= 3 || this.invalid >= 8;
     return this.stopped;
   }

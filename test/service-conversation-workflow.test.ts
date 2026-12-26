@@ -49,11 +49,10 @@ async function sdkWriter(birthtime: boolean, existing = false) {
   const sessions = join(root, "sessions");
   mkdirSync(sessions);
   const plan = {
-    delivery: "working-copy",
     goal: "goal",
-    design: "design",
-    acceptance: "test",
-    checks: [{ name: "test", command: "true" }],
+    spec: "## Acceptance\ntest",
+    delivery: "working-copy",
+    checks: ["true"],
   };
   let requests = 0;
   const provider = createServer(async (req, res) => {
@@ -679,7 +678,7 @@ it("a real coordinator loop retains its stop reason after settlement and the nex
         turn: {
           status: "failed",
           notice: expect.stringContaining(
-            `${LOOP_NOTICE} cadence_status: runId/stepId:`,
+            `${LOOP_NOTICE} cadence_status: stepId:`,
           ),
         },
       },
@@ -729,24 +728,14 @@ const researchCall = {
     roots: null,
   },
 };
-function fullPlan() {
-  const { investigations: _bound, ...draft } = fixturePlan();
+function slimPlan() {
+  const draft = fixturePlan();
   return {
-    ...draft,
+    goal: draft.goal,
+    spec: `## Design\n${draft.design}\n\n## Acceptance\n${draft.acceptance}\n\n## Non-Goals\n- ${draft.decisions}`,
     delivery: "working-copy",
-    acceptanceKind: null,
-    parallel: false,
-    links: null,
-    build: null,
-    checks: [{ ...draft.checks[0], timeoutMs: null, tier: null }],
-    outcomes: [
-      {
-        result: "Both files implemented offline",
-        kind: null,
-        conditions: [],
-        forQuestions: ["dependencies", "scope"],
-      },
-    ],
+    installs: false,
+    checks: [{ name: "outputs", command: draft.checks[0].command }],
   };
 }
 async function responsesFixture(strict?: boolean) {
@@ -872,10 +861,10 @@ it.each([undefined, true])(
       expect(initial.runs).toHaveLength(1);
       const tools = requests[0].tools;
       const cadenceTools = tools.filter((t) => t.name.startsWith("cadence_"));
-      expect(cadenceTools).toHaveLength(5);
+      expect(cadenceTools).toHaveLength(6);
       for (const t of cadenceTools)
         expect(t.strict, t.name).toBe(
-          strict === undefined ? undefined : t.name !== "cadence_deliver",
+          strict === undefined ? undefined : t.name === "cadence_knowledge",
         );
       expect(
         JSON.stringify(
@@ -889,14 +878,14 @@ it.each([undefined, true])(
         replies.push(
           {
             name: "cadence_deliver",
-            args: { ...fullPlan(), policy: { installs: "true" } },
+            args: { ...slimPlan(), installs: "true" },
           },
-          { name: "cadence_deliver", args: fullPlan() },
+          { name: "cadence_deliver", args: slimPlan() },
           "Started delivery.",
         );
       } else {
         replies.push(
-          { name: "cadence_deliver", args: fullPlan() },
+          { name: "cadence_deliver", args: slimPlan() },
           "Started delivery.",
         );
       }
@@ -966,7 +955,7 @@ it("Responses raw refusals stop with a safe field, then the next Send rechecks t
     const bad = {
       name: "cadence_deliver",
       args: {
-        ...fullPlan(),
+        ...slimPlan(),
         goal: "PRIVATE_SENTINEL",
         checks: [{ name: "verify", command: true }],
       },

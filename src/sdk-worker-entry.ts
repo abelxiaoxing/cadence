@@ -11,6 +11,7 @@ import {
   type SessionFileProof,
   witnessFirstAppend,
 } from "./conversation-identity.ts";
+import { contextHasContinuableRun } from "./coordinator-context.ts";
 import { CoordinatorGuard } from "./coordinator-status.ts";
 import type { WriterDelivery } from "./coordinator-tools.ts";
 import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
@@ -708,7 +709,11 @@ try {
           abortForFailure();
         })
       : undefined;
-  const guard = coordinator ? new CoordinatorGuard() : undefined;
+  const guard = coordinator
+    ? new CoordinatorGuard({
+        continuable: contextHasContinuableRun(publicRequest.context),
+      })
+    : undefined;
   toolkit = createWorkerToolkit({
     initial,
     guard,

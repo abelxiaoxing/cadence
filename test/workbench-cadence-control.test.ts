@@ -5,7 +5,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,9 +26,10 @@ import {
   type WorkbenchCommand,
   type WorkbenchResult,
 } from "../src/service/contracts/workbench.ts";
-import type {
-  WorkflowProposal,
-  WorkflowRun,
+import {
+  clipUnits,
+  type WorkflowProposal,
+  type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import {
   BROWSER_COORDINATOR_INSTRUCTIONS,
@@ -180,6 +180,7 @@ function fixture(
     string,
     { text: string; output: string; truncated: boolean }
   >();
+  const transcripts = new Map<string, WorkbenchResult>();
   const detailReads: string[] = [];
   const active: WorkflowRun[] = [];
   /** Investigation identities the owner holds an answer under. */
@@ -198,15 +199,58 @@ function fixture(
   });
   const workflows = {
     proposal: (id: string) => proposals.get(id),
-    detail(runId: string, stepId: string): WorkbenchResult {
+    transcript(runId: string, stepId: string, _page?: number): WorkbenchResult {
+      const existing = transcripts.get(stepId);
+      if (existing) return existing;
+      if (!runs.get(runId)?.steps.some((step) => step.id === stepId))
+        throw new ContractError("unavailable");
+      return {
+        kind: "workflow-transcript",
+        runId,
+        stepId,
+        turn: null,
+      };
+    },
+    detail(
+      runId: string,
+      stepId: string,
+      page?: number,
+      pageSize?: number,
+    ): WorkbenchResult {
       detailReads.push(runId);
       const result = results.get(stepId);
       if (!runs.get(runId)?.steps.some((step) => step.id === stepId) || !result)
         throw new ContractError("unavailable");
+      const full = workflowResultDetail(
+        { stepId, result },
+        project.secrets?.() ?? [],
+      );
+      if (page === undefined && pageSize === undefined) {
+        return {
+          kind: "file",
+          path: `workflow/${runId}/${stepId}`,
+          ...full,
+        };
+      }
+      const size = pageSize ?? 8192;
+      const requested = page ?? 1;
+      const pages: string[] = [];
+      let offset = 0;
+      while (offset < full.text.length) {
+        const slice = clipUnits(full.text.slice(offset), size);
+        pages.push(slice);
+        offset += slice.length;
+      }
+      const totalPages = Math.max(1, pages.length);
+      if (requested < 1 || requested > totalPages)
+        throw new ContractError("unavailable");
       return {
         kind: "file",
         path: `workflow/${runId}/${stepId}`,
-        ...workflowResultDetail({ stepId, result }, project.secrets?.() ?? []),
+        text: pages[requested - 1] ?? "",
+        limited: full.limited || requested < totalPages,
+        page: requested,
+        totalPages,
       };
     },
     view(id: string): WorkbenchResult {
@@ -371,6 +415,7 @@ function fixture(
     live,
     runs,
     results,
+    transcripts,
     detailReads,
     active,
     recorded,
@@ -770,14 +815,35 @@ it("scopes continuation diagnostics to the conversation and starts continuation 
     files: 3,
     changes: { added: 1, changed: 1, deleted: 1 },
   };
-  const request = { runId: run.id, continuation: true };
-  expect(await f.tool(turn, "cadence_status", request)).toMatchObject({
-    candidate: true,
-    preservedFiles: 3,
-    changes: run.retained.changes,
+  const statusRes = await f.tool(turn, "cadence_status", { runId: run.id });
+  expect(statusRes).toMatchObject({
+    run: {
+      id: run.id,
+      status: "failed",
+      continuation: {
+        candidate: true,
+        preservedFiles: 3,
+        changes: run.retained.changes,
+      },
+    },
+  });
+  // Unscoped {} status also inlines continuation on recent runs.
+  expect(await f.tool(turn, "cadence_status", {})).toMatchObject({
+    runs: [
+      expect.objectContaining({
+        id: run.id,
+        continuation: {
+          candidate: true,
+          preservedFiles: 3,
+          changes: run.retained.changes,
+        },
+      }),
+    ],
   });
   const other = f.send(randomUUID(), "enter", "/cadence");
-  expect(await f.tool(other, "cadence_status", request)).toMatchObject({
+  expect(
+    await f.tool(other, "cadence_status", { runId: run.id }),
+  ).toMatchObject({
     refused: "invalid",
   });
   const receipt = await f.tool(turn, "cadence_deliver", {
@@ -856,7 +922,7 @@ it("a research result has one entry per question: its last step, and the identit
     id: expect.any(String),
     status: "completed",
     notice: expect.stringContaining("2 of 3 questions were answered"),
-    hint: expect.stringContaining("cadence_status"),
+    hint: expect.stringContaining("cadence_step"),
     questions: [
       {
         question: 1,
@@ -932,19 +998,26 @@ it("coordinators can read the retained answer past its preview without another i
   )[0];
   expect(question.text).not.toContain("requested conclusion");
   expect(question.result).toEqual({ runId: research.id, stepId });
-  const explicitFirst = { ...question.result, offset: 0, digest: "" };
-  const initial = await f.tool(turn, "cadence_status", explicitFirst);
-  expect(initial).toMatchObject({
-    offset: 0,
-    next: { digest: initial.digest },
+  const initial = await f.tool(turn, "cadence_step", {
+    ...question.result,
+    page: 0,
+    transcript: false,
   });
-  expect(await f.tool(turn, "cadence_status", explicitFirst)).toEqual(initial);
-  let request: Record<string, unknown> = explicitFirst;
+  expect(initial).toMatchObject({
+    runId: research.id,
+    stepId,
+    page: 1,
+    nextPage: 2,
+  });
+  expect(initial).not.toHaveProperty("digest");
+  expect(initial).not.toHaveProperty("offset");
+  let pageNum: number | null = 1;
   let retained = "";
-  let first: Record<string, unknown> | undefined;
-  for (;;) {
-    const page = await f.tool(turn, "cadence_status", request);
-    first ??= page;
+  while (pageNum !== null) {
+    const page = await f.tool(turn, "cadence_step", {
+      ...question.result,
+      page: pageNum,
+    });
     expect(
       Buffer.byteLength(
         JSON.stringify({ id: 1, ok: true, text: JSON.stringify(page) }),
@@ -955,8 +1028,7 @@ it("coordinators can read the retained answer past its preview without another i
     expect(text).not.toMatch(/[\ud800-\udfff]/u);
     expect(text).not.toContain("private-canary");
     retained += text;
-    if (!page.next) break;
-    request = page.next as Record<string, unknown>;
+    pageNum = (page.nextPage as number | null) ?? null;
   }
   expect(JSON.parse(retained).result.text).toContain(
     "requested conclusion is at the end",
@@ -966,44 +1038,56 @@ it("coordinators can read the retained answer past its preview without another i
   f.runs.set(other, f.run(other, "research"));
   const reads = f.detailReads.length;
   expect(
-    await f.tool(turn, "cadence_status", { runId: other, stepId }),
+    await f.tool(turn, "cadence_step", { runId: other, stepId }),
   ).toMatchObject({ refused: "invalid" });
   expect(f.detailReads.length).toBe(reads);
+  // Manual offset/digest cursors are rejected with clear guidance.
   expect(
-    await f.tool(turn, "cadence_status", { ...question.result, offset: 1 }),
-  ).toMatchObject({ refused: "invalid" });
-  expect(
-    await f.tool(turn, "cadence_status", { ...question.result, offset: 1 }),
-  ).toMatchObject({ restarted: true, offset: 0, next: first!.next });
-  secrets.push("requested conclusion");
-  expect(await f.tool(turn, "cadence_status", first!.next)).toMatchObject({
-    refused: "changed-result",
+    await f.tool(turn, "cadence_step", { ...question.result, offset: 0 }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringContaining("offset"),
   });
-  const fresh = await f.tool(turn, "cadence_status", question.result);
-  expect(fresh.digest).not.toBe(first!.digest);
   expect(
-    await f.tool(turn, "cadence_status", {
+    await f.tool(turn, "cadence_step", {
+      ...question.result,
+      digest: "a".repeat(64),
+    }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringContaining("digest"),
+  });
+  // When underlying output changes between reads, host notes it in a short header instead of refusing.
+  f.results.set(stepId, {
+    text: "Whole refreshed retained answer",
+    output: "",
+    truncated: false,
+  });
+  const refreshed = await f.tool(turn, "cadence_step", question.result);
+  expect(refreshed).toMatchObject({
+    page: 1,
+    totalPages: 1,
+    limited: false,
+    nextPage: null,
+    refreshed: true,
+  });
+  expect(refreshed.text).toContain(
+    "[Note: underlying step output changed since an earlier read in this turn.]",
+  );
+  expect(refreshed.text).toContain("Whole refreshed retained answer");
+  expect(
+    await f.tool(turn, "cadence_step", {
       ...question.result,
       stepId: "unknown",
     }),
   ).toMatchObject({ refused: "unavailable" });
-  for (const offset of [-1, 0.5, Number.MAX_SAFE_INTEGER])
+  for (const badPage of [-1, 0.5, 99])
     expect(
-      await f.tool(turn, "cadence_status", {
+      await f.tool(turn, "cadence_step", {
         ...question.result,
-        offset,
-        digest: fresh.digest,
+        page: badPage,
       }),
     ).toMatchObject({ refused: "invalid" });
-  f.results.set(stepId, {
-    text: "Whole retained answer",
-    output: "",
-    truncated: false,
-  });
-  expect(await f.tool(turn, "cadence_status", question.result)).toMatchObject({
-    limited: false,
-    next: null,
-  });
   await f.settle(turn);
 });
 
@@ -1586,24 +1670,13 @@ it("design batch validates choices, preserves submitted design across research, 
     }),
   ).toMatchObject({ refused: "invalid-plan" });
   expect(read().design?.investigations).toEqual([prior]);
-  expect(
-    await f.tool(submitted, "cadence_deliver", planWithoutIds()),
-  ).toMatchObject({
-    refused: "invalid-plan",
-    notice: expect.stringContaining("outcomes:"),
-  });
-  for (const ids of [["surface"], ["surface", "blur"], []]) {
-    const attempt = designPlan();
-    attempt.outcomes[0].forQuestions = ids;
-    expect(await f.tool(submitted, "cadence_deliver", attempt)).toMatchObject({
-      refused: "invalid-plan",
-      notice: expect.stringContaining("outcomes"),
-    });
-  }
+  // Submitted design choices auto-bind even when outcomes[].forQuestions is miswritten or partial!
+  const miswritten = designPlan();
+  miswritten.outcomes[0].forQuestions = ["surface", "wrong-question-id"];
   const started = await f.tool(
     submitted,
     "cadence_deliver",
-    planWithoutIds(designPlan()),
+    planWithoutIds(miswritten),
   );
   const runId = deriveDeliveryRunId(submitted);
   expect(started).toMatchObject({ runId });
@@ -1751,107 +1824,26 @@ it("design decoding stays backward compatible with undated records and active ex
 
 it("a coordinator reads current project sections without a research run", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "read-knowledge-"));
-  const doc = join(cwd, "AGENTS.md");
-  writeFileSync(
-    doc,
-    "# Project\n## Themes\nKeep contrast. secret-canary\n## Delivery\nUnrelated detail.\n",
-  );
-  const f = fixture(undefined, { cwd, secrets: () => ["secret-canary"] });
+  const f = fixture(undefined, { cwd });
   const turn = f.send(randomUUID(), "enter");
-  const read = () =>
-    f.tool(turn, "cadence_knowledge", { path: "AGENTS.md", section: "Themes" });
-  const first = await read();
-  expect(first).toMatchObject({
-    section: "Themes",
-    digest: expect.stringMatching(/^[a-f0-9]{64}$/),
-    limited: false,
-  });
-  expect(first.excerpt).toContain("Keep contrast.");
-  expect(first.excerpt).not.toMatch(/secret-canary|Unrelated/);
-  writeFileSync(doc, "## Themes\nPrefer solid text surfaces.");
-  expect((await read()).digest).not.toBe(first.digest);
-  const source = "reference.css";
-  writeFileSync(
-    join(cwd, source),
-    "/* secret-canary */\n:root {\n  --glass-bg: light-dark(white, black);\n}\n",
-  );
-  const fact = await f.tool(turn, "cadence_knowledge", {
-    path: source,
-    match: "--glass-bg",
-  });
-  expect(fact).toMatchObject({
-    line: 3,
-    firstLine: 1,
-    limited: false,
-    digest: expect.stringMatching(/^[a-f0-9]{64}$/),
-  });
-  expect(fact.excerpt).toContain("--glass-bg: light-dark(white, black)");
-  expect(fact.excerpt).not.toContain("secret-canary");
-  writeFileSync(
-    join(cwd, source),
-    Array.from(
-      { length: 20 },
-      (_, n) => `.menu-${n} { background: var(--menu-bg); }`,
-    ).join("\n"),
-  );
-  const uses = await f.tool(turn, "cadence_knowledge", {
-    path: source,
-    match: "--menu-bg",
-  });
-  expect(uses.matchingLines).toBe(20);
-  expect(uses.matches).toHaveLength(16);
-  expect(uses.matches).toContainEqual({
-    line: 16,
-    text: ".menu-15 { background: var(--menu-bg); }",
-  });
-  writeFileSync(join(cwd, "auth.json"), '{"secret":"private contents"}');
+  const investigation = randomUUID();
   expect(
-    await f.tool(turn, "cadence_knowledge", {
-      path: "auth.json",
-      match: "secret",
-    }),
-  ).not.toHaveProperty("excerpt");
-  expect(
-    await f.tool(turn, "cadence_knowledge", {
-      path: source,
-      match: "--glass-bg",
-      section: "ignored",
-    }),
-  ).toMatchObject({ refused: "invalid" });
-  // package.json can be read whole via cadence_knowledge, while section on it
-  // or whole reads of arbitrary source files return actionable guidance instead
-  // of claiming the file is absent.
-  writeFileSync(
-    join(cwd, "package.json"),
-    JSON.stringify({
-      name: "fixture-pkg",
-      scripts: { verify: "node scripts/verify.mjs", note: "secret-canary" },
-    }),
-  );
-  const pkg = await f.tool(turn, "cadence_knowledge", { path: "package.json" });
-  expect(pkg).toMatchObject({
-    path: "package.json",
-    digest: expect.stringMatching(/^[a-f0-9]{64}$/),
-    limited: false,
-  });
-  expect(pkg.excerpt).toContain('"verify":"node scripts/verify.mjs"');
-  expect(pkg.excerpt).not.toContain("secret-canary");
-  expect(
-    await f.tool(turn, "cadence_knowledge", {
-      path: "package.json",
-      section: "scripts",
-    }),
+    await f.tool(turn, "cadence_knowledge", { investigation }),
   ).toMatchObject({
-    path: "package.json",
-    section: "scripts",
-    notice: expect.stringContaining("Markdown"),
+    investigation,
+    answer: "retained fixture",
   });
-  expect(
-    await f.tool(turn, "cadence_knowledge", { path: source }),
-  ).toMatchObject({
-    path: source,
-    notice: expect.stringContaining("match selector"),
-  });
+  for (const [args, field] of [
+    [{ path: "AGENTS.md" }, "path"],
+    [{ path: "AGENTS.md", section: "Themes" }, "path"],
+    [{ path: "reference.css", match: "--glass-bg" }, "path"],
+    [{}, "investigation"],
+  ] as const) {
+    expect(await f.tool(turn, "cadence_knowledge", args)).toMatchObject({
+      refused: "invalid",
+      notice: expect.stringContaining(field),
+    });
+  }
   expect(f.runs.size).toBe(0);
   await f.settle(turn);
 });
@@ -1872,35 +1864,22 @@ it("observes Git placement and local dependency links without a research worker 
     "-m",
     "base",
   );
-  // An unrelated untracked file is harmless to plan publication.
-  writeFileSync(join(cwd, "unrelated"), "");
-  mkdirSync(join(cwd, "web"));
-  const dependency = mkdtempSync(join(tmpdir(), "private-dependency-"));
-  symlinkSync(dependency, join(cwd, "node_modules"), "junction");
+  writeFileSync(join(cwd, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(cwd, "node_modules"));
   const f = fixture(undefined, { cwd });
   const turn = f.send(randomUUID(), "enter");
-  const read = (checkout: string[]) =>
-    f.tool(turn, "cadence_knowledge", { checkout });
-  const result = await read(["node_modules", "web", "web/node_modules"]);
-  expect(result).toMatchObject({
-    checkout: cwd,
-    branch: "refs/heads/work",
-    head: git("rev-parse", "HEAD"),
-    entries: [
-      { path: "node_modules", kind: "symlink" },
-      { path: "web", kind: "directory" },
-      { path: "web/node_modules", kind: "absent" },
-    ],
+  const ctx = f.context(turn);
+  expect(ctx).toContain("REPO STATE (data): branch work;");
+  expect(ctx).toContain(`HEAD ${git("rev-parse", "--short", "HEAD")};`);
+  expect(ctx).toContain(
+    "ignored deps: node_modules (auto-linked on local-merge)",
+  );
+  expect(
+    await f.tool(turn, "cadence_knowledge", { checkout: ["node_modules"] }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringContaining("checkout"),
   });
-  expect(JSON.stringify(result)).not.toContain(dependency);
-  expect(await read(["node_modules/inner"])).toMatchObject({
-    refused: "unavailable",
-    notice: expect.stringContaining("linked ancestor"),
-  });
-  expect(await read(["../secret"])).toMatchObject({ refused: "invalid" });
-  expect(await read([".git"])).toMatchObject({ refused: "invalid" });
-  git("checkout", "--quiet", "--detach", "HEAD");
-  expect(await read([])).toMatchObject({ branch: null, head: result.head });
   expect(f.runs.size).toBe(0);
   await f.settle(turn);
 });
@@ -2086,43 +2065,23 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
 
 it("browser model padding selects the actual reader; direct owner requests remain closed", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "lookup-"));
-  writeFileSync(join(cwd, "notes.md"), "## One\nkeep\n## Two\nother\n");
-  writeFileSync(join(cwd, "package.json"), '" verify "\n"verify"\n');
-  mkdirSync(join(cwd, "node_modules"));
   const f = fixture(undefined, { cwd }),
     turn = f.send(randomUUID(), "enter");
   const lookup = vi.spyOn(f.cw, "knowledge");
-  const padded = {
-    checkout: [],
-    path: "",
-    section: "",
-    match: "",
-    investigation: "",
-  };
-  const call = (args: object) =>
-    f.tool(turn, "cadence_knowledge", { ...padded, ...args });
-  expect((await call({ path: "notes.md" })).excerpt).toContain("other");
+  const id = randomUUID();
   expect(
-    (await call({ path: "notes.md", section: "One" })).excerpt,
-  ).not.toContain("other");
-  expect(await call({ path: "package.json", match: " verify " })).toMatchObject(
-    { matchingLines: 1, match: " verify " },
-  );
-  expect(await call({ checkout: ["node_modules"] })).toMatchObject({
-    entries: [{ path: "node_modules", kind: "directory" }],
-    notice: expect.stringContaining("cadence_deliver"),
-  });
-  expect(await call({ investigation: randomUUID() })).toMatchObject({
+    await f.tool(turn, "cadence_knowledge", { investigation: id }),
+  ).toMatchObject({
     answer: "retained fixture",
   });
   lookup.mockClear();
   for (const [args, field] of [
     [{ other: "" }, "other"],
-    [{ match: "x" }, "path"],
-    [{ path: "a", checkout: ["deps"] }, "checkout"],
+    [{ path: "notes.md" }, "path"],
+    [{ checkout: ["deps"] }, "checkout"],
     [{ investigation: 5 }, "investigation"],
   ] as const)
-    expect(await call(args)).toMatchObject({
+    expect(await f.tool(turn, "cadence_knowledge", args)).toMatchObject({
       refused: "invalid",
       notice: expect.stringContaining(field),
     });
@@ -2133,14 +2092,14 @@ it("browser model padding selects the actual reader; direct owner requests remai
   });
   const read = (source: object) =>
     owner.read({ kind: "project-knowledge", source });
-  expect(() =>
-    read({ ...padded, path: "package.json", match: "verify" }),
-  ).toThrow("invalid");
   expect(() => read({ checkout: [], extra: "" })).toThrow("invalid");
-  expect(lookup).not.toHaveBeenCalled();
-  expect(
-    JSON.parse((await read({ path: "package.json", match: " verify " })).text),
-  ).toMatchObject({ matchingLines: 1 });
+  await expect(
+    read({ path: "package.json", match: " verify " }),
+  ).rejects.toThrow("invalid");
+  lookup.mockClear();
+  expect(JSON.parse((await read({ investigation: id })).text)).toMatchObject({
+    answer: "retained fixture",
+  });
   expect(lookup).toHaveBeenCalledOnce();
   await f.settle(turn);
 });
@@ -2236,14 +2195,26 @@ it("cadence_status rejects retired proposal option and validates run/step fields
   const f = fixture(undefined, { secrets: () => ["secret-token-xyz"] });
   const id = randomUUID();
   const turn = f.send(id, "enter", "/cadence deliver");
-  const fields = { runId: "", stepId: "", offset: 0, digest: "" };
-  expect(await f.tool(turn, "cadence_status", fields)).toEqual({ runs: [] });
+  for (const empty of [
+    {},
+    { runId: "" },
+    { runId: null },
+    { runId: false },
+    { runId: 0 },
+  ])
+    expect(await f.tool(turn, "cadence_status", empty)).toEqual({ runs: [] });
   expect(
-    await f.tool(turn, "cadence_status", { ...fields, runId: randomUUID() }),
+    await f.tool(turn, "cadence_status", { runId: randomUUID() }),
   ).toMatchObject({ refused: "invalid" });
   expect(
     await f.tool(turn, "cadence_status", { proposal: true }),
   ).toMatchObject({ refused: "invalid" });
+  expect(
+    await f.tool(turn, "cadence_status", { stepId: "step-1" }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringContaining("cadence_step"),
+  });
   await f.settle(turn);
 });
 

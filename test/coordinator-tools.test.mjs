@@ -4,8 +4,10 @@ import { stream as anthropic } from "@earendil-works/pi-ai/api/anthropic-message
 import { stream as google } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { afterEach, expect, it, vi } from "vitest";
+import { CoordinatorGuard } from "../src/coordinator-status.ts";
 import {
   createCoordinatorTools,
+  deliverParameters,
   WRITER_PIN,
 } from "../src/coordinator-tools.ts";
 import { newDesign } from "../src/service/contracts/design.ts";
@@ -15,7 +17,7 @@ import { plan } from "./helpers/workflow-plan.ts";
 
 // Explicit IPC seam: no SDK, owner or real process channel.
 afterEach(() => vi.restoreAllMocks());
-function fixture(writerDelivery) {
+function fixture(writerDelivery, guard, options) {
   const listeners = new Map();
   vi.spyOn(process, "on").mockImplementation((event, listener) => {
     listeners.set(event, listener);
@@ -27,7 +29,7 @@ function fixture(writerDelivery) {
     listeners.delete(event);
   });
   vi.stubGlobal("process", { ...process, send, removeListener });
-  const kit = createCoordinatorTools(writerDelivery);
+  const kit = createCoordinatorTools(writerDelivery, guard, options);
   const tool = kit.tools.find((t) => t.name === "cadence_status");
   return {
     tools: kit.tools,
@@ -82,23 +84,18 @@ it("a generation-less writer waits for the owner's pin before sending the actual
 it("normalizes browser status placeholders without guessing incomplete IDs or losing cursor recovery", async () => {
   const f = fixture();
   const status = f.tools.find((t) => t.name === "cadence_status");
+  const step = f.tools.find((t) => t.name === "cadence_step");
   const runId = randomUUID();
-  const base = {
-    runId: "",
-    stepId: "",
-    offset: 0,
-    digest: "",
-  };
   try {
     for (const [input, expected] of [
-      [base, {}],
-      [
-        { ...base, runId, stepId: "s" },
-        { runId, stepId: "s" },
-      ],
+      [{}, {}],
+      [{ runId: "" }, {}],
+      [{ runId: null }, {}],
+      [{ runId: false }, {}],
+      [{ runId: 0 }, {}],
+      [{ runId }, { runId }],
     ]) {
       expect(status.prepareArguments(input)).toEqual(expected);
-      expect(status.prepareArguments(expected)).toEqual(expected);
       const p = status.execute("id", input);
       await Promise.resolve();
       expect(f.send.mock.calls.at(-1)[0].args).toEqual(expected);
@@ -111,40 +108,60 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
       0,
       { run_id: "" },
       { proposal: true },
-      { offset: "0" },
-      { runId: randomUUID(), stepId: "" },
+      { runId: "not-a-uuid" },
+      { runId, stepId: "s" },
+      { runId, continuation: true },
+      { design: true },
+      { stepId: "orphan" },
     ])
       expect(() => status.prepareArguments(args)).toThrow();
-    expect(() => status.prepareArguments({ runId })).toThrow(/stepId/);
-    expect(() => status.prepareArguments({ ...base, runId })).toThrow(
-      /unchanged/,
+    expect(() => status.prepareArguments({ stepId: "orphan" })).toThrow(
+      /unchanged.*cadence_step/i,
     );
-    const bad = status.execute("id", {
-      ...base,
-      runId,
-      stepId: "s",
-      offset: 4,
-    });
-    await Promise.resolve();
-    f.reply({
-      id: f.send.mock.calls.at(-1)[0].id,
-      ok: true,
-      text: JSON.stringify({ refused: "invalid", notice: "digest: wrong" }),
-    });
-    await expect(bad).rejects.toThrow(/digest: wrong/);
-    const retry = status.execute("id", {
-      ...base,
-      runId,
-      stepId: "s",
-      offset: 4,
-    });
-    await Promise.resolve();
-    f.reply({
-      id: f.send.mock.calls.at(-1)[0].id,
-      ok: true,
-      text: '{"restarted":true}',
-    });
-    expect((await retry).content[0].text).toContain("restarted");
+
+    // Single-purpose cadence_step with 1-based page & optional transcript, no offset/digest.
+    for (const [input, expected] of [
+      [
+        { runId, stepId: "s" },
+        { runId, stepId: "s" },
+      ],
+      [
+        { runId, stepId: "s", page: 0, transcript: false },
+        { runId, stepId: "s" },
+      ],
+      [
+        { runId, stepId: "s", page: null, transcript: "" },
+        { runId, stepId: "s" },
+      ],
+      [
+        { runId, stepId: "s", page: 2 },
+        { runId, stepId: "s", page: 2 },
+      ],
+      [
+        { runId, stepId: "s", transcript: true, page: 1 },
+        { runId, stepId: "s", transcript: true, page: 1 },
+      ],
+    ]) {
+      expect(step.prepareArguments(input)).toEqual(expected);
+      const p = step.execute("step-call", input);
+      await Promise.resolve();
+      expect(f.send.mock.calls.at(-1)[0]).toMatchObject({
+        name: "cadence_step",
+        args: expected,
+      });
+      f.reply();
+      await p;
+    }
+    for (const [bad, field] of [
+      [{ runId }, "stepId"],
+      [{ stepId: "s" }, "runId"],
+      [{ runId, stepId: "s", offset: 0 }, "offset"],
+      [{ runId, stepId: "s", digest: "a".repeat(64) }, "digest"],
+      [{ runId, stepId: "s", page: -1 }, "page"],
+      [{ runId, stepId: "s", page: "2" }, "page"],
+      [{ runId, stepId: "s", transcript: "true" }, "transcript"],
+    ])
+      expect(() => step.prepareArguments(bad)).toThrow(field);
   } finally {
     await f.close();
   }
@@ -162,157 +179,131 @@ function parse(tool, args) {
 it("accepts full-field plans without converting invalid raw execution inputs", async () => {
   const f = fixture();
   const tool = f.tools.find((t) => t.name === "cadence_deliver");
-  const check = { name: "check", command: "node -v", timeoutMs: null };
-  const input = {
-    ...plan(),
-    policy: { installs: null },
-    parallel: false,
-    checks: [{ ...check, tier: null }],
-    baselineChecks: [{ ...check, tier: null }],
-    build: null,
-    links: null,
-    outcomes: [],
-    acceptanceKind: null,
-  };
-  const read = (extra) =>
-    workflowPlanInput(parse(tool, { ...input, ...extra }));
   try {
-    const invalid = { ...input, checks: [{ ...check, command: true }] };
+    // Non-continuable conversation prunes continueFrom (6 core fields).
+    expect(Object.keys(tool.parameters.properties)).toEqual([
+      "goal",
+      "spec",
+      "checks",
+      "delivery",
+      "installs",
+      "limits",
+    ]);
+    expect(tool.parameters.properties).not.toHaveProperty("continueFrom");
+
+    // Continuable conversation exposes continueFrom (7 core fields).
+    const continuableSchema = deliverParameters({ continuable: true });
+    expect(Object.keys(continuableSchema.properties)).toEqual([
+      "goal",
+      "spec",
+      "checks",
+      "delivery",
+      "installs",
+      "limits",
+      "continueFrom",
+    ]);
+
+    const slim = {
+      goal: "Add slim protocol",
+      spec: "## Milestones\n- [m1] Protocol — works\n## Acceptance\nTests pass.",
+      checks: ["bun test"],
+    };
+    const read = (extra) =>
+      workflowPlanInput(parse(tool, { ...slim, ...extra }));
+
+    // Empty placeholders, stringified arrays, and double-escaped JSON are absorbed.
+    const absorbed = read({
+      checks: '["bun test"]',
+      delivery: "",
+      installs: null,
+      limits: "",
+      continueFrom: false,
+    });
+    expect(absorbed.delivery).toBe("local-merge");
+    expect(absorbed.policy).toEqual({ installs: false });
+    expect(absorbed.checks).toEqual([
+      { name: "bun-test", command: "bun test", tier: "fast" },
+    ]);
+    expect(absorbed.contract?.goal).toBe(slim.goal);
+
+    // Structured check object without name derives name cleanly.
+    const extended = read({
+      checks: [
+        {
+          command: "bun run verify",
+          tier: "integration",
+          scope: "integration-only",
+          exclusive: true,
+          resourceLock: "db-1",
+          outputAssertions: { mustMatch: ["passed"] },
+        },
+      ],
+      limits: '{"maxWaves": 3, "maxParallel": 2}',
+    });
+    expect(extended.checks[0]).toMatchObject({
+      name: "bun-run-verify",
+      command: "bun run verify",
+      tier: "integration",
+      scope: "integration-only",
+      exclusive: true,
+      resourceLock: "db-1",
+      outputAssertions: { mustMatch: ["passed"] },
+    });
+    expect(extended.limits?.maxWaves).toBe(3);
+
+    // Security boundaries and real semantic errors are strictly rejected.
+    const invalid = { ...slim, checks: [{ name: "c", command: true }] };
     expect(() => parse(tool, invalid)).toThrow(
       /^Invalid coordinator input: checks\[0\].command/,
     );
     expect(() => parse(tool, invalid)).toThrow(
       /unchanged.*checks\[0\].command/i,
     );
-    for (const key of [
-      "checks",
-      "baselineChecks",
-      "setup",
-      "links",
-      "build",
-      "outcomes",
-    ]) {
-      for (const value of [check, false, 0, "", "null", "undefined"])
-        expect(() => parse(tool, { ...input, [key]: value })).toThrow(key);
-    }
-    for (const key of ["checks", "baselineChecks", "setup", "build"]) {
-      for (const command of [true, 123, null])
-        expect(() =>
-          parse(tool, { ...input, [key]: [{ ...check, command }] }),
-        ).toThrow(`${key}[0].command`);
-      for (const timeoutMs of [
-        true,
-        1000.9,
-        "1000",
-        "1000.9",
-        "null",
-        "undefined",
-        "",
-      ])
-        expect(() =>
-          parse(tool, { ...input, [key]: [{ ...check, timeoutMs }] }),
-        ).toThrow(`${key}[0].timeoutMs`);
-    }
-    const row = {
-      result: "Done",
-      conditions: [],
-      kind: null,
-      forQuestions: null,
-    };
-    for (const value of ["true", 1, "", false, 0, "null", "undefined"]) {
-      for (const [key, extra] of [
-        ["acceptanceKind", { acceptanceKind: value }],
-        ["kind", { outcomes: [{ ...row, kind: value }] }],
-        ["tier", { checks: [{ ...check, tier: value }] }],
-        ["placement", { links: [{ path: "node_modules", placement: value }] }],
-        ["placement", { setup: [{ ...check, placement: value }] }],
-        ["delivery", { delivery: value }],
-        ["outputs", { build: [{ ...check, outputs: value }] }],
-        ["refreshes", { build: [{ ...check, refreshes: value }] }],
-        ["documents", { documents: value }],
-        ["investigations", { investigations: value }],
-        ["forQuestions", { outcomes: [{ ...row, forQuestions: value }] }],
-      ])
-        expect(() => parse(tool, { ...input, ...extra })).toThrow(key);
-    }
     for (const value of [0, 1, "true", "false"]) {
-      expect(() =>
-        parse(tool, { ...input, policy: { installs: value } }),
-      ).toThrow("policy.installs");
-      expect(() => parse(tool, { ...input, parallel: value })).toThrow(
-        "parallel",
+      expect(() => parse(tool, { ...slim, installs: value })).toThrow(
+        "installs",
       );
+      expect(() =>
+        parse(tool, { ...slim, policy: { installs: value } }),
+      ).toThrow("policy.installs");
     }
     for (const [path, extra] of [
-      ["links[0].path", { links: [{ path: false }] }],
-      ["source", { links: [{ path: "node_modules", source: false }] }],
-      ["forQuestions", { outcomes: [{ ...row, forQuestions: [true] }] }],
-      ["policy", { policy: [] }],
-      ["documents", { documents: "docs/guide.md" }],
+      ["delivery", { delivery: "git-push" }],
+      ["checks", { checks: 123 }],
+      ["checks", { checks: { command: "node -v" } }],
+      [
+        "checks[0].timeoutMs",
+        { checks: [{ command: "node -v", timeoutMs: 1000.9 }] },
+      ],
+      ["checks[0].tier", { checks: [{ command: "node -v", tier: "medium" }] }],
+      [
+        "checks[0].scope",
+        { checks: [{ command: "node -v", scope: "global" }] },
+      ],
+      ["limits.maxWaves", { limits: { maxWaves: "4" } }],
+      ["testFile", { testFile: null }],
+      ["testFiles", { testFiles: null }],
+      ["runnerInputs", { runnerInputs: null }],
+      ["tasks", { tasks: [] }],
     ])
-      expect(() => parse(tool, { ...input, ...extra })).toThrow(path);
-    expect(() => read({ checks: [{ ...check, timeoutMs: 0 }] })).toThrow(
-      /checks\[0\].timeoutMs:.*null/,
-    );
-    expect(() =>
-      read({ links: [{ path: "node_modules", source: "" }] }),
-    ).toThrow("links[0].source");
-    expect(read({})).toEqual(read({ outcomes: null, policy: {} }));
-    const { goal, design, acceptance, delivery, checks } = input;
-    const minimal = { goal, design, acceptance, delivery, checks };
-    const omitted = Object.keys(tool.parameters.properties).filter(
-      (k) => !(k in minimal),
-    );
-    const allNull = Object.fromEntries(omitted.map((k) => [k, null]));
-    expect(workflowPlanInput(parse(tool, { ...minimal, ...allNull }))).toEqual(
-      workflowPlanInput(parse(tool, minimal)),
-    );
-    expect(read({})).not.toHaveProperty("links");
-    expect(read({ links: [], build: [] })).toMatchObject({
-      links: [],
-      build: [],
-    });
-    expect(
-      read({ links: [{ path: "node_modules", placement: null, source: null }] })
-        .links,
-    ).toEqual([{ path: "node_modules" }]);
-    expect(
-      read({
-        outcomes: [row],
-        acceptanceKind: "command",
-        policy: { installs: true },
-      }),
-    ).toMatchObject({
-      outcomes: [{ result: "Done", conditions: [] }],
-      acceptanceKind: "command",
-      policy: { installs: true },
-    });
-    expect(read({ outcomes: [row] }).outcomes[0]).not.toHaveProperty("kind");
-    const explicit = {
-      setup: [{ ...check, placement: "candidate" }],
-      build: [{ ...check, outputs: ["dist"], refreshes: [] }],
-      links: [{ path: "node_modules", placement: "candidate" }],
-      parallel: true,
+      expect(() => parse(tool, { ...slim, ...extra })).toThrow(path);
+
+    // Legacy 18-field callers still pass cleanly through preparePlanArguments.
+    const legacy = {
+      ...plan(),
+      policy: { installs: null },
+      parallel: false,
+      checks: [
+        { name: "check", command: "node -v", timeoutMs: null, tier: null },
+      ],
+      build: null,
+      links: null,
+      outcomes: [],
+      acceptanceKind: null,
     };
-    expect(read(explicit)).toMatchObject({
-      setup: [{ placement: "candidate" }],
-      build: [{ outputs: ["dist"] }],
-      links: explicit.links,
-      parallel: true,
-    });
-    expect(() => read({ setup: [{ ...check, placement: "target" }] })).toThrow(
-      "setup[0].placement",
-    );
-    for (const key of ["testFiles", "testFile", "runnerInputs"])
-      expect(() => read({ [key]: null })).toThrow(key);
-    expect(
-      read({
-        outcomes: [{ ...row, kind: "behavior" }],
-        acceptanceKind: "command",
-      }).outcomes[0].kind,
-    ).toBe("behavior");
-    const id = randomUUID();
-    expect(read({ investigations: [id] }).investigations).toEqual([id]);
+    const parsedLegacy = workflowPlanInput(parse(tool, legacy));
+    expect(parsedLegacy.goal).toBe(legacy.goal);
+    expect(parsedLegacy).not.toHaveProperty("links");
     expect(f.send).not.toHaveBeenCalled();
   } finally {
     await f.close();
@@ -404,30 +395,40 @@ it("uses Pi preferred strict declarations only where supported (real adapters, n
       "openai-responses",
       supportsStrictMode === undefined ? undefined : { supportsStrictMode },
     );
-    expect(p.tools).toHaveLength(5);
+    expect(p.tools).toHaveLength(6);
     for (const tool of p.tools) {
-      const light = tool.name !== "cadence_deliver";
-      expect(tool.strict).toBe(supportsStrictMode ? light : undefined);
-      if (supportsStrictMode && light)
-        expect(tool.parameters.additionalProperties).toBe(false);
-      if (!light) expect(tool.parameters.required).not.toContain("links");
+      const singleRequired = tool.name === "cadence_knowledge";
+      expect(tool.strict, tool.name).toBe(
+        supportsStrictMode ? singleRequired : undefined,
+      );
+      if (tool.name === "cadence_status") {
+        expect(tool.parameters.required ?? []).not.toContain("runId");
+      }
+      if (tool.name === "cadence_step") {
+        expect(tool.parameters.required ?? []).not.toContain("page");
+        expect(tool.parameters.required ?? []).not.toContain("transcript");
+      }
+      if (tool.name === "cadence_deliver") {
+        expect(tool.parameters.required ?? []).not.toContain("checks");
+        expect(tool.parameters.required ?? []).not.toContain("delivery");
+      }
     }
   }
   for (const supportsStrictTools of [false, true]) {
     const p = await payload(anthropic, "anthropic-messages", {
       supportsStrictTools,
     });
-    expect(p.tools).toHaveLength(5);
+    expect(p.tools).toHaveLength(6);
     for (const tool of p.tools)
-      expect(!!tool.strict).toBe(
-        supportsStrictTools && tool.name !== "cadence_deliver",
+      expect(!!tool.strict, tool.name).toBe(
+        supportsStrictTools && tool.name === "cadence_knowledge",
       );
   }
   const g = await payload(google, "google-generative-ai");
   expect(g.config.toolConfig.functionCallingConfig.mode).toBe("VALIDATED");
   for (const t of g.config.tools[0].functionDeclarations)
-    expect(t.parametersJsonSchema.additionalProperties === false).toBe(
-      t.name !== "cadence_deliver",
+    expect(t.parametersJsonSchema.additionalProperties === false, t.name).toBe(
+      t.name === "cadence_knowledge",
     );
 });
 
@@ -544,7 +545,7 @@ it("private auth replies can never satisfy or leak into a coordinator tool with 
 });
 
 it("advertises a design batch only for material decisions and separates card labels from their details", async () => {
-  const f = fixture();
+  const f = fixture(undefined, new CoordinatorGuard({ continuable: true }));
   try {
     const design = f.tools.find((tool) => tool.name === "cadence_design");
     expect(design.description).toMatch(/one batch.*product or design choices/i);
@@ -553,14 +554,20 @@ it("advertises a design batch only for material decisions and separates card lab
     );
     expect(design.description).toMatch(/next:\s*"discuss"/i);
     const deliver = f.tools.find((tool) => tool.name === "cadence_deliver");
-    expect(deliver.parameters.properties.design.description).toMatch(
-      /conditions belong in outcomes/i,
-    );
-    const outcomes = deliver.parameters.properties.outcomes;
-    expect(outcomes.description).toMatch(/binding|bind implementation/i);
-    expect(outcomes.items.properties.forQuestions.description).toMatch(
-      /every answer.*exact selected or custom text/i,
-    );
+    expect(deliver.description).toMatch(/without polling cadence_status/i);
+    expect(deliver.parameters.properties).toHaveProperty("continueFrom");
+
+    // Every top-level parameter of every coordinator tool carries a clear description.
+    for (const tool of f.tools) {
+      for (const [key, prop] of Object.entries(tool.parameters.properties)) {
+        expect(
+          typeof prop.description === "string" &&
+            prop.description.trim().length > 5,
+          `${tool.name}.${key} missing description`,
+        ).toBe(true);
+      }
+    }
+
     const question = design.parameters.properties.questions.items.properties;
     expect(question.question.description).toMatch(
       /short question.*one decision.*user's language/i,
@@ -614,6 +621,7 @@ it("a repeated design must reach the owner to invalidate a staged replacement be
   await changed;
   await f.close();
 });
+
 it("only a successful design reply carries its owner-issued publication identity into Pi", async () => {
   const f = fixture();
   const designId = randomUUID();
@@ -628,7 +636,11 @@ it("only a successful design reply carries its owner-issued publication identity
       .find((tool) => tool.name === name)
       .execute(
         "call",
-        name === "cadence_status" ? {} : { designId: randomUUID() },
+        name === "cadence_status"
+          ? {}
+          : name === "cadence_deliver"
+            ? { goal: "g", spec: "s" }
+            : { designId: randomUUID() },
       );
     await Promise.resolve();
     f.reply({
@@ -640,51 +652,26 @@ it("only a successful design reply carries its owner-issued publication identity
   }
   await f.close();
 });
+
 it("the browser SDK knowledge tool rejects wrong types before SDK coercion", async () => {
   const f = fixture();
   try {
     const tool = f.tools.find((t) => t.name === "cadence_knowledge");
-    expect(
-      tool.prepareArguments({
-        checkout: [],
-        path: "package.json",
-        match: " verify ",
-        section: "",
-        investigation: "",
-      }),
-    ).toEqual({ path: "package.json", match: " verify " });
-    // The historical call repeatedly included every optional field.
-    expect(
-      tool.prepareArguments({
-        checkout: ["node_modules", "web/node_modules"],
-        path: "",
-        section: "",
-        match: "",
-        investigation: "",
-      }),
-    ).toEqual({ checkout: ["node_modules", "web/node_modules"] });
-    expect(() => tool.prepareArguments({ checkout: "node_modules" })).toThrow(
-      "checkout",
-    );
-    // Optional null/undefined placeholders are ignored instead of rejected.
-    expect(
-      tool.prepareArguments({
-        checkout: null,
-        path: "package.json",
-        section: null,
-        match: undefined,
-        investigation: null,
-      }),
-    ).toEqual({ path: "package.json" });
-    expect(() =>
-      tool.prepareArguments({
-        checkout: null,
-        path: null,
-        section: null,
-        match: null,
-        investigation: null,
-      }),
-    ).toThrow("no lookup selected");
+    expect(Object.keys(tool.parameters.properties)).toEqual(["investigation"]);
+    const id = randomUUID();
+    expect(tool.prepareArguments({ investigation: id })).toEqual({
+      investigation: id,
+    });
+    for (const [args, pattern] of [
+      [{ path: "package.json" }, /read\/grep\/find\/ls/i],
+      [{ path: "AGENTS.md", section: "Core" }, /read\/grep\/find\/ls/i],
+      [{ path: "src/index.ts", match: "foo" }, /read\/grep\/find\/ls/i],
+      [{ checkout: ["node_modules"] }, /injected in coordinator context/i],
+      [{ investigation: "" }, /investigation/i],
+      [{ investigation: "not-a-uuid" }, /investigation/i],
+      [{}, /investigation/i],
+    ])
+      expect(() => tool.prepareArguments(args)).toThrow(pattern);
     expect(f.send).not.toHaveBeenCalled();
   } finally {
     await f.close();

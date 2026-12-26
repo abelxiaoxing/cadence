@@ -1,72 +1,135 @@
 /** Serialized private child/owner bridge. Never a browser API or shell executor. */
 
-import { type Static, type TSchema, Type } from "typebox";
+import { type TSchema, Type } from "typebox";
+import { normalizeDeliverArguments } from "./coordinator-deliver-normalize.ts";
 import {
-  browserStatusToolInput,
   CoordinatorGuard,
+  statusToolInput,
+  stepToolInput,
 } from "./coordinator-status.ts";
-import type { KnowledgeLookup } from "./service/contracts/workbench.ts";
-import {
-  closed,
-  decodeId,
-  knowledgeFields,
-  LIMITS,
-  PLAN_OUTCOME_INPUT,
-} from "./worker-public.ts";
+import { closed, decodeId, knowledgeFields, LIMITS } from "./worker-public.ts";
 
-/** Sampling is an optimization, never required for validation. Plan retains
- * explicit array/null unions for providers without strict tool support. */
+/** Sampling is an optimization, never required for validation. Only applied to
+ * single-required-field tools; multi-optional tools omit PREFER_STRICT so strict
+ * mode never forces optional keys into `required` or breaks `{}`. */
 export const PREFER_STRICT = { type: "json_schema", strict: "prefer" } as const;
-const CHECK = Type.Object({
-  name: Type.String(),
-  command: Type.String(),
-  timeoutMs: Type.Optional(
-    Type.Union([Type.Integer(), Type.Null()], {
-      description: "100..2147483647 ms; null = no limit.",
-    }),
-  ),
-});
-const PLAN_CHECK = Type.Object({
-  ...CHECK.properties,
-  tier: Type.Optional(
-    Type.Union([Type.Literal("fast"), Type.Literal("heavy"), Type.Null()], {
-      description: "Fast: must not need heavy build output.",
-    }),
-  ),
-});
-const BUILD = Type.Object({
-  ...CHECK.properties,
-  outputs: Type.Optional(
-    Type.Array(Type.String(), {
-      description: "Rebuild; never merge.",
-    }),
-  ),
-  refreshes: Type.Optional(
-    Type.Array(Type.String(), {
-      description: "Files with derived values.",
-    }),
-  ),
-});
-const SETUP_LINK = Type.Object({
-  path: Type.String({
-    description: "Checkout-relative dependency.",
-  }),
-  source: Type.Optional(
-    Type.Union([Type.String(), Type.Null()], {
-      description: "Ignored source; null uses path.",
-    }),
-  ),
-  placement: Type.Optional(
-    Type.Union(
-      [Type.Literal("candidate"), Type.Literal("worktree"), Type.Null()],
-      {
-        description: "Default: worktree.",
-      },
+
+const DELIVER_OUTPUT_ASSERTIONS = Type.Object(
+  {
+    mustMatch: Type.Optional(
+      Type.Array(
+        Type.String({
+          description: "Regex pattern expected in check output.",
+        }),
+        {
+          description: "Regex patterns that check output must match.",
+        },
+      ),
     ),
-  ),
-});
+    mustNotMatch: Type.Optional(
+      Type.Array(
+        Type.String({
+          description: "Regex pattern forbidden in check output.",
+        }),
+        {
+          description: "Regex patterns that must not appear in check output.",
+        },
+      ),
+    ),
+  },
+  {
+    description: "Optional regex assertions evaluated against command output.",
+  },
+);
+
+const DELIVER_CHECK = Type.Object(
+  {
+    name: Type.Optional(
+      Type.String({
+        description:
+          "Optional short unique check name; derived from command when omitted.",
+      }),
+    ),
+    command: Type.String({
+      description: "Executable shell verification command.",
+    }),
+    tier: Type.Optional(
+      Type.Union(
+        [
+          Type.Literal("fast"),
+          Type.Literal("integration"),
+          Type.Literal("heavy"),
+        ],
+        {
+          description:
+            'Execution tier: "fast" (default), "integration", or "heavy".',
+        },
+      ),
+    ),
+    scope: Type.Optional(
+      Type.Union([Type.Literal("worktree"), Type.Literal("integration-only")], {
+        description:
+          'Where the check runs: "worktree" (default) or "integration-only".',
+      }),
+    ),
+    exclusive: Type.Optional(
+      Type.Boolean({
+        description:
+          "Set true if this check requires exclusive host execution.",
+      }),
+    ),
+    resourceLock: Type.Optional(
+      Type.String({
+        description:
+          "Optional named FIFO lock shared with contending checks (e.g. db or port-5432).",
+      }),
+    ),
+    outputAssertions: Type.Optional(DELIVER_OUTPUT_ASSERTIONS),
+  },
+  {
+    description: "Structured verification command entry.",
+  },
+);
+
+const DELIVER_LIMITS = Type.Object(
+  {
+    maxWaves: Type.Optional(
+      Type.Integer({
+        description:
+          "Maximum rolling waves; omit to default to single-wave execution.",
+      }),
+    ),
+    maxParallel: Type.Optional(
+      Type.Integer({
+        description: "Maximum parallel worktree assignments within a wave.",
+      }),
+    ),
+    maxTaskRetries: Type.Optional(
+      Type.Integer({
+        description: "Maximum retries per task assignment.",
+      }),
+    ),
+    maxWaveRetries: Type.Optional(
+      Type.Integer({
+        description: "Maximum retries for a wave.",
+      }),
+    ),
+    maxBudgetUsd: Type.Optional(
+      Type.Number({
+        description: "Optional USD budget cap for the run.",
+      }),
+    ),
+  },
+  {
+    description:
+      "Optional execution bounds for rolling-wave Epics. Omit for standard single-wave delivery.",
+  },
+);
+
 export const RESEARCH_PARAMETERS: TSchema = Type.Object({
-  goal: Type.String(),
+  goal: Type.String({
+    description: "Concise goal of this readonly investigation batch.",
+  }),
   questions: Type.Array(
     Type.String({
       description: "One focused, independent question.",
@@ -80,120 +143,65 @@ export const RESEARCH_PARAMETERS: TSchema = Type.Object({
     Type.Array(
       Type.String({
         description:
-          "Optional narrow investigation directories, relative to this conversation's cwd. Omit for multi-directory investigations so tools stay rooted at cwd: roots[0] replaces the worker's relative working directory. Avoid filesystem roots and broad parent trees.",
+          "Checkout-relative directory path to scope the investigation.",
       }),
+      {
+        description:
+          "Optional narrow investigation directories relative to this conversation's cwd. Omit for multi-directory investigations so tools stay rooted at cwd.",
+      },
     ),
   ),
 });
-const lookupExample =
-  'Use {checkout:["node_modules"]}, {checkout:[]}, {path:"docs.md"} with optional section or match, or {investigation:"<retained UUID>"}.';
-/** Only model arguments may contain empty placeholders. Validate before the SDK
- * coerces scalar types, and again at direct tool entry (no caller is trusted). */
-export function knowledgeToolInput(input: unknown): KnowledgeLookup {
+
+const knowledgeExample = 'Use {"investigation":"<retained UUID>"}.';
+
+/** Single-purpose retained investigation lookup validator. File/doc reads use
+ * direct readonly tools (`read`/`grep`/`find`/`ls`), and Git/dependency facts
+ * are injected in coordinator context. */
+export function knowledgeToolInput(input: unknown): { investigation: string } {
   function bad(field: string, why: string): never {
-    throw new Error(`${field}: ${why}. ${lookupExample}`);
+    throw new Error(`${field}: ${why}. ${knowledgeExample}`);
   }
-  const keys = Object.keys((input as object | null) ?? {});
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    bad("cadence_knowledge", "expected an object with investigation");
+  const keys = Object.keys(input);
   let raw!: Record<string, unknown>;
   try {
     raw = closed(input, keys);
   } catch {
-    bad("cadence_knowledge", "expected an object with named lookup fields");
+    bad("cadence_knowledge", "expected an object with investigation");
   }
-  const fields: {
-    checkout?: string[];
-    path?: string;
-    section?: string;
-    match?: string;
-    investigation?: string;
-  } = Object.create(null);
   for (const key of keys) {
-    if (!Object.hasOwn(knowledgeFields, key))
-      bad(JSON.stringify(key.slice(0, 80)), "unknown field; omit it");
-    if (raw[key] === undefined || raw[key] === null) continue;
-    if (key !== "checkout" && raw[key] === "") continue;
-    try {
-      const k = key as keyof typeof knowledgeFields;
-      if (k === "checkout") fields.checkout = knowledgeFields.checkout(raw[k]);
-      else fields[k] = knowledgeFields[k](raw[k]);
-    } catch {
+    if (key === "investigation") continue;
+    if (key === "path" || key === "section" || key === "match")
       bad(
         key,
-        key === "checkout"
-          ? "give an array of up to eight nonempty dependency paths (each at most 1024 bytes)"
-          : key === "investigation"
-            ? "give a retained investigation UUID"
-            : "give a nonblank string within the field limit",
+        "doc/source reading is removed from cadence_knowledge; use read/grep/find/ls directly",
       );
-    }
+    if (key === "checkout")
+      bad(
+        "checkout",
+        "checkout Git branch, HEAD, and ignored dependency directories are already injected in coordinator context",
+      );
+    bad(JSON.stringify(key.slice(0, 80)), "unknown field; omit it");
   }
-  const { checkout, path, section, match, investigation } = fields;
-  if ((section || match) && !path)
-    bad(
-      section ? "section/path" : "match/path",
-      "name the source file in path",
-    );
-  if (section && match) bad("section/match", "choose one selector");
-  if (checkout?.length && (path || investigation))
-    bad("checkout", "cannot combine dependencies with path or investigation");
-  if (investigation && path) bad("investigation/path", "choose one source");
-  const relative = (name: string) =>
-    !/[\\:\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) &&
-    name
-      .split("/")
-      .every(
-        (part) =>
-          part &&
-          part !== "." &&
-          part !== ".." &&
-          part.toLowerCase() !== ".git",
-      );
-  if (path && !relative(path))
-    bad("path", "give a plain checkout-relative file path");
-  if (
-    checkout?.some(
-      (name) =>
-        !relative(name) || name.split("/").some((part) => part.startsWith(".")),
-    )
-  )
-    bad("checkout", "give plain checkout-relative dependency names");
-  if (investigation) return { investigation };
-  if (path)
-    return match ? { path, match } : section ? { path, section } : { path };
-  if (checkout) return { checkout };
-  bad("path/checkout/investigation", "no lookup selected");
+  const value = raw.investigation;
+  if (value === undefined || value === null || value === "")
+    bad("investigation", "provide a retained investigation UUID");
+  try {
+    return { investigation: knowledgeFields.investigation(value) };
+  } catch {
+    bad("investigation", "give a retained investigation UUID");
+  }
 }
+
 export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
-  checkout: Type.Optional(
-    Type.Array(Type.String(), {
-      description:
-        "Instead of other fields, give up to eight checkout-relative dependency directory names (e.g. node_modules and web/node_modules), or [] for Git placement only. Observe the original checkout, Git branch and HEAD, and whether each named entry is a directory, symlink or absent. Never follows a dependency link.",
-    }),
-  ),
-  path: Type.Optional(
-    Type.String({
-      description:
-        "One checkout-relative Markdown document (.cadence/knowledge/*.md, AGENTS.md, docs/*.md) or package.json to read whole, or one exact source file paired with a literal match selector.",
-    }),
-  ),
-  section: Type.Optional(
-    Type.String({
-      description: "Exact Markdown heading. Use either section or match.",
-    }),
-  ),
-  match: Type.Optional(
-    Type.String({
-      description:
-        "A literal on a line of this file (e.g. a build script or constant). Do not use repeated match calls to read source/test files piece-by-piece — use one cadence_research call or leave file details to route planning.",
-    }),
-  ),
-  investigation: Type.Optional(
-    Type.String({
-      description:
-        "Instead of path/section, supply a retained investigation ID to recheck its sources and reuse the answer.",
-    }),
-  ),
+  investigation: Type.String({
+    description:
+      "Retained investigation UUID from a prior research step to recheck its cited sources and reuse the recorded answer.",
+  }),
 });
+
 export const DESIGN_PARAMETERS: TSchema = Type.Object({
   next: Type.Optional(
     Type.Union(
@@ -206,14 +214,18 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
   ),
   questions: Type.Array(
     Type.Object({
-      id: Type.String(),
+      id: Type.String({
+        description: 'Short stable question identifier (e.g. "scope").',
+      }),
       question: Type.String({
         description:
           "One short question about one decision, in the user's language.",
       }),
       options: Type.Array(
         Type.Object({
-          id: Type.String(),
+          id: Type.String({
+            description: "Short stable option identifier.",
+          }),
           label: Type.String({
             description:
               "Short label naming the distinct outcome or permission, not implementation steps.",
@@ -222,17 +234,28 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
             description: "What the user gives up by choosing this option.",
           }),
         }),
+        {
+          description: "2–4 distinct choices for this question.",
+        },
       ),
-      recommended: Type.String({ description: "Recommended option ID" }),
+      recommended: Type.String({ description: "Recommended option ID." }),
       reason: Type.String({
         description: "Why the recommended option fits the user's goal.",
       }),
       acceptance: Type.String({
-        description: "Acceptance item this decision affects",
+        description: "Acceptance item this decision affects.",
       }),
       when: Type.Optional(
         Type.Object(
-          { question: Type.String(), option: Type.String() },
+          {
+            question: Type.String({
+              description: "Earlier question ID this question depends on.",
+            }),
+            option: Type.String({
+              description:
+                "Option ID on that earlier question that enables this question.",
+            }),
+          },
           {
             description:
               "Omit or use null for an independent question. For a conditional question give an earlier question ID and one of its option IDs.",
@@ -240,195 +263,107 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
         ),
       ),
     }),
+    {
+      description:
+        "Batch of 1–4 unresolved product, scope, or authorization questions.",
+    },
   ),
-});
-export const PLAN_PARAMETERS = Type.Object({
-  goal: Type.Optional(Type.String({ description: "Required." })),
-  outcomes: Type.Optional(
-    Type.Array(PLAN_OUTCOME_INPUT, {
-      description: "Binding deliverables.",
-    }),
-  ),
-  design: Type.Optional(
-    Type.String({ description: "Required. Conditions belong in outcomes." }),
-  ),
-  decisions: Type.Optional(Type.String()),
-  acceptance: Type.Optional(Type.String({ description: "Required." })),
-  parallel: Type.Optional(Type.Boolean({ description: "Parallel worktrees." })),
-  continueFrom: Type.Optional(
-    Type.Union([Type.String(), Type.Null()], {
-      description: "Prior failed/canceled run UUID.",
-    }),
-  ),
-  acceptanceKind: Type.Optional(
-    Type.Union(
-      [
-        Type.Literal("behavior"),
-        Type.Literal("preserve"),
-        Type.Literal("command"),
-        Type.Null(),
-      ],
-      { description: "behavior | preserve | command." },
-    ),
-  ),
-  assumptions: Type.Optional(Type.String()),
-  areas: Type.Optional(Type.Array(Type.String())),
-  documents: Type.Optional(Type.Array(Type.String())),
-  policy: Type.Optional(
-    Type.Object({
-      installs: Type.Optional(Type.Boolean()),
-    }),
-  ),
-  checks: Type.Optional(
-    Type.Array(PLAN_CHECK, {
-      description: "Inspect package.json; avoid bunx/npx. >=1 check.",
-    }),
-  ),
-  build: Type.Optional(
-    Type.Union([Type.Array(BUILD), Type.Null()], {
-      description: "Omit for project builds.",
-    }),
-  ),
-  links: Type.Optional(
-    Type.Union([Type.Array(SETUP_LINK), Type.Null()], {
-      description: "Omit to auto-link node_modules; [] disables.",
-    }),
-  ),
-  setup: Type.Optional(
-    Type.Array(
-      Type.Object({
-        ...CHECK.properties,
-        placement: Type.Union([
-          Type.Literal("target"),
-          Type.Literal("candidate"),
-          Type.Literal("worktree"),
-        ]),
-      }),
-    ),
-  ),
-  baselineChecks: Type.Optional(
-    Type.Array(PLAN_CHECK, {
-      description: "Omit (or pass []) unless needed; required for preserve.",
-    }),
-  ),
-  delivery: Type.Union([
-    Type.Literal("local-merge"),
-    Type.Literal("working-copy"),
-  ]),
 });
 
-/** Pi coerces before execute (including scalars to arrays, true to "true",
- * fractions to integers and false to null). Protect execution semantics at
- * the raw boundary only. Required fields, paths and cross-field constraints
- * still belong to Pi and the owner's workflowPlanInput. */
-export function preparePlanArguments(
-  input: unknown,
-): Static<typeof PLAN_PARAMETERS> {
-  const object = (v: unknown): v is Record<string, unknown> =>
-    v !== null && typeof v === "object" && !Array.isArray(v);
-  const fail = (field: string, reason: string): never => {
-    throw new Error(`${field}: ${reason}`);
-  };
-  const strings = (v: unknown, path: string) => {
-    if (
-      v != null &&
-      (!Array.isArray(v) || v.some((s) => typeof s !== "string"))
-    )
-      fail(path, "must be a list of strings");
-  };
-  const choice = (v: unknown, path: string, allowed: readonly string[]) => {
-    if (v != null && (typeof v !== "string" || !allowed.includes(v)))
-      fail(path, `use ${allowed.join(" or ")}`);
-  };
-  const kinds = ["behavior", "preserve", "command"];
-  if (!object(input)) return fail("plan", "must be an object");
-  if (input.policy != null) {
-    if (!object(input.policy)) return fail("policy", "must be an object");
-    if (
-      input.policy.installs != null &&
-      typeof input.policy.installs !== "boolean"
-    )
-      fail("policy.installs", "must be true or false");
-  }
-  if (input.parallel != null && typeof input.parallel !== "boolean")
-    fail("parallel", "must be true or false");
-  if (input.continueFrom != null && typeof input.continueFrom !== "string")
-    fail("continueFrom", "must be a retained run UUID or null");
-  choice(input.delivery, "delivery", ["local-merge", "working-copy"]);
-  choice(input.acceptanceKind, "acceptanceKind", kinds);
-  strings(input.documents, "documents");
-  strings(input.investigations, "investigations");
-  for (const key of [
-    "checks",
-    "baselineChecks",
-    "setup",
-    "build",
-    "links",
-    "outcomes",
-  ]) {
-    const rows = input[key];
-    if (rows == null) continue;
-    if (!Array.isArray(rows)) return fail(key, "must be a list or null");
-    for (const [i, row] of rows.entries()) {
-      const path = `${key}[${i}]`;
-      if (!object(row)) return fail(path, "must be an object");
-      if (key === "links") {
-        if (typeof row.path !== "string") fail(`${path}.path`, "must be text");
-        if (
-          row.source != null &&
-          (typeof row.source !== "string" || row.source === "")
-        )
-          fail(
-            `${path}.source`,
-            "use a path, or omit or use null for the default",
-          );
-        choice(row.placement, `${path}.placement`, ["candidate", "worktree"]);
-      } else if (key === "outcomes") {
-        choice(row.kind, `${path}.kind`, kinds);
-        strings(row.conditions, `${path}.conditions`);
-        strings(row.forQuestions, `${path}.forQuestions`);
-      } else {
-        if (typeof row.command !== "string")
-          fail(`${path}.command`, "must be text");
-        if (row.timeoutMs != null && !Number.isSafeInteger(row.timeoutMs))
-          fail(
-            `${path}.timeoutMs`,
-            "use whole milliseconds, or omit or use null for no timeout",
-          );
-        if (key === "build") {
-          strings(row.outputs, `${path}.outputs`);
-          strings(row.refreshes, `${path}.refreshes`);
-        } else if (key === "setup")
-          choice(row.placement, `${path}.placement`, [
-            "target",
-            "candidate",
-            "worktree",
-          ]);
-        else choice(row.tier, `${path}.tier`, ["fast", "heavy"]);
-      }
-    }
-  }
-  const normalized =
-    Array.isArray(input.outcomes) &&
-    input.outcomes.some((row) => object(row) && row.conditions == null)
+export const STATUS_PARAMETERS: TSchema = Type.Object({
+  runId: Type.Optional(
+    Type.String({
+      description:
+        "Optional recorded workflow run UUID. Omit to inspect current/recent runs, milestones/waves, inlined continuation status, and active design.",
+    }),
+  ),
+});
+
+export const STEP_PARAMETERS: TSchema = Type.Object({
+  runId: Type.String({
+    description: "Recorded workflow run UUID that owns the step.",
+  }),
+  stepId: Type.String({
+    description:
+      "Exact step ID from cadence_research or cadence_status output.",
+  }),
+  page: Type.Optional(
+    Type.Integer({
+      description:
+        "1-based page number to read (defaults to 1). Use nextPage from the prior reply to continue.",
+    }),
+  ),
+  transcript: Type.Optional(
+    Type.Boolean({
+      description:
+        "Set true to read the step's retained worker transcript instead of step result output.",
+    }),
+  ),
+});
+
+export type CoordinatorObjectSchema = TSchema & {
+  properties: Record<string, TSchema>;
+};
+
+/** Build the slim 6–7 field `cadence_deliver` schema. `continueFrom` is
+ * dynamically pruned unless the current conversation has a continuable
+ * failed/canceled run. */
+export function deliverParameters(
+  options: { continuable?: boolean } = {},
+): CoordinatorObjectSchema {
+  const continuable = options.continuable === true;
+  const goalSchema = Type.String({
+    description:
+      "Concise statement of the user's requested implementation goal.",
+  });
+  const specSchema = Type.String({
+    description:
+      "Structured Markdown specification: milestones & pass criteria, expected behavior & acceptance criteria, Non-goals, and key constraints.",
+  });
+  return Type.Object({
+    goal: continuable ? Type.Optional(goalSchema) : goalSchema,
+    spec: continuable ? Type.Optional(specSchema) : specSchema,
+    checks: Type.Optional(
+      Type.Array(Type.Union([Type.String(), DELIVER_CHECK]), {
+        description:
+          "Optional verification commands (shell strings or structured check objects). Inspect package.json and avoid bunx/npx. Omit to use .cadence/config.json checks.",
+      }),
+    ),
+    delivery: Type.Optional(
+      Type.Union([Type.Literal("local-merge"), Type.Literal("working-copy")], {
+        description:
+          'Delivery mode: "local-merge" (default, isolated worktree & branch merge in Git) or "working-copy" (direct edits; ask via cadence_design first in a Git repo).',
+      }),
+    ),
+    installs: Type.Optional(
+      Type.Boolean({
+        description:
+          "Whether package installation commands are authorized (default false). Ask via cadence_design before setting true.",
+      }),
+    ),
+    limits: Type.Optional(DELIVER_LIMITS),
+    ...(continuable
       ? {
-          ...input,
-          outcomes: input.outcomes.map((row) =>
-            object(row) && row.conditions == null
-              ? { ...row, conditions: [] }
-              : row,
+          continueFrom: Type.Optional(
+            Type.String({
+              description:
+                "UUID of a retained continuable failed/canceled run in this conversation to continue from its preserved edits.",
+            }),
           ),
         }
-      : input;
-  if (
-    normalized.continueFrom &&
-    normalized.goal == null &&
-    normalized.delivery == null
-  )
-    return { ...normalized, delivery: "local-merge" } as Static<
-      typeof PLAN_PARAMETERS
-    >;
-  return normalized as Static<typeof PLAN_PARAMETERS>;
+      : {}),
+  }) as CoordinatorObjectSchema;
+}
+
+/** Default slim `cadence_deliver` schema (6 core fields; `continueFrom` pruned). */
+export const PLAN_PARAMETERS: CoordinatorObjectSchema = deliverParameters({
+  continuable: false,
+});
+
+/** Normalize inbound `cadence_deliver` arguments before Pi schema validation,
+ * preserving semantic and security-boundary refusals. */
+export function preparePlanArguments(input: unknown): Record<string, unknown> {
+  return normalizeDeliverArguments(input, { synthesizeSpecFromLegacy: true });
 }
 
 export interface CoordinatorToolResult {
@@ -468,11 +403,13 @@ export type WriterObservation = () =>
 export function createCoordinatorTools(
   writerDelivery?: WriterObservation,
   guard = new CoordinatorGuard(),
+  options: { continuable?: boolean } = {},
 ): {
   tools: CoordinatorTool[];
   close(): Promise<void>;
 } {
   if (!process.send) throw new Error("Coordinator bridge unavailable");
+  const continuable = options.continuable ?? guard.continuable;
   const pending = new Map<
     number,
     {
@@ -564,21 +501,19 @@ export function createCoordinatorTools(
       name: "cadence_knowledge",
       constrainedSampling: PREFER_STRICT,
       description:
-        "Read current checkout dependency/Git placement facts ({checkout}), recheck a retained investigation with its citations ({investigation}), or read a project doc/literal. Prefer read/grep/find/ls directly for ordinary source inspection.",
+        "Recheck a retained investigation by UUID ({ investigation }) against its cited sources to reuse the recorded answer. For reading project files, docs, or configs, use read/grep/find/ls directly.",
       parameters: KNOWLEDGE_PARAMETERS,
       prepareArguments: (raw) =>
         guard.prepare("cadence_knowledge", raw, knowledgeToolInput),
     },
     {
       name: "cadence_design",
-      constrainedSampling: PREFER_STRICT,
       description:
         'Publish one batch of unresolved product or design choices (with costs, recommendations, and acceptance). Set next: "discuss" when exploring without implementing yet, or omit / "deliver" to start implementation after the user submits. Skip this tool if there are no material ambiguities. End this turn after publication.',
       parameters: DESIGN_PARAMETERS,
     },
     {
       name: "cadence_research",
-      constrainedSampling: PREFER_STRICT,
       description:
         "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. Keep batches cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
@@ -586,25 +521,26 @@ export function createCoordinatorTools(
     {
       name: "cadence_deliver",
       description:
-        "Validate and immediately start implementation, verification, and agreed delivery under the persistent owner. Call only for explicit implementation requests once requirements are aligned (never for discussion, review, or read-only requests). goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
-      parameters: PLAN_PARAMETERS,
+        "Validate and immediately start background implementation, verification, and agreed delivery under the persistent owner. Provide goal and structured Markdown spec (optional checks, delivery, installs, limits); the owner auto-derives builds, dependency links, test commands, and any submitted design choices. Call only for explicit implementation requests once aligned. Once accepted, report the started status and end your turn immediately without polling cadence_status.",
+      parameters: deliverParameters({ continuable }),
       prepareArguments: (raw) =>
         guard.prepare("cadence_deliver", raw, preparePlanArguments),
     },
     {
       name: "cadence_status",
-      constrainedSampling: PREFER_STRICT,
       prepareArguments: (raw) =>
-        guard.prepare("cadence_status", raw, browserStatusToolInput),
+        guard.prepare("cadence_status", raw, statusToolInput),
       description:
-        "Read actual workflow progress, active design, a continuation summary (runId + continuation: true), or a paginated retained step result (runId + stepId). Pass next unchanged for later pages. Never starts work.",
-      parameters: Type.Object({
-        runId: Type.Optional(Type.String()),
-        continuation: Type.Optional(Type.Boolean()),
-        stepId: Type.Optional(Type.String()),
-        offset: Type.Optional(Type.Integer()),
-        digest: Type.Optional(Type.String()),
-      }),
+        "Read actual workflow progress, milestones/waves summary, inlined continuation candidates, and active design for the current conversation or one recorded runId. Never starts work.",
+      parameters: STATUS_PARAMETERS,
+    },
+    {
+      name: "cadence_step",
+      prepareArguments: (raw) =>
+        guard.prepare("cadence_step", raw, stepToolInput),
+      description:
+        "Read one workflow step's paginated retained result (1-based page, defaulting to 1) or worker transcript (transcript: true) by exact { runId, stepId }. Never starts work.",
+      parameters: STEP_PARAMETERS,
     },
   ];
   let pinnedCommand: string | undefined;
@@ -636,14 +572,18 @@ export function createCoordinatorTools(
   const tools: CoordinatorTool[] = specs.map((tool) => ({
     ...tool,
     label: tool.name,
-    execute: async (_callId, args, signal) => {
+    execute: async (callId, args, signal) => {
       if (retiring) throw new Error("Coordinator closed");
       if (signal?.aborted) throw new Error("Coordinator canceled");
       const observation = writerDelivery?.();
+      const preparedArgs = tool.prepareArguments
+        ? tool.prepareArguments(args)
+        : args;
+      guard.observeCall(tool.name, preparedArgs, callId);
       const request = {
         id: ++counter,
         name: tool.name,
-        args: tool.prepareArguments ? tool.prepareArguments(args) : args,
+        args: preparedArgs,
       };
       if (Buffer.byteLength(JSON.stringify(request)) > LIMITS.coordinatorBytes)
         throw new Error(
