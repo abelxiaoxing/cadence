@@ -968,4 +968,381 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     );
     expect(escRepairs).toBe(1); // Only initial Builder ran; zero repairs launched on escalate!
   });
+
+  it("allows amend-spec on a scoped child worktree when protectedPath is outside writeScope.allow and enforces task-level protectedTestPaths during verifier repairs", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    const protectedPath = "test/locked-child.mjs";
+    const lockedBody = [
+      'import assert from "node:assert/strict";',
+      'import { sum } from "../src/a/sum.mjs";',
+      "assert.equal(sum(2, 3), 5);",
+      "assert.equal(sum(1, 1), 2);",
+      "",
+    ].join("\n");
+    writeRepoFile(
+      repo.root,
+      "src/a/sum.mjs",
+      "export function sum(a, b) { return 0; }\n",
+    );
+    writeRepoFile(
+      repo.root,
+      "src/b/label.mjs",
+      'export const label = "init";\n',
+    );
+    writeRepoFile(repo.root, protectedPath, lockedBody);
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed scoped child amend-spec repo");
+
+    // Part 1: Multi-task detached child worktree where protectedPath is NOT in task-a's writeScope.allow!
+    const dScoped = repo.delivery("Scoped child amend-spec", {
+      scope: ["src/a", "src/b"],
+      checks: [
+        { name: "repo-shape", command: "test -f src/a/sum.mjs" },
+        {
+          name: "locked-child",
+          command: "node test/locked-child.mjs",
+          scope: "integration-only",
+        },
+      ],
+    });
+    dScoped.proposal.plan.acceptanceKind = "behavior";
+    await dScoped.create();
+    const tasks: WorkflowTask[] = [
+      {
+        id: "task-a",
+        title: "Implement sum",
+        instructions: "Edit src/a/sum.mjs",
+        writes: ["src/a"],
+        after: [],
+        stage: 1,
+        // Intentionally EXCLUDES `test/locked-child.mjs` from allow!
+        writeScope: { allow: ["src/a"], denyHotspots: [protectedPath] },
+        protectedTestPaths: [protectedPath],
+        acceptance: {
+          greenCriteria: {
+            description:
+              "locked-child passes after fix and authorized amendment",
+            command: "node test/locked-child.mjs",
+          },
+          protectedTestPaths: [protectedPath],
+        },
+      },
+      {
+        id: "task-b",
+        title: "Update label",
+        instructions: "Edit src/b/label.mjs",
+        writes: ["src/b"],
+        after: [],
+        stage: 1,
+        writeScope: { allow: ["src/b"] },
+      },
+    ];
+    dScoped.live.routing.planned = {
+      action: "plan",
+      tasks,
+      reason: "",
+    };
+    dScoped.engine.verifier.specDisputeAdjudicator = async () => ({
+      verdict: "amend-spec",
+      note: "Authorized adding edge-case assertion to locked-child.mjs.",
+    });
+
+    let writesBeforeAmend: string[] | undefined;
+    let writesAfterAmend: string[] | undefined;
+    let protectedAfterAmend: string[] | undefined;
+
+    dScoped.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+      initial,
+    ) => {
+      const step = dScoped.engine.runner.step(
+        dScoped.live,
+        id,
+        kind,
+        randomUUID(),
+      );
+      if (id === "task-a") {
+        writesBeforeAmend = [...(initial?.writes ?? [])];
+        const fb = await check!(
+          JSON.stringify({
+            status: "spec_dispute",
+            summary: "Need to amend protected test outside writeScope.allow",
+            dispute: {
+              kind: "flaky-protected-test",
+              protectedPath,
+              expected: "2 assertions",
+              observed: "needs edge-case assertion",
+              proposal: "add assert.equal(sum(0, 0), 0)",
+            },
+          }),
+          [],
+        );
+        const turn = fb as {
+          prompt: string;
+          writes?: string[];
+          protected: string[];
+        };
+        writesAfterAmend = [...(turn.writes ?? [])];
+        protectedAfterAmend = [...turn.protected];
+        writeRepoFile(
+          workCwd,
+          "src/a/sum.mjs",
+          "export function sum(a, b) { return a + b; }\n",
+        );
+        writeRepoFile(
+          workCwd,
+          protectedPath,
+          `${lockedBody}assert.equal(sum(0, 0), 0);\n`,
+        );
+        const finalReport = {
+          status: "completed" as const,
+          summary: "amended protected test and fixed sum",
+        };
+        expect(await check!(JSON.stringify(finalReport), [])).toBeNull();
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: "",
+          truncated: false,
+        };
+        dScoped.engine.runner.finishStep(
+          dScoped.live,
+          step,
+          result,
+          undefined,
+          finalReport,
+        );
+        return { result, step, report: finalReport };
+      }
+
+      writeRepoFile(
+        workCwd,
+        "src/b/label.mjs",
+        'export const label = "done";\n',
+      );
+      const report = { status: "completed" as const, summary: "updated label" };
+      expect(await check!(JSON.stringify(report), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      dScoped.engine.runner.finishStep(
+        dScoped.live,
+        step,
+        result,
+        undefined,
+        report,
+      );
+      return { result, step, report };
+    };
+
+    await dScoped.engine.planner.assignments(
+      dScoped.live,
+      dScoped.cwd,
+      dScoped.proposal,
+    );
+    expect(writesBeforeAmend).toEqual(["src/a"]);
+    expect(writesAfterAmend).toEqual(
+      expect.arrayContaining(["src/a", protectedPath]),
+    );
+    expect(protectedAfterAmend).not.toContain(protectedPath);
+    expect(repo.gitAt(dScoped.cwd, "show", `HEAD:${protectedPath}`)).toContain(
+      "assert.equal(sum(0, 0), 0);",
+    );
+    expect(dScoped.live.run.scope).toContain(protectedPath);
+
+    // Part 2: During Independent Verifier bounded repair (`!job.task`), task-level
+    // `protectedTestPaths` (NOT on route.protectedTestPaths!) remain locked and enforced!
+    const dRepair = repo.delivery(
+      "Verifier repair preserves task protected tests",
+      {
+        scope: ["src/a/sum.mjs", protectedPath],
+        checks: [
+          { name: "locked-child", command: "node test/locked-child.mjs" },
+        ],
+      },
+    );
+    dRepair.proposal.plan.acceptanceKind = "behavior";
+    await dRepair.create();
+    dRepair.live.epic = makeEpicLedger(dRepair.id, dRepair.base, 2);
+    // Protected test is ONLY declared at the task level, NOT on route.protectedTestPaths.
+    dRepair.live.routing.planned = {
+      action: "plan",
+      tasks: [
+        {
+          id: "only-task",
+          title: "Implement sum",
+          instructions: "Edit src/a/sum.mjs",
+          writes: ["src/a/sum.mjs"],
+          after: [],
+          stage: 1,
+          protectedTestPaths: [protectedPath],
+        },
+      ],
+      reason: "",
+    };
+
+    let reviewCount = 0;
+    let repairTamperFeedback: string | null = null;
+    dRepair.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = dRepair.engine.runner.step(
+        dRepair.live,
+        id,
+        kind,
+        randomUUID(),
+      );
+      if (kind === "review") {
+        reviewCount++;
+        const verdict =
+          reviewCount === 1
+            ? {
+                verdict: "changes_requested",
+                summary: "Handle negative zero in sum()",
+                findings: [
+                  {
+                    severity: "blocker",
+                    path: "src/a/sum.mjs",
+                    detail: "Normalize -0 to 0",
+                    acceptanceRef: "M1",
+                  },
+                ],
+              }
+            : {
+                verdict: "approved",
+                summary: "Clean fix with protected tests intact.",
+                findings: [],
+              };
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: JSON.stringify(verdict),
+          output: "",
+          truncated: false,
+        };
+        dRepair.engine.runner.finishStep(dRepair.live, step, result);
+        return { result, step, report: null };
+      }
+
+      if (reviewCount === 0) {
+        writeRepoFile(
+          workCwd,
+          "src/a/sum.mjs",
+          "export function sum(a, b) { return a + b; }\n",
+        );
+        const report = {
+          status: "completed" as const,
+          summary: "initial impl",
+        };
+        expect(await check!(JSON.stringify(report), [])).toBeNull();
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: "",
+          truncated: false,
+        };
+        dRepair.engine.runner.finishStep(
+          dRepair.live,
+          step,
+          result,
+          undefined,
+          report,
+        );
+        return { result, step, report };
+      }
+
+      // Verifier repair Engineer (job.task === undefined): tries to weaken task-level protected test -> REJECTED!
+      writeRepoFile(
+        workCwd,
+        protectedPath,
+        'import assert from "node:assert/strict";\nassert.equal(1, 1);\n',
+      );
+      const fb = await check!(
+        JSON.stringify({
+          status: "completed",
+          summary: "tampered during repair",
+        }),
+        [],
+      );
+      repairTamperFeedback = typeof fb === "string" ? fb : (fb?.prompt ?? null);
+      // Restore protected test and fix product code properly.
+      writeRepoFile(workCwd, protectedPath, lockedBody);
+      writeRepoFile(
+        workCwd,
+        "src/a/sum.mjs",
+        "export function sum(a, b) { const r = a + b; return Object.is(r, -0) ? 0 : r; }\n",
+      );
+      const finalReport = {
+        status: "completed" as const,
+        summary: "repaired without touching protected test",
+      };
+      expect(await check!(JSON.stringify(finalReport), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      dRepair.engine.runner.finishStep(
+        dRepair.live,
+        step,
+        result,
+        undefined,
+        finalReport,
+      );
+      return { result, step, report: finalReport };
+    };
+
+    await dRepair.engine.planner.assignments(
+      dRepair.live,
+      dRepair.cwd,
+      dRepair.proposal,
+    );
+    expect(repairTamperFeedback).toContain("Protected test tamper detected");
+    expect(reviewCount).toBe(2);
+    expect(repo.gitAt(dRepair.cwd, "show", `HEAD:${protectedPath}`)).toBe(
+      lockedBody.trim(),
+    );
+  });
 });

@@ -12,6 +12,7 @@ import type { WorkflowStore } from "./store.ts";
 import type { Live } from "./types.ts";
 
 export const MAX_WARM_FEEDBACK_ROUNDS = 4;
+export const MAX_SPEC_AMENDMENT_ROUNDS = 4;
 export class EngineerExhausted extends Error {}
 export class EngineerCrashed extends Error {}
 export type Report = NonNullable<ReturnType<typeof implementationReport>>;
@@ -56,6 +57,7 @@ export class EngineerSession {
     const initial = { prompt, ...boundaries() };
     const seen = new Map<string, number>();
     let rounds = 0;
+    let exemptRounds = 0;
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
     const checkpoint = async (
@@ -105,7 +107,20 @@ export class EngineerSession {
           (error as { countTowardFeedbackLimit?: boolean })
             .countTowardFeedbackLimit === false;
         if (exempt) {
-          runner.checkpoint(live, `${id}-feedback`, diagnostic, false);
+          const record = runner.checkpoint(
+            live,
+            `${id}-feedback`,
+            diagnostic,
+            false,
+          );
+          if (++exemptRounds > MAX_SPEC_AMENDMENT_ROUNDS) {
+            failure = {
+              error: new EngineerExhausted(
+                `Feedback stopped at ${record.id}: exceeded ${MAX_SPEC_AMENDMENT_ROUNDS} spec-amendment rounds. ${diagnostic}`,
+              ),
+            };
+            return null;
+          }
           feedback = `${diagnostic}\nApply the authorized change in this checkout and submit cadence_report with status "completed" for full verification.`;
         } else {
           const key = failureKey(

@@ -8,6 +8,7 @@ import {
   projectEpicLedger,
   type WaveStatus,
   type WaveTaskLedger,
+  type WriteScope,
 } from "../contracts/epic.ts";
 import {
   scopeEncodedBytes,
@@ -72,6 +73,36 @@ function hasTransitiveDependency(
     for (const dep of tasksById.get(id)?.after ?? []) stack.push(dep);
   }
   return false;
+}
+
+function scopeWithAmendments(
+  base: WriteScope,
+  amended: readonly string[] = [],
+): WriteScope {
+  if (!amended.length) return base;
+  const allow = [...new Set([...base.allow, ...amended])];
+  const denyHotspots = base.denyHotspots?.filter(
+    (rule) => !amended.some((path) => matchesScopePattern(rule, path)),
+  );
+  return {
+    allow,
+    ...(denyHotspots?.length ? { denyHotspots } : {}),
+  };
+}
+
+function extendRunScope(live: Live, paths: readonly string[]): void {
+  if (!paths.length || !live.run.scope) return;
+  const merged = [...new Set([...live.run.scope, ...paths])];
+  const mergedBytes = scopeEncodedBytes(merged);
+  if (
+    merged.length > WORKFLOW_LIMITS.scope ||
+    mergedBytes > WORKFLOW_LIMITS.scopeBytes
+  )
+    throw new WorkflowRefusal(
+      "invalid",
+      `Amended write scope (${merged.length} files, ${mergedBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes).`,
+    );
+  live.run.scope = merged;
 }
 
 export class WorkflowPlanner {
@@ -588,7 +619,11 @@ export class WorkflowPlanner {
           );
           if (canonicalJson(receipt.fixed.runner) !== canonicalJson(runner))
             throw new Error("Assignment runner differs from integration");
-          const taskScope = effectiveWriteScope(task, routeHotspots);
+          const amended = receipt.amendedPaths ?? [];
+          const taskScope = scopeWithAmendments(
+            effectiveWriteScope(task, routeHotspots),
+            amended,
+          );
           const links = this.store.confirmedLinks(live, cwd);
           let verifiedChanged: string[] = [];
           if (existsSync(cwd)) {
@@ -600,7 +635,11 @@ export class WorkflowPlanner {
             });
             verifiedChanged = scopeCheck.changed;
           }
-          const commitAllowed = concreteAllowPrefixes(task, verifiedChanged);
+          extendRunScope(live, amended);
+          const commitAllowed = concreteAllowPrefixes(task, [
+            ...verifiedChanged,
+            ...amended,
+          ]);
           const commit = await this.runner.commit(
             live,
             cwd,
@@ -691,7 +730,11 @@ export class WorkflowPlanner {
   ): Promise<{ stat: string; commit: string | null }> {
     const delivery = live.delivery!;
     const base = await delivery.assertTip(child);
-    const taskScope = effectiveWriteScope(task, routeHotspots);
+    const amended = receipt.amendedPaths ?? [];
+    const taskScope = scopeWithAmendments(
+      effectiveWriteScope(task, routeHotspots),
+      amended,
+    );
     const childLinks = this.store.confirmedLinks(live, child);
     let verifiedChanged: string[] = [];
     if (existsSync(child)) {
@@ -703,7 +746,11 @@ export class WorkflowPlanner {
       });
       verifiedChanged = preCommitScope.changed;
     }
-    const commitAllowed = concreteAllowPrefixes(task, verifiedChanged);
+    extendRunScope(live, amended);
+    const commitAllowed = concreteAllowPrefixes(task, [
+      ...verifiedChanged,
+      ...amended,
+    ]);
     const commit = await this.runner.commit(
       live,
       child,

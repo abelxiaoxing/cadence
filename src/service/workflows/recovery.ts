@@ -63,6 +63,7 @@ import {
   concreteAllowPrefixes,
   effectiveWriteScope,
   hasGlobMeta,
+  matchesScopePattern,
   verifyWriteScope,
   WriteScopeTracker,
 } from "./write-scope-guard.ts";
@@ -90,6 +91,7 @@ export interface AssignmentReceipt {
   source: string;
   fixed: RecordedBaseline;
   summary: string;
+  amendedPaths?: string[];
 }
 
 /** Only integration-wide repairs consume a run budget. Child attempts use
@@ -138,9 +140,17 @@ export async function runEngineer(
     DEFAULT_EPIC_LIMITS.maxScopeViolations;
   const scopeTracker =
     job.scopeTracker ?? new WriteScopeTracker(maxScopeViolations);
+  const routeTaskProtectedPaths =
+    !job.task && route?.tasks.length
+      ? route.tasks.flatMap((t) => [
+          ...(t.protectedTestPaths ?? []),
+          ...(t.acceptance?.protectedTestPaths ?? []),
+        ])
+      : [];
   const protectedTestPaths = [
     ...new Set([
       ...(route?.protectedTestPaths ?? []),
+      ...routeTaskProtectedPaths,
       ...(job.task?.protectedTestPaths ?? []),
       ...(job.task?.acceptance?.protectedTestPaths ?? []),
     ]),
@@ -252,14 +262,37 @@ export async function runEngineer(
     .filter(Boolean)
     .join("\n");
 
+  const amendedProtectedPaths = (): string[] =>
+    protectedLock ? [...protectedLock.amendedPaths].sort() : [];
+  const activeTaskScope = (): WriteScope | undefined => {
+    if (!taskScope) return undefined;
+    const amended = amendedProtectedPaths();
+    if (!amended.length) return taskScope;
+    const allow = [...new Set([...taskScope.allow, ...amended])];
+    const denyHotspots = taskScope.denyHotspots?.filter(
+      (rule) => !amended.some((path) => matchesScopePattern(rule, path)),
+    );
+    return {
+      allow,
+      ...(denyHotspots?.length ? { denyHotspots } : {}),
+    };
+  };
+  const activeWrites = (): string[] | undefined => {
+    if (!writes) return undefined;
+    const amended = amendedProtectedPaths();
+    return amended.length ? [...new Set([...writes, ...amended])] : writes;
+  };
   const protection = () => {
+    const amended = amendedProtectedPaths();
     const activeProtectedTests = protectedLock
       ? Object.keys(protectedLock.files).filter(
           (path) => !protectedLock.amendedPaths.has(path),
         )
       : [];
     const concreteDenied = (taskScope?.denyHotspots ?? []).filter(
-      (p) => !hasGlobMeta(p),
+      (p) =>
+        !hasGlobMeta(p) &&
+        !amended.some((path) => matchesScopePattern(p, path)),
     );
     return [
       ...new Set([
@@ -299,7 +332,9 @@ export async function runEngineer(
       ? failure.paths
       : undefined;
   const boundaries = () => {
-    const allowed = conflictPaths() ?? (writes?.length ? writes : undefined);
+    const currentWrites = activeWrites();
+    const allowed =
+      conflictPaths() ?? (currentWrites?.length ? currentWrites : undefined);
     return { protected: protection(), ...(allowed ? { writes: allowed } : {}) };
   };
   let pending: Awaited<ReturnType<WorkflowVerifier["observe"]>> | undefined;
@@ -365,11 +400,13 @@ export async function runEngineer(
     // Only reconciliation has a local origin. Ordinary repairs must still see
     // every edit made before the crash, including changes made before the first report.
     const files = await delta(conflict ? conflictStart : before);
-    if (taskScope && !conflict) {
+    const currentScope = activeTaskScope();
+    const currentWrites = activeWrites();
+    if (currentScope && !conflict) {
       const scopeResult = await verifyWriteScope(
         cwd,
         baseOid ?? "HEAD",
-        taskScope,
+        currentScope,
         {
           ignoredUntracked: links,
           ...(!snapshot.git || !baseOid ? { changedPathsOverride: files } : {}),
@@ -385,7 +422,9 @@ export async function runEngineer(
       (path) =>
         !workflowBoundary(path) ||
         workflowCovers(links, path) ||
-        (!taskScope && writes && !workflowCovers(writes, path)) ||
+        (!currentScope &&
+          currentWrites &&
+          !workflowCovers(currentWrites, path)) ||
         (conflict && !conflict.includes(path)),
     );
     if (outside.length)
@@ -394,8 +433,8 @@ export async function runEngineer(
       );
     for (const file of files) changed.add(file);
     const scope =
-      writes && writes.length
-        ? writes
+      currentWrites && currentWrites.length
+        ? currentWrites
         : [...new Set([...(live.run.scope ?? []), ...changed])].sort();
     const scopeBytes = scopeEncodedBytes(scope);
     if (
@@ -618,7 +657,12 @@ export async function runEngineer(
         `${id}-verified`,
         "Checks passed and source identity confirmed after Engineer shutdown.",
       );
-      return { ...value, summary };
+      const amended = amendedProtectedPaths();
+      return {
+        ...value,
+        summary,
+        ...(amended.length ? { amendedPaths: amended } : {}),
+      };
     } catch (error) {
       store.assertRunning(live);
       if (!scopedTask && error instanceof ConflictRepair) {

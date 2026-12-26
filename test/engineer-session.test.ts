@@ -1,8 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { OwnerFeedback } from "../src/route-session.ts";
+import { AcceptanceInputError } from "../src/service/workflow-acceptance.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import {
   EngineerSession,
+  MAX_SPEC_AMENDMENT_ROUNDS,
   MAX_WARM_FEEDBACK_ROUNDS,
 } from "../src/service/workflows/engineer.ts";
 import type { WorkflowRunner } from "../src/service/workflows/runner.ts";
@@ -116,4 +118,19 @@ it("does not recover a canceled checkpoint or treat a blocker as completion", as
   await expect(
     stop.session.run("id", initial, unrestricted, async () => true),
   ).rejects.toThrow("blocked");
+});
+it("bounds exempt spec-amendment feedback rounds separately from warm feedback", async () => {
+  const f = fixture(Array(MAX_SPEC_AMENDMENT_ROUNDS + 4).fill(completed));
+  let calls = 0;
+  class ExemptAmendment extends AcceptanceInputError {
+    readonly countTowardFeedbackLimit = false;
+  }
+  await expect(
+    f.session.run("id", initial, unrestricted, async () => {
+      calls++;
+      throw new ExemptAmendment("amended");
+    }),
+  ).rejects.toThrow(/exceeded 4 spec-amendment rounds/u);
+  expect(calls).toBe(MAX_SPEC_AMENDMENT_ROUNDS + 1);
+  expect(f.turns.at(-1)).toBeNull();
 });
