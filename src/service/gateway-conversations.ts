@@ -28,7 +28,7 @@ import { readHostConfig } from "./runtime.ts";
 import { readServerConfig } from "./server-config.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 import { WorkflowReader } from "./workflows/reader.ts";
-import { observeWorkspaceGit, projectWorkspaceGit } from "./workspace-git.ts";
+import { readWorkspaceGit } from "./workspace-git.ts";
 
 /** Each reader has its existing bounded history scans/cache. Eviction closes
  * scans, so a stale continuation refuses rather than silently starting over. */
@@ -317,7 +317,8 @@ export class GatewayConversations {
         break;
       case "files":
       case "file":
-      case "file-part": {
+      case "file-part":
+      case "workspace-git": {
         // The owner's own rule for a conversation directory, minus its lease:
         // same refusals, limits and redaction, and nothing is written.
         const secrets = records.readSecrets();
@@ -327,10 +328,21 @@ export class GatewayConversations {
             ).context.cwd
           : project.cwd;
         assertConversationDirectory(c.store.root, cwd, secrets);
-        const files = new WorkbenchFiles(
-          cwd,
-          [c.files.namespace, agentDir],
-          () => records.readSecrets(),
+        const privateRoots = [c.files.namespace, agentDir];
+        if (request.kind === "workspace-git") {
+          const assertCurrent = view.assertCurrent;
+          return readWorkspaceGit(
+            cwd,
+            request.detail,
+            secrets,
+            privateRoots,
+          ).then((git) => {
+            assertCurrent();
+            return git;
+          });
+        }
+        const files = new WorkbenchFiles(cwd, privateRoots, () =>
+          records.readSecrets(),
         );
         result =
           request.kind === "files"
@@ -339,20 +351,6 @@ export class GatewayConversations {
               ? files.read(request.path)
               : files.part(request.path, request.offset);
         break;
-      }
-      case "workspace-git": {
-        const assertCurrent = view.assertCurrent;
-        const secrets = records.readSecrets();
-        const cwd = request.location
-          ? new ConversationContextRecords(c, records.sessions).read(
-              request.location,
-            ).context.cwd
-          : project.cwd;
-        assertConversationDirectory(c.store.root, cwd, secrets);
-        return observeWorkspaceGit(cwd).then((observation) => {
-          assertCurrent();
-          return projectWorkspaceGit(observation, secrets);
-        });
       }
       default:
         throw new ContractError("invalid");

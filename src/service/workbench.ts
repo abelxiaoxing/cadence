@@ -49,7 +49,7 @@ import {
   savePreferences,
 } from "./workflows/role-models.ts";
 import { Workflows } from "./workflows.ts";
-import { observeWorkspaceGit, projectWorkspaceGit } from "./workspace-git.ts";
+import { readWorkspaceGit } from "./workspace-git.ts";
 
 export class Workbench implements WorkbenchPort {
   readonly images = new ConversationImages();
@@ -331,13 +331,21 @@ export class Workbench implements WorkbenchPort {
       }
       case "files":
       case "file":
-      case "file-part": {
+      case "file-part":
+      case "workspace-git": {
         const cwd = this.contexts.directory(request.location);
-        const files = new WorkbenchFiles(
-          cwd,
-          [this.o.coordination.files.namespace, this.o.agentDir],
-          this.o.secrets,
-        );
+        const privateRoots = [
+          this.o.coordination.files.namespace,
+          this.o.agentDir,
+        ];
+        if (request.kind === "workspace-git")
+          return readWorkspaceGit(
+            cwd,
+            request.detail,
+            this.o.secrets(),
+            privateRoots,
+          );
+        const files = new WorkbenchFiles(cwd, privateRoots, this.o.secrets);
         return request.kind === "files"
           ? files.list(request.path)
           : request.kind === "file"
@@ -346,12 +354,6 @@ export class Workbench implements WorkbenchPort {
       }
       case "directories":
         return this.files.list(request.path, true);
-      case "workspace-git": {
-        const cwd = this.contexts.directory(request.location);
-        return observeWorkspaceGit(cwd).then((observation) =>
-          projectWorkspaceGit(observation, this.o.secrets()),
-        );
-      }
       case "projects":
         return this.projects();
     }

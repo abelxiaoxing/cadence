@@ -211,6 +211,95 @@ export function decodeKnowledgeLookup(v: unknown): KnowledgeLookup {
       : { section: knowledgeFields.section(raw.section) }),
   };
 }
+export const WORKSPACE_GIT_LIMITS = {
+  files: 300,
+  path: 4096, // UTF-8 bytes
+  diff: 32 * 1024, // UTF-16 units per side
+} as const;
+export type WorkspaceGitDetailRequest =
+  | { kind: "list" }
+  | { kind: "diff"; path: string };
+export type WorkspaceGitDetail =
+  | {
+      kind: "list";
+      files: { path: string; status: string; from?: string }[];
+      truncated: boolean;
+    }
+  | {
+      kind: "diff";
+      staged: string;
+      unstaged: string;
+      truncated: boolean;
+      binary: boolean;
+    };
+
+/** Git reports slash-separated paths relative to the conversation directory. */
+export function validWorkspaceGitPath(path: string): boolean {
+  return (
+    !/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path) &&
+    !/^[A-Za-z]:/.test(path) &&
+    !/(?:^|\/)\.{0,2}(?:\/|$)/.test(path)
+  );
+}
+function gitPath(v: unknown): string {
+  const path = text(v, WORKSPACE_GIT_LIMITS.path);
+  if (!validWorkspaceGitPath(path)) throw new ContractError("invalid");
+  return path;
+}
+function gitDetailRequest(v: unknown): WorkspaceGitDetailRequest {
+  const kind = Object.getOwnPropertyDescriptor(v ?? {}, "kind")?.value;
+  if (kind === "list") {
+    closed(v, ["kind"]);
+    return { kind };
+  }
+  if (kind === "diff")
+    return { kind, path: gitPath(closed(v, ["kind", "path"]).path) };
+  throw new ContractError("invalid");
+}
+function gitPatch(v: unknown): string {
+  const patch = text(v, 3 * WORKSPACE_GIT_LIMITS.diff);
+  if (patch.length > WORKSPACE_GIT_LIMITS.diff)
+    throw new ContractError("oversize");
+  return patch;
+}
+function gitDetail(v: unknown): WorkspaceGitDetail {
+  const kind = Object.getOwnPropertyDescriptor(v ?? {}, "kind")?.value;
+  if (kind === "list") {
+    const o = closed(v, ["kind", "files", "truncated"]);
+    return {
+      kind,
+      files: list(o.files, WORKSPACE_GIT_LIMITS.files, (entry) => {
+        const from = Object.hasOwn(entry ?? {}, "from");
+        const file = closed(entry, [
+          "path",
+          "status",
+          ...(from ? ["from"] : []),
+        ]);
+        const status = text(file.status, 2);
+        if (status === ".." || !/^(?:[MTADRCU.]{2}|\?\?)$/.test(status))
+          throw new ContractError("invalid");
+        return {
+          path: gitPath(file.path),
+          status,
+          ...(from ? { from: gitPath(file.from) } : {}),
+        };
+      }),
+      truncated: bool(o.truncated),
+    };
+  }
+  if (kind === "diff") {
+    const o = closed(v, ["kind", "staged", "unstaged", "truncated", "binary"]);
+    return {
+      kind,
+      staged: gitPatch(o.staged),
+      unstaged: gitPatch(o.unstaged),
+      truncated: bool(o.truncated),
+      binary: bool(o.binary),
+    };
+  }
+  throw new ContractError("invalid");
+}
+
 export type WorkbenchRead =
   | { kind: "project-knowledge"; source: KnowledgeLookup }
   | {
@@ -297,7 +386,11 @@ export type WorkbenchRead =
       location?: ConversationLocation;
     }
   | { kind: "directories"; path: string }
-  | { kind: "workspace-git"; location?: ConversationLocation }
+  | {
+      kind: "workspace-git";
+      location?: ConversationLocation;
+      detail?: WorkspaceGitDetailRequest;
+    }
   | { kind: "projects" };
 /** Bytes of one `file-part` reply: their base64 is 256KiB, so a part always
  * fits one read reply. */
@@ -916,6 +1009,8 @@ export type WorkbenchResult =
       untracked: number;
       ahead: number;
       behind: number;
+      upstream?: string;
+      detail?: WorkspaceGitDetail;
     }
   | { kind: "file"; path: string; text: string; limited: boolean }
   | {
@@ -1107,10 +1202,16 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
       return { kind };
     case "workspace-git": {
       const scoped = Object.hasOwn(v ?? {}, "location");
-      const o = closed(v, ["kind", ...(scoped ? ["location"] : [])]);
+      const detailed = Object.hasOwn(v ?? {}, "detail");
+      const o = closed(v, [
+        "kind",
+        ...(scoped ? ["location"] : []),
+        ...(detailed ? ["detail"] : []),
+      ]);
       return {
         kind,
         ...(scoped ? { location: decodeConversationLocation(o.location) } : {}),
+        ...(detailed ? { detail: gitDetailRequest(o.detail) } : {}),
       };
     }
     case "conversation": {
@@ -2440,6 +2541,8 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     return { kind, path: text(o.path, 4096), size, version, data, next };
   }
   if (kind === "workspace-git") {
+    const detailed = Object.hasOwn(v ?? {}, "detail");
+    const tracked = Object.hasOwn(v ?? {}, "upstream");
     const o = closed(v, [
       "kind",
       "available",
@@ -2449,9 +2552,14 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       "untracked",
       "ahead",
       "behind",
+      ...(tracked ? ["upstream"] : []),
+      ...(detailed ? ["detail"] : []),
     ]);
     const available = bool(o.available);
-    if (!available && (o.branch !== null || o.detached !== false))
+    if (
+      !available &&
+      (o.branch !== null || o.detached !== false || tracked || detailed)
+    )
       throw new ContractError("invalid");
     return {
       kind,
@@ -2462,6 +2570,8 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       untracked: integer(o.untracked, 0, 1_000_000),
       ahead: integer(o.ahead, 0, 1_000_000),
       behind: integer(o.behind, 0, 1_000_000),
+      ...(tracked ? { upstream: text(o.upstream, 255, true) } : {}),
+      ...(detailed ? { detail: gitDetail(o.detail) } : {}),
     };
   }
   if (kind === "projects") {
