@@ -2,6 +2,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
+import { DEFAULT_EPIC_LIMITS, type WriteScope } from "../contracts/epic.ts";
 import {
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
@@ -17,7 +18,11 @@ import {
   type RecordedBaseline,
   recordBaseline,
 } from "../workflow-acceptance.ts";
-import { AttemptFailure, ConflictRepair } from "../workflow-controller.ts";
+import {
+  AttemptFailure,
+  ConflictRepair,
+  type RoutePlan,
+} from "../workflow-controller.ts";
 import {
   gitRun,
   snapshotChanges,
@@ -39,22 +44,54 @@ import {
   EngineerSession,
   type Report,
 } from "./engineer.ts";
+import {
+  assertProtectedTests,
+  evaluateGreenCriteria,
+  handleSpecDispute,
+  lockProtectedTests,
+  runnerCommandExecutor,
+  runRedBaseline,
+  type SpecDisputeAdjudicator,
+  SpecDisputeAmendedError,
+  SpecDisputeFeedbackError,
+} from "./protected-tests.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import type { Live } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
+import {
+  concreteAllowPrefixes,
+  effectiveWriteScope,
+  hasGlobMeta,
+  matchesScopePattern,
+  verifyWriteScope,
+  WriteScopeTracker,
+} from "./write-scope-guard.ts";
 
-interface Job {
+export interface EngineerJob {
   task?: WorkflowTask;
   upstream?: string;
   inheritedFrozen?: Record<string, string>;
   failure?: AttemptFailure;
+  route?: RoutePlan;
+  scopeTracker?: WriteScopeTracker;
+  /** Runs a Stage 2 serial integration task on the integration worktree itself,
+   * enforcing task writeScope/protected tests before planner commits & runs
+   * final verification. */
+  stageMode?: "integration-task";
+  /** Pre-task base commit OID for Git write-scope diffing (defaults to HEAD). */
+  baseOid?: string;
+  /** Bounded repair launched by the independent verifier loop. */
+  verifierRepair?: boolean;
+  /** Optional adjudication hook for structured `status: "spec_dispute"` reports. */
+  specDisputeAdjudicator?: SpecDisputeAdjudicator;
 }
 export interface AssignmentReceipt {
   scope: string[];
   source: string;
   fixed: RecordedBaseline;
   summary: string;
+  amendedPaths?: string[];
 }
 
 /** Only integration-wide repairs consume a run budget. Child attempts use
@@ -73,23 +110,146 @@ export async function runEngineer(
   live: Live,
   cwd: string,
   p: WorkflowProposal,
-  job: Job = {},
+  job: EngineerJob = {},
 ): Promise<AssignmentReceipt> {
   const { plan } = p;
   const child = !!live.delivery && cwd !== live.delivery.view.worktreeRoot;
-  const seed = !child ? live.seed : undefined;
+  const integrationTask = job.stageMode === "integration-task";
+  const scopedTask = child || integrationTask;
+  const seed = !scopedTask ? live.seed : undefined;
   const seededPaths = seed?.projection.files ?? [];
-  const writes = child ? job.task!.writes : undefined;
+  const route = job.route ?? live.routing.planned;
+  const routeHotspots = route?.hotspots ?? [];
+  const taskScope: WriteScope | undefined =
+    job.task &&
+    (scopedTask ||
+      job.task.writeScope !== undefined ||
+      (job.task.denyHotspots?.length ?? 0) > 0)
+      ? effectiveWriteScope(job.task, routeHotspots)
+      : undefined;
+  const writes = taskScope
+    ? concreteAllowPrefixes(job.task!)
+    : child
+      ? job.task!.writes
+      : undefined;
   const taskId = job.task?.id ?? "engineer";
+  const maxScopeViolations =
+    live.epic?.contract.limits.maxScopeViolations ??
+    plan.contract?.limits.maxScopeViolations ??
+    plan.limits?.maxScopeViolations ??
+    DEFAULT_EPIC_LIMITS.maxScopeViolations;
+  const scopeTracker =
+    job.scopeTracker ?? new WriteScopeTracker(maxScopeViolations);
+  const routeTaskProtectedPaths =
+    !job.task && route?.tasks.length
+      ? route.tasks.flatMap((t) => [
+          ...(t.protectedTestPaths ?? []),
+          ...(t.acceptance?.protectedTestPaths ?? []),
+        ])
+      : [];
+  const protectedTestPaths = [
+    ...new Set([
+      ...(route?.protectedTestPaths ?? []),
+      ...routeTaskProtectedPaths,
+      ...(job.task?.protectedTestPaths ?? []),
+      ...(job.task?.acceptance?.protectedTestPaths ?? []),
+    ]),
+  ];
+  const contract = live.epic?.contract ?? plan.contract;
+  const activeWave = live.epic?.waves[live.epic.currentWave];
+  const waveMilestones =
+    contract && activeWave?.milestoneIds.length
+      ? contract.milestones.filter((m) =>
+          activeWave.milestoneIds.includes(m.id),
+        )
+      : contract?.milestones;
+
+  const previous = live.routing.acceptance;
+  const inputs = previous?.runner ?? observeRunner(store, live, live, cwd, p);
+  const inherited = job.inheritedFrozen ?? {};
+  assertInputs(cwd, inherited);
+  const empty = recordBaseline(p.digest, inputs, [], {});
+  if (previous && !live.landing.merging)
+    assertBaseline(store, live, cwd, p, live, empty);
+  // A repair releases candidate hashes, never previously declared tests.
+  const unpinned = (receipt: RecordedBaseline) =>
+    recordBaseline(p.digest, inputs, receipt.tests, {});
+  let fixed = !scopedTask && previous ? unpinned(previous) : empty;
+  const links = (plan.links ?? []).map((link) => link.path);
+  const snapshot = await workingSnapshot(cwd, []);
+  const extra = snapshot.git ? [] : ["."];
+  const before = snapshot.git ? snapshot : await workingSnapshot(cwd, extra);
+  const head = snapshot.git
+    ? (await gitRun(cwd, ["rev-parse", "--verify", "HEAD"])).stdout.trim()
+    : "";
+  const baseOid = job.baseOid ?? (head || null);
+  const protectedLock = protectedTestPaths.length
+    ? lockProtectedTests(cwd, protectedTestPaths, baseOid)
+    : undefined;
+
+  let redBaselineNote = "";
+  if (!job.failure && job.task?.acceptance?.redBaseline?.command) {
+    const red = await runRedBaseline(
+      cwd,
+      job.task.acceptance,
+      runnerCommandExecutor(store, runner, live, cwd),
+    );
+    job.task.acceptance.redBaseline.observed = red.observed;
+    if (activeWave) {
+      const entry = activeWave.tasks.find((t) => t.id === taskId);
+      if (entry?.acceptance?.redBaseline) {
+        entry.acceptance.redBaseline.observed = red.observed;
+      }
+    }
+    runner.checkpoint(
+      live,
+      `${taskId}-red-baseline`,
+      red.status === "confirmed-red"
+        ? `Red baseline confirmed (exit ${red.exitCode}): ${red.description}`
+        : (red.detail ?? `Red baseline (${red.status}): ${red.description}`),
+      red.status === "unexpected-green",
+    );
+    redBaselineNote =
+      red.status === "confirmed-red"
+        ? `Red baseline confirmed (failed before edits, exit ${red.exitCode}): ${red.description}`
+        : (red.detail ?? `Red baseline status: ${red.status}`);
+  }
+
   const prompt = [
+    contract
+      ? `Goal Contract (${contract.contractDigest.slice(0, 12)}): ${contract.goal}${
+          waveMilestones?.length
+            ? `\nWave milestones: ${JSON.stringify(
+                waveMilestones.map((m) => ({
+                  id: m.id,
+                  title: m.title,
+                  acceptance: m.acceptance,
+                })),
+              )}`
+            : ""
+        }${contract.nonGoals.length ? `\nNon-goals: ${contract.nonGoals.join("; ")}` : ""}`
+      : "",
     job.task
-      ? `Implement ${job.task.id}: ${job.task.title}\n${job.task.instructions}`
+      ? `Implement ${job.task.id} (stage ${job.task.stage ?? 1}): ${job.task.title}\n${job.task.instructions}`
       : "Implement the approved agreement.",
     seed
       ? `The owner restored preserved work from ${seed.projection.runId}. Keep valid implementation, inspect remaining failures and finish the original agreement.`
       : "",
-    writes
-      ? `This is a detached snapshot. Write only these exact files: ${writes.join(", ")} (a directory includes its contents). Include tests. Do not run whole-repository test suites.`
+    taskScope
+      ? `${child ? "This is a detached snapshot. " : integrationTask ? "This is a Stage 2 serial integration task on the integration worktree. " : ""}Write scope allowlist: ${taskScope.allow.join(", ")}${
+          taskScope.denyHotspots?.length
+            ? `. Denied hotspots (DO NOT modify): ${taskScope.denyHotspots.join(", ")}`
+            : ""
+        }. Include tests.${child ? " Do not run whole-repository test suites." : ""}`
+      : writes
+        ? `This is a detached snapshot. Write only these exact files: ${writes.join(", ")} (a directory includes its contents). Include tests. Do not run whole-repository test suites.`
+        : "",
+    job.task?.acceptance
+      ? `Acceptance criteria: ${JSON.stringify(job.task.acceptance)}`
+      : "",
+    redBaselineNote,
+    protectedTestPaths.length
+      ? `Locked protectedTestPaths (DO NOT delete, rename, empty, comment out, skip/focus, weaken assertions, or modify): ${protectedTestPaths.join(", ")}. If you believe a locked protected test is flawed or contradicts the contract, call cadence_report with status "spec_dispute" and dispute { kind, protectedPath, expected, observed, proposal } instead of editing it.`
       : "",
     job.upstream,
     job.inheritedFrozen && Object.keys(job.inheritedFrozen).length
@@ -101,27 +261,49 @@ export async function runEngineer(
   ]
     .filter(Boolean)
     .join("\n");
-  const previous = live.routing.acceptance;
-  const inputs = previous?.runner ?? observeRunner(store, live, live, cwd, p);
-  const inherited = job.inheritedFrozen ?? {};
-  assertInputs(cwd, inherited);
-  const empty = recordBaseline(p.digest, inputs, [], {});
-  if (previous && !live.landing.merging)
-    assertBaseline(store, live, cwd, p, live, empty);
-  // A repair releases candidate hashes, never previously declared tests.
-  const unpinned = (receipt: RecordedBaseline) =>
-    recordBaseline(p.digest, inputs, receipt.tests, {});
-  let fixed = !child && previous ? unpinned(previous) : empty;
-  const links = (plan.links ?? []).map((link) => link.path);
-  const protection = () => [
-    ...new Set([...links, ...inputs.protected, ...Object.keys(inherited)]),
-  ];
-  const snapshot = await workingSnapshot(cwd, []);
-  const extra = snapshot.git ? [] : ["."];
-  const before = snapshot.git ? snapshot : await workingSnapshot(cwd, extra);
-  const head = snapshot.git
-    ? (await gitRun(cwd, ["rev-parse", "--verify", "HEAD"])).stdout.trim()
-    : "";
+
+  const amendedProtectedPaths = (): string[] =>
+    protectedLock ? [...protectedLock.amendedPaths].sort() : [];
+  const activeTaskScope = (): WriteScope | undefined => {
+    if (!taskScope) return undefined;
+    const amended = amendedProtectedPaths();
+    if (!amended.length) return taskScope;
+    const allow = [...new Set([...taskScope.allow, ...amended])];
+    const denyHotspots = taskScope.denyHotspots?.filter(
+      (rule) => !amended.some((path) => matchesScopePattern(rule, path)),
+    );
+    return {
+      allow,
+      ...(denyHotspots?.length ? { denyHotspots } : {}),
+    };
+  };
+  const activeWrites = (): string[] | undefined => {
+    if (!writes) return undefined;
+    const amended = amendedProtectedPaths();
+    return amended.length ? [...new Set([...writes, ...amended])] : writes;
+  };
+  const protection = () => {
+    const amended = amendedProtectedPaths();
+    const activeProtectedTests = protectedLock
+      ? Object.keys(protectedLock.files).filter(
+          (path) => !protectedLock.amendedPaths.has(path),
+        )
+      : [];
+    const concreteDenied = (taskScope?.denyHotspots ?? []).filter(
+      (p) =>
+        !hasGlobMeta(p) &&
+        !amended.some((path) => matchesScopePattern(p, path)),
+    );
+    return [
+      ...new Set([
+        ...links,
+        ...inputs.protected,
+        ...Object.keys(inherited),
+        ...activeProtectedTests,
+        ...concreteDenied,
+      ]),
+    ];
+  };
   const current = (base = before) =>
     workingSnapshot(cwd, [...extra, ...base.paths.keys()]);
   // A deleted tracked path is an explicit null, not an absent (clean) row.
@@ -150,7 +332,9 @@ export async function runEngineer(
       ? failure.paths
       : undefined;
   const boundaries = () => {
-    const allowed = conflictPaths() ?? writes;
+    const currentWrites = activeWrites();
+    const allowed =
+      conflictPaths() ?? (currentWrites?.length ? currentWrites : undefined);
     return { protected: protection(), ...(allowed ? { writes: allowed } : {}) };
   };
   let pending: Awaited<ReturnType<WorkflowVerifier["observe"]>> | undefined;
@@ -171,7 +355,7 @@ export async function runEngineer(
   };
   const saveBaseline = (record: RecordedBaseline) => {
     fixed = record;
-    if (!child) {
+    if (!scopedTask) {
       live.routing.acceptance = record;
       store.persist(
         store.path(live.run.id, "acceptance-baseline.json"),
@@ -182,17 +366,65 @@ export async function runEngineer(
   if (!previous) saveBaseline(fixed);
   const check = async (report: Report) => {
     await assertHead();
-    validateInputs(empty);
+    if (report.status === "spec_dispute") {
+      if (!report.dispute) {
+        throw new AcceptanceInputError(
+          "Provide structured dispute { kind, expected, observed, proposal } when status is spec_dispute.",
+        );
+      }
+      const outcome = await handleSpecDispute({
+        cwd,
+        taskId,
+        summary: report.summary,
+        dispute: report.dispute,
+        lock: protectedLock,
+        adjudicator:
+          job.specDisputeAdjudicator ?? verifier.specDisputeAdjudicator,
+        live,
+        store,
+        runner,
+      });
+      if (outcome.verdict === "amend-spec") {
+        throw new SpecDisputeAmendedError(
+          outcome.dispute,
+          outcome.feedback ?? "Spec amendment approved.",
+        );
+      }
+      throw new SpecDisputeFeedbackError(
+        outcome.dispute,
+        outcome.feedback ?? "Spec dispute rejected (uphold-spec).",
+      );
+    }
     const conflict = conflictPaths();
     // A cherry-pick already staged the nonconflicting parts of this delivery.
     // Only reconciliation has a local origin. Ordinary repairs must still see
     // every edit made before the crash, including changes made before the first report.
     const files = await delta(conflict ? conflictStart : before);
+    const currentScope = activeTaskScope();
+    const currentWrites = activeWrites();
+    if (currentScope && !conflict) {
+      const scopeResult = await verifyWriteScope(
+        cwd,
+        baseOid ?? "HEAD",
+        currentScope,
+        {
+          ignoredUntracked: links,
+          ...(!snapshot.git || !baseOid ? { changedPathsOverride: files } : {}),
+        },
+      );
+      scopeTracker.assertOrRecord(taskId, scopeResult, live);
+    }
+    if (protectedLock) {
+      await assertProtectedTests(cwd, protectedLock);
+    }
+    validateInputs(empty);
     const outside = files.filter(
       (path) =>
         !workflowBoundary(path) ||
         workflowCovers(links, path) ||
-        (writes && !workflowCovers(writes, path)) ||
+        (!currentScope &&
+          currentWrites &&
+          !workflowCovers(currentWrites, path)) ||
         (conflict && !conflict.includes(path)),
     );
     if (outside.length)
@@ -201,7 +433,9 @@ export async function runEngineer(
       );
     for (const file of files) changed.add(file);
     const scope =
-      writes ?? [...new Set([...(live.run.scope ?? []), ...changed])].sort();
+      currentWrites && currentWrites.length
+        ? currentWrites
+        : [...new Set([...(live.run.scope ?? []), ...changed])].sort();
     const scopeBytes = scopeEncodedBytes(scope);
     if (
       scope.length > WORKFLOW_LIMITS.scope ||
@@ -211,7 +445,7 @@ export async function runEngineer(
         "invalid",
         `Observed change scope (${scope.length} files, ${scopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes); actual edits are preserved without declaring completion.`,
       );
-    if (!child) live.run.scope = scope;
+    if (!scopedTask) live.run.scope = scope;
     const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
     const identity = canonicalJson([
       source,
@@ -258,7 +492,20 @@ export async function runEngineer(
     for (const path of changed) live.delivered.add(path);
     runner.checkpoint(live, `${taskId}-submitted`, report.summary);
     try {
-      if (child) {
+      if (job.task?.acceptance?.greenCriteria?.command) {
+        const green = await evaluateGreenCriteria(
+          cwd,
+          job.task.acceptance,
+          runnerCommandExecutor(store, runner, live, cwd),
+        );
+        if (!green.ok) {
+          throw new AttemptFailure(
+            `Green criteria failed: ${green.failures.join("; ")}`,
+            green.stepId ? [green.stepId] : [],
+          );
+        }
+      }
+      if (scopedTask) {
         const steps = await runDeclaredTests(
           store,
           runner,
@@ -269,8 +516,15 @@ export async function runEngineer(
           source,
           fixed,
         );
-        const fast = plan.checks.filter((c) => c.tier !== "heavy");
-        const gates = steps.length ? [] : fast.length ? fast : plan.checks;
+        // Filter out `integration-only` checks during child worktree verification;
+        // Phase 2 integration / final `verifier.ts` executes all checks.
+        const eligibleChecks = child
+          ? plan.checks.filter((c) => c.scope !== "integration-only")
+          : plan.checks;
+        const fast = eligibleChecks.filter(
+          (c) => c.tier !== "heavy" && c.tier !== "integration",
+        );
+        const gates = steps.length ? [] : fast.length ? fast : eligibleChecks;
         if (
           gates.length &&
           (await runner.checks(live, cwd, plan, false, steps, {
@@ -287,15 +541,17 @@ export async function runEngineer(
             "Assignment checks failed",
             steps.filter((s) => s.status === "failed").map((s) => s.id),
           );
-        assertAcceptanceSteps(
-          live,
-          live,
-          source,
-          steps,
-          gates,
-          plan.testFiles || plan.testFile ? fixed.tests : [],
-          fixed,
-        );
+        if (steps.length || gates.length) {
+          assertAcceptanceSteps(
+            live,
+            live,
+            source,
+            steps,
+            gates,
+            plan.testFiles || plan.testFile ? fixed.tests : [],
+            fixed,
+          );
+        }
         if (
           source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal))
         )
@@ -323,8 +579,9 @@ export async function runEngineer(
   for (;;) {
     store.assertRunning(live);
     if (failure) {
-      if (failure instanceof AttemptFailure) claimRepair(live, failure);
-      if (!child) {
+      if (failure instanceof AttemptFailure && !job.verifierRepair)
+        claimRepair(live, failure);
+      if (!scopedTask) {
         live.run.phase = "recovering";
         live.run.revision = (live.run.revision ?? 0) + 1;
       }
@@ -333,7 +590,7 @@ export async function runEngineer(
       saveBaseline(unpinned(fixed));
       validateInputs(empty);
     }
-    const id = failure && !child ? `repair-${live.run.revision}` : taskId;
+    const id = failure && !scopedTask ? `repair-${live.run.revision}` : taskId;
     const evidence =
       failure instanceof AttemptFailure
         ? runner.evidence(
@@ -378,7 +635,7 @@ export async function runEngineer(
         snapshotChanges(checkedPaths, closedPaths).length
       )
         throw new ContractError("stale");
-      if (child) {
+      if (scopedTask) {
         if (
           value.source !==
           (await sourceIdentityAsync(cwd, value.scope, live.abort.signal))
@@ -400,17 +657,22 @@ export async function runEngineer(
         `${id}-verified`,
         "Checks passed and source identity confirmed after Engineer shutdown.",
       );
-      return { ...value, summary };
+      const amended = amendedProtectedPaths();
+      return {
+        ...value,
+        summary,
+        ...(amended.length ? { amendedPaths: amended } : {}),
+      };
     } catch (error) {
       store.assertRunning(live);
-      if (!child && error instanceof ConflictRepair) {
+      if (!scopedTask && error instanceof ConflictRepair) {
         // A moved target is independent of how this Engineer was launched.
         failure = error;
         continue;
       }
       const retryable =
         error instanceof EngineerCrashed ||
-        (!child && error instanceof EngineerExhausted);
+        (!scopedTask && error instanceof EngineerExhausted);
       // Any repair (local, integration or conflict) already has its one launch.
       if (failure || !retryable || live.landing.branchOnly) throw error;
       failure = error;

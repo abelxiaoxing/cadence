@@ -12,6 +12,7 @@ import type { WorkflowStore } from "./store.ts";
 import type { Live } from "./types.ts";
 
 export const MAX_WARM_FEEDBACK_ROUNDS = 4;
+export const MAX_SPEC_AMENDMENT_ROUNDS = 4;
 export class EngineerExhausted extends Error {}
 export class EngineerCrashed extends Error {}
 export type Report = NonNullable<ReturnType<typeof implementationReport>>;
@@ -56,6 +57,7 @@ export class EngineerSession {
     const initial = { prompt, ...boundaries() };
     const seen = new Map<string, number>();
     let rounds = 0;
+    let exemptRounds = 0;
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
     const checkpoint = async (
@@ -69,7 +71,7 @@ export class EngineerSession {
         const report = implementationReport(text, secrets);
         if (!report)
           throw new AcceptanceInputError(
-            "Report a summary and status completed or blocked.",
+            "Report a summary and status completed, blocked or spec_dispute.",
           );
         if (report.status === "blocked")
           throw new Error("Engineer blocked: " + report.summary);
@@ -101,26 +103,47 @@ export class EngineerSession {
           8192,
           secrets,
         );
-        const key = failureKey(
-          error.message + " " + steps.map((s) => s.text).join(" "),
-        );
-        const repeats = (seen.get(key) ?? 0) + 1;
-        seen.set(key, repeats);
-        const record = runner.checkpoint(
-          live,
-          `${id}-feedback`,
-          diagnostic,
-          true,
-        );
-        if (++rounds >= MAX_WARM_FEEDBACK_ROUNDS || repeats >= 3) {
-          failure = {
-            error: new EngineerExhausted(
-              `Feedback stopped at ${record.id}: ${diagnostic}`,
-            ),
-          };
-          return null;
+        const exempt =
+          (error as { countTowardFeedbackLimit?: boolean })
+            .countTowardFeedbackLimit === false;
+        if (exempt) {
+          const record = runner.checkpoint(
+            live,
+            `${id}-feedback`,
+            diagnostic,
+            false,
+          );
+          if (++exemptRounds > MAX_SPEC_AMENDMENT_ROUNDS) {
+            failure = {
+              error: new EngineerExhausted(
+                `Feedback stopped at ${record.id}: exceeded ${MAX_SPEC_AMENDMENT_ROUNDS} spec-amendment rounds. ${diagnostic}`,
+              ),
+            };
+            return null;
+          }
+          feedback = `${diagnostic}\nApply the authorized change in this checkout and submit cadence_report with status "completed" for full verification.`;
+        } else {
+          const key = failureKey(
+            error.message + " " + steps.map((s) => s.text).join(" "),
+          );
+          const repeats = (seen.get(key) ?? 0) + 1;
+          seen.set(key, repeats);
+          const record = runner.checkpoint(
+            live,
+            `${id}-feedback`,
+            diagnostic,
+            true,
+          );
+          if (++rounds >= MAX_WARM_FEEDBACK_ROUNDS || repeats >= 3) {
+            failure = {
+              error: new EngineerExhausted(
+                `Feedback stopped at ${record.id}: ${diagnostic}`,
+              ),
+            };
+            return null;
+          }
+          feedback = `Owner feedback ${rounds}/${MAX_WARM_FEEDBACK_ROUNDS}: ${diagnostic}\nCorrect the problem in this checkout and report again. Do not repeat unchanged work.`;
         }
-        feedback = `Owner feedback ${rounds}/${MAX_WARM_FEEDBACK_ROUNDS}: ${diagnostic}\nCorrect the problem in this checkout and report again. Do not repeat unchanged work.`;
       }
       const scope = boundaries();
       if (initial.writes && !scope.writes)

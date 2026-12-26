@@ -1,10 +1,89 @@
 /** One readonly planning worker lifetime. Only failed submissions spend a correction;
  * source inspection and SDK model-request retries are not planning attempts. */
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { EpicLedger, GoalContract } from "./service/contracts/epic.ts";
+import type { WorkflowPlan } from "./service/contracts/workflow.ts";
 import { diagnosticText } from "./verification-diagnostics.ts";
 
 export const ROUTE_REFUSALS = { consecutive: 3, total: 8 } as const;
 export const ROUTE_INPUT_BYTES = 65536;
+
+export interface WaveRoutePromptInput {
+  plan: WorkflowPlan;
+  reserved: readonly string[];
+  head?: string;
+  branch?: string;
+  contract?: GoalContract;
+  epic?: EpicLedger;
+}
+
+/** Build a fresh clean-context wave route-planning prompt combining the Goal
+ * Contract, structured Epic/Wave progress ledger (never prior verbose chat
+ * transcripts), current repository HEAD state, and 3-stage DAG / writeScope /
+ * Red-Green / protectedTestPaths instructions. */
+export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
+  const { plan, reserved, head, branch, epic } = input;
+  const contract = input.contract ?? epic?.contract ?? plan.contract;
+  const lines: string[] = [
+    "Plan the execution route for this approved delivery agreement in a fresh clean context.",
+    "Include test, fixture and document paths in each task's write scope. Use `after` for actual dependencies. A single cohesive task is fine when parallelism is unnecessary.",
+  ];
+
+  if (contract || epic) {
+    lines.push(
+      "Structure multi-task waves into up to 3 strict stages (`stage` defaults to 1 when omitted):",
+      "- `stage: 0` (optional serial contract/skeleton): shared types, schemas, interfaces or stubs; runs sequentially and integrates onto the checkpoint before any Stage 1 task starts.",
+      "- `stage: 1` (parallel multi-worktree dev): 2..N tasks with pairwise-disjoint `writeScope.allow` running concurrently in isolated detached worktrees; place shared hotspot files (`README.md`, root configs, shared index/router registrations) in `denyHotspots` / route `hotspots`.",
+      "- `stage: 2` (optional serial integration): runs sequentially on the integration worktree after all Stage 1 tasks integrate to wire shared entrypoints and hotspot files.",
+      "For each task provide `writeScope: { allow, denyHotspots? }` and executable `acceptance: { redBaseline?, greenCriteria, protectedTestPaths? }` where applicable. List locked regression tests in `protectedTestPaths` (never modified by Builder without `spec_dispute`).",
+    );
+  }
+
+  const payload: Record<string, unknown> = {
+    ...(head ? { head } : {}),
+    ...(branch ? { branch } : {}),
+    areas: plan.areas,
+    documents: plan.documents,
+    checks: plan.checks,
+    testFile: plan.testFile,
+    testFiles: plan.testFiles,
+    reserved,
+  };
+
+  if (contract) {
+    payload.goalContract = {
+      goal: contract.goal,
+      contractDigest: contract.contractDigest,
+      delivery: contract.delivery,
+      installs: contract.installs,
+      milestones: contract.milestones,
+      nonGoals: contract.nonGoals,
+      limits: contract.limits,
+      spec: contract.spec.slice(0, 4096),
+    };
+  }
+
+  if (epic) {
+    const activeWave = epic.waves[epic.currentWave];
+    payload.progressLedger = {
+      epicId: epic.epicId,
+      targetBranch: epic.targetBranch,
+      currentWave: epic.currentWave,
+      activeMilestones: activeWave?.milestoneIds ?? [],
+      completedWaves: epic.waves
+        .filter((w) => w.status === "merged" || w.status === "done")
+        .map((w) => ({
+          index: w.index,
+          milestoneIds: w.milestoneIds,
+          status: w.status,
+          checkpointCommit: w.checkpointCommit,
+        })),
+    };
+  }
+
+  lines.push(JSON.stringify(payload));
+  return lines.join("\n");
+}
 
 export class RouteSession {
   private failures = 0;
