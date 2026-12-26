@@ -106,6 +106,7 @@
     "src/service/knowledge-store.ts",
     "src/service/workflow-git.ts",
     "src/service/workflow-derived.ts",
+    "src/service/workbench-files.ts",
     "src/service/workspace-git.ts",
     "src/tui-theme.ts",
     "src/tui-footer.ts",
