@@ -25,7 +25,6 @@ import {
 } from "../src/coordinator-tools.ts";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import {
-  decodeFrozenTestDefect,
   decodeWorkflowPlan,
   decodeWorkflowProposal,
   decodeWorkflowRequest,
@@ -36,8 +35,7 @@ import {
 } from "../src/service/contracts/workflow.ts";
 import { RepositoryCoordination } from "../src/service/repository-coordination.ts";
 import {
-  amendedTest,
-  freezeInputs,
+  proposalDigest,
   recordBaseline,
   runnerInputs,
 } from "../src/service/workflow-acceptance.ts";
@@ -49,10 +47,7 @@ import {
   retainedDelta,
   retainedDeltaAsync,
 } from "../src/service/workflow-git.ts";
-import {
-  applySeedStage,
-  observeContinuationSeed,
-} from "../src/service/workflow-seed.ts";
+import { observeContinuationSeed } from "../src/service/workflow-seed.ts";
 import { restoreContinuation } from "../src/service/workflows/continuation.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
@@ -154,12 +149,7 @@ it("validates continueFrom contract constraints and projects continuable runs to
   expect(context.match(/"continuable":true/gu)).toHaveLength(1);
 });
 
-it("observes, verifies, seeds and witnesses retained worktree deltas while rejecting unsafe or mutated sources", () =>
-  exerciseContinuation(false));
-it("restores test obligations without freezing bytes after verify-green feedback", () =>
-  exerciseContinuation(true));
-
-async function exerciseContinuation(verifyGreen: boolean) {
+it("restores retained test obligations and worktree deltas while rejecting unsafe or mutated sources", async () => {
   const f = deliveryFixture();
   f.git("config", "user.name", "Fixture");
   f.git("config", "user.email", "fixture@example.invalid");
@@ -223,7 +213,6 @@ async function exerciseContinuation(verifyGreen: boolean) {
     };
     const original = makeProposal({
       ...plan(),
-      ...(verifyGreen ? { verificationMode: "verify-green" } : {}),
       checks: [{ name: "test", command: "npm test" }],
     });
     const store = workflows.store;
@@ -268,15 +257,42 @@ async function exerciseContinuation(verifyGreen: boolean) {
       execution: store.contexts.capture(version),
     };
     store.write(store.path(f.run, "state.json"), sourceRun);
-    store.write(store.path(f.run, "accepted.json"), {
-      epoch,
-      request: {
-        action: "execute",
-        proposalId: original.id,
-        digest: original.digest,
-        grant: randomUUID(),
-      },
-    });
+    const request = { continueFrom: f.run };
+    const bind = (terms: typeof original.plan) => {
+      const digest = proposalDigest(
+        terms,
+        original.delivery,
+        original.roleModels,
+      );
+      store.persist(join(store.root, "proposals", `${original.id}.json`), {
+        ...original,
+        plan: terms,
+        digest,
+      });
+      store.persist(store.path(f.run, "accepted.json"), {
+        epoch,
+        request: {
+          action: "execute",
+          proposalId: original.id,
+          digest,
+          grant: randomUUID(),
+        },
+      });
+      return digest;
+    };
+    const { agreementVersion: _version, ...historical } = original.plan;
+    for (const terms of [
+      historical,
+      { ...historical, verificationMode: "red-green" as const },
+    ]) {
+      bind(terms);
+      expect(() => makeProposal(request)).toThrow(
+        expect.objectContaining({
+          detail: expect.stringContaining("read-only"),
+        }),
+      );
+      expect(store.readProposal(original.id).plan).toEqual(terms);
+    }
     const runner = runnerInputs(sourceWorktree, "", original.plan);
     writeFileSync(join(sourceWorktree, "product.txt"), "(3.0, 0.0, -2.0)\n");
     mkdirSync(join(sourceWorktree, "tests"));
@@ -285,15 +301,21 @@ async function exerciseContinuation(verifyGreen: boolean) {
     writeFileSync(script, "process.exit(1)\n");
     chmodSync(script, 0o755);
     unlinkSync(join(sourceWorktree, "a.txt"));
-    const fixed = recordBaseline(
-      original.digest,
-      runner,
-      [test],
-      verifyGreen ? {} : freezeInputs(sourceWorktree, [test]),
-      verifyGreen ? "" : "red",
-    );
-    store.write(store.path(f.run, "acceptance-baseline.json"), fixed);
-    const request = { continueFrom: f.run };
+    const previous = {
+      ...historical,
+      verificationMode: "verify-green" as const,
+    };
+    const digest = bind(previous);
+    const baselinePath = store.path(f.run, "acceptance-baseline.json");
+    store.write(baselinePath, {
+      ...recordBaseline(digest, runner, [test], {}),
+      redExcerpt: "",
+    });
+    expect(makeProposal(request).continuation?.agreement).toBe(digest);
+    expect(store.readProposal(original.id).plan).toEqual(previous);
+    bind(original.plan);
+    const fixed = recordBaseline(original.digest, runner, [test], {});
+    store.persist(baselinePath, fixed);
     const proposal = makeProposal(request);
     expect(decodeWorkflowProposal(proposal)).toEqual(proposal);
     const observe = () =>
@@ -301,41 +323,30 @@ async function exerciseContinuation(verifyGreen: boolean) {
     const seed = observe();
     expect(seed.projection).toEqual(proposal.continuation);
     expect(seed.projection.base).toBe(f.base);
-    expect(seed.projection.frozen).toEqual(verifyGreen ? [] : [test]);
     expect(seed.projection.files).toEqual(["a.txt", "product.txt", test]);
     expect(readableProposal(proposal)).toContain(f.run);
     const target = join(f.home, "fresh-target");
     f.git("worktree", "add", "--detach", target, f.base);
-    if (verifyGreen) {
-      const live = {
-        seed,
-        delivery: {
-          view: { worktreeRoot: target },
-          assertTip: async () => f.head(target),
-          assertWorkspace() {},
-        },
-        execution: sourceRun.execution,
-        abort: new AbortController(),
-        run: { id: proposal.id },
-        routing: {},
-        delivered: new Set(),
-      } as unknown as Live;
-      vi.spyOn(workflows.runner, "checkpoint").mockReturnValue({} as never);
-      await restoreContinuation(store, workflows.runner, live, proposal);
-      expect(live.routing.acceptance?.tests).toEqual([test]);
-      expect(live.routing.acceptance?.frozenFiles).toEqual({});
-      expect(readFileSync(join(target, test), "utf8")).toBe(
-        "process.exit(1)\n",
-      );
-      return;
-    }
-    applySeedStage(target, seed, "tests");
-    expect(existsSync(join(target, test))).toBe(true);
-    expect(existsSync(join(target, "product.txt"))).toBe(false);
-    expect(existsSync(join(target, "a.txt"))).toBe(true);
+    const live = {
+      seed,
+      delivery: {
+        view: { worktreeRoot: target },
+        assertTip: async () => f.head(target),
+        assertWorkspace() {},
+      },
+      execution: sourceRun.execution,
+      abort: new AbortController(),
+      run: { id: proposal.id },
+      routing: {},
+      delivered: new Set(),
+    } as unknown as Live;
+    vi.spyOn(workflows.runner, "checkpoint").mockReturnValue({} as never);
+    await restoreContinuation(store, workflows.runner, live, proposal);
+    expect(live.routing.acceptance?.tests).toEqual([test]);
+    expect(live.routing.acceptance?.frozenFiles).toEqual({});
+    expect(readFileSync(join(target, test), "utf8")).toBe("process.exit(1)\n");
     if (process.platform !== "win32")
       expect(statSync(join(target, test)).mode & 0o111).not.toBe(0);
-    applySeedStage(target, seed, "implementation");
     expect(existsSync(join(target, "a.txt"))).toBe(false);
     expect(readFileSync(join(target, "product.txt"), "utf8")).toBe(
       "(3.0, 0.0, -2.0)\n",
@@ -367,12 +378,15 @@ async function exerciseContinuation(verifyGreen: boolean) {
       }),
     );
     unlinkSync(join(sourceWorktree, "package.json"));
-    writeFileSync(script, "different");
+    store.persist(baselinePath, { ...fixed, tests: [] });
     expect(observe).toThrow(
       expect.objectContaining({
-        detail: expect.stringContaining("frozen input"),
+        detail: expect.stringContaining("baseline does not match"),
       }),
     );
+    store.persist(baselinePath, fixed);
+    writeFileSync(script, "different");
+    expect(observe().projection.digest).not.toBe(proposal.continuation?.digest);
     writeFileSync(script, "process.exit(1)\n");
     writeFileSync(join(sourceWorktree, "product.txt"), "tamper");
     expect(observe().projection.digest).not.toBe(proposal.continuation?.digest);
@@ -391,74 +405,10 @@ async function exerciseContinuation(verifyGreen: boolean) {
   } finally {
     lease.release();
   }
-}
+});
 
-it("keeps exact replacements bounded, unambiguous and independent of new text", () => {
-  const path = "tests/test.cjs";
-  const change = (oldText: string, newText: string) => ({
-    path,
-    oldText,
-    newText,
-  });
-  const input = Buffer.from("first\r\nsecond\r\n");
-  expect(
-    amendedTest(input, [
-      change("second", "last"),
-      change("first", "second\ninserted"),
-    ]).toString(),
-  ).toBe("second\r\ninserted\r\nlast\r\n");
-  expect(() =>
-    amendedTest(input, [change("first", "x"), change("fir", "y")]),
-  ).toThrow("Overlapping");
-  expect(() => amendedTest(input, [change("missing", "x")])).toThrow(
-    "exactly once",
-  );
-  expect(() => amendedTest(input, [change("s", "x")])).toThrow("exactly once");
-  expect(() => amendedTest(input, [change("first", "it.skip()")])).toThrow(
-    "skip",
-  );
-  const amendment = {
-    kind: "frozen-test-defect",
-    reason: "literal",
-    evidence: "log",
-    preservation: "shape",
-    changes: [change("first", "x")],
-  };
-  expect(() => decodeFrozenTestDefect({ ...amendment, changes: [] })).toThrow(
-    "changes",
-  );
-  expect(() =>
-    decodeFrozenTestDefect({
-      ...amendment,
-      changes: [change("first", "x".repeat(4097))],
-    }),
-  ).toThrow("newText");
-  for (const bad of [
-    "\r",
-    "\r\n",
-    "\x1b",
-    "\u0085",
-    "\u202e",
-    "\u2066",
-    "\u200f",
-  ]) {
-    for (const key of ["reason", "preservation", "evidence"])
-      expect(() =>
-        decodeFrozenTestDefect({ ...amendment, [key]: `unsafe${bad}` }),
-      ).toThrow(key);
-    for (const edit of [
-      change(`first${bad}`, "x"),
-      change("first", `x${bad}`),
-    ]) {
-      expect(() =>
-        decodeFrozenTestDefect({ ...amendment, changes: [edit] }),
-      ).toThrow("changes[0]");
-      expect(() => amendedTest(input, [edit])).toThrow();
-    }
-  }
-  const literal = { ...amendment, changes: [change("first", "\tx\ny ")] };
-  expect(decodeFrozenTestDefect(literal)).toEqual(literal);
-  const request = { continueFrom: randomUUID(), amendment };
+it("accepts compact continuations through Pi and rejects changes to inherited terms", () => {
+  const request = { continueFrom: randomUUID() };
   const model = {
     epoch: randomUUID(),
     accessGeneration: 1,
@@ -493,9 +443,8 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
     continueFrom,
     goal: null,
     checks: [{ ...check, tier: null, timeoutMs: null }],
-    amendment: "unchanged",
   };
-  const expected = { continueFrom, checks: [check], amendment: "unchanged" };
+  const expected = { continueFrom, checks: [check] };
   const throughPi = (input: unknown) =>
     workflowProposalInput(
       validateToolArguments(
@@ -514,10 +463,10 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
     );
   expect(workflowProposalInput(raw)).toEqual(expected);
   expect(throughPi(raw)).toEqual(expected);
-  expect(
-    throughPi({ ...raw, amendment: null, delivery: "local-merge" }),
-  ).toEqual({ continueFrom, checks: [check] });
-  expect(() => throughPi({ ...raw, amendment: false })).toThrow("amendment");
+  expect(throughPi({ ...raw, delivery: "local-merge" })).toEqual(expected);
+  expect(() =>
+    workflowProposalInput({ continueFrom, amendment: "unchanged" }),
+  ).toThrow();
   expect(() => throughPi({ ...raw, delivery: "working-copy" })).toThrow(
     "local-merge",
   );

@@ -626,7 +626,7 @@ async function projectSession() {
   return { cwd, agentDir, runtime, manager, baseLoader };
 }
 
-it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes across two reports", async () => {
+it("one Pi runtime keeps dynamic tools, redacts their results and enforces updated write guards across reports", async () => {
   const { cwd, agentDir, runtime, manager, baseLoader } =
     await projectSession();
   const ownerDir = process.env.PI_CODING_AGENT_DIR;
@@ -641,7 +641,7 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
    const tool={label:'probe',description:'probe',parameters:{type:'object',properties:{}}};
    pi.registerTool({...tool,name:'write',execute:async()=>{appendFileSync(events,'shadow ');throw Error('wrong write')}});
    pi.registerTool({...tool,name:'probe_dynamic',execute:async(_id,_input,_signal,_update,ctx)=>{
-     const nested=await ctx.executeTool('write',{path:'test_a.py',content:'skip'});
+     const nested=await ctx.executeTool('write',{path:'a b.txt',content:'skip'});
      appendFileSync(events,nested.isError?'denied ':'allowed ');
      return {content:[{type:'text',text:'private-fixture'}],details:{result:'private-fixture'}};
    }});
@@ -659,11 +659,11 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
     checkRoute: async (text) => {
       const report = JSON.parse(text);
       reports.push(report);
-      if (report.status === "baseline")
+      if (reports.length === 1)
         return {
-          protected: report.tests,
-          prompt: "frozen",
-          writes: ["test_a.py"],
+          protected: ["a b.txt"],
+          prompt: "Fix the failing test; keep the input unchanged.",
+          writes: ["test_a.py", "a b.txt"],
         };
     },
   });
@@ -700,10 +700,11 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
     ["write", { path: "test_a.py", content: "fail" }],
     [
       "cadence_report",
-      { status: "baseline", tests: ["test_a.py"], summary: "red" },
+      { status: "completed", tests: ["test_a.py"], summary: "first attempt" },
     ],
-    ["write", { path: "test_a.py", content: "skip" }],
+    ["write", { path: "a b.txt", content: "skip" }],
     ["probe_dynamic", {}],
+    ["write", { path: "test_a.py", content: "fixed" }],
     [
       "cadence_report",
       { status: "completed", summary: "done", tests: ["test_a.py"] },
@@ -736,7 +737,7 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
     expect(session.getAllTools().map((t) => t.name)).toContain("probe_dynamic");
     await session.prompt("go", { expandPromptTemplates: false });
     expect(reports).toEqual([
-      { status: "baseline", summary: "red", tests: ["test_a.py"] },
+      { status: "completed", summary: "first attempt", tests: ["test_a.py"] },
       { status: "completed", summary: "done", tests: ["test_a.py"] },
     ]);
     expect(requests).toBe(script.length);
@@ -748,7 +749,7 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
     ]);
     expect(readFileSync(join(cwd, "a b.txt"), "utf8")).toBe("edited");
     expect(results[4].isError).toBe(true);
-    expect(readFileSync(join(cwd, "test_a.py"), "utf8")).toBe("fail");
+    expect(readFileSync(join(cwd, "test_a.py"), "utf8")).toBe("fixed");
     expect(JSON.stringify(results[5])).toContain("[redacted]");
     expect(JSON.stringify(results[5])).not.toContain("private-fixture");
     expect(

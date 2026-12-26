@@ -38,7 +38,6 @@ async function member(
     runnerInputs(f.cwd, "", f.proposal.plan),
     [],
     freezeInputs(f.cwd, [input]),
-    "",
   );
   writeFileSync(join(f.cwd, file), name + " delivered\n");
   if (extra) writeFileSync(join(f.cwd, extra), "new fixture\n");

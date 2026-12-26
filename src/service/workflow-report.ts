@@ -1,6 +1,6 @@
 import { diagnosticText } from "../verification-diagnostics.ts";
 import type { CaptureFrame } from "../worker-public.ts";
-import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
+import { sanitizeText } from "../worker-redaction.ts";
 import {
   canonicalJson,
   closed,
@@ -9,10 +9,6 @@ import {
   text,
 } from "./contracts/core.ts";
 import type { ChatTurn } from "./contracts/workbench.ts";
-import {
-  decodeFrozenTestDefect,
-  type FrozenTestDefect,
-} from "./contracts/workflow.ts";
 import { TurnCapture } from "./turn-capture.ts";
 
 export const TRANSCRIPT_PAGE_BYTES = 192 * 1024;
@@ -25,10 +21,9 @@ export function implementationReport(
   reply: string,
   secrets: readonly string[] = [],
 ): {
-  status: "completed" | "blocked" | "baseline";
+  status: "completed" | "blocked";
   summary: string;
   tests?: string[];
-  defect?: FrozenTestDefect;
 } | null {
   try {
     return decodeAssignmentReport(parseWireJson(reply, 16384), secrets);
@@ -38,9 +33,7 @@ export function implementationReport(
 }
 
 /** Use the same projection for Pi tool results, owner checkpoints and retained
- * submissions. In red-green mode the owner ignores completion tests and keeps
- * frozen baseline authority; in verify-green mode completion tests name the
- * changed executable test files for owner verification. */
+ * submissions. Completion tests name changed executable files for owner verification. */
 export function decodeAssignmentReport(
   raw: unknown,
   secrets: readonly string[] = [],
@@ -50,17 +43,16 @@ export function decodeAssignmentReport(
     fields = closed(raw, [
       "status",
       "summary",
-      ...(Object.hasOwn(raw ?? {}, "defect") ? ["defect"] : []),
       ...(Object.hasOwn(raw ?? {}, "tests") ? ["tests"] : []),
     ]);
   } catch {
     throw new Error(
-      "Invalid assignment report: provide status, summary and optional tests or defect",
+      "Invalid assignment report: provide status, summary and optional tests",
     );
   }
   const { status } = fields;
-  if (status !== "baseline" && status !== "completed" && status !== "blocked")
-    throw new Error("status: use baseline, completed or blocked");
+  if (status !== "completed" && status !== "blocked")
+    throw new Error("status: use completed or blocked");
   let summary: string;
   try {
     summary = text(
@@ -70,14 +62,6 @@ export function decodeAssignmentReport(
     );
   } catch {
     throw new Error("summary: provide non-empty text of at most 8192 bytes");
-  }
-  if (fields.defect !== undefined) {
-    if (status !== "blocked" || fields.tests !== undefined)
-      throw new Error("defect: only for blocked, without tests");
-    const defect = decodeFrozenTestDefect(fields.defect);
-    if (sanitizeData(defect, secrets) !== canonicalJson(defect))
-      throw new Error("defect: cannot include protected text");
-    return { status, summary, defect } as const;
   }
   let tests: string[] = [];
   if (fields.tests !== undefined) {
@@ -89,17 +73,10 @@ export function decodeAssignmentReport(
       );
     }
   }
-  if (status === "blocked") return { status, summary } as const;
-  if (status === "completed") {
-    if (!tests.length) return { status, summary } as const;
-    if (new Set(tests).size !== tests.length)
-      throw new Error("tests: list each changed test file once");
-    if (tests.some((path) => sanitizeText(path, secrets) !== path))
-      throw new Error("tests: cannot include protected text");
-    return { status, summary, tests } as const;
-  }
-  if (!tests.length || new Set(tests).size !== tests.length)
-    throw new Error("tests: list each changed test file once for baseline");
+  if (status === "blocked" || !tests.length)
+    return { status, summary } as const;
+  if (new Set(tests).size !== tests.length)
+    throw new Error("tests: list each changed test file once");
   if (tests.some((path) => sanitizeText(path, secrets) !== path))
     throw new Error("tests: cannot include protected text");
   return { status, summary, tests } as const;

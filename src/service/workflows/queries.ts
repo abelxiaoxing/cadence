@@ -14,13 +14,14 @@ import { ContractError, canonicalJson, decodeId } from "../contracts/core.ts";
 import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import type { WorkbenchResult } from "../contracts/workbench.ts";
 import {
+  currentAgreementTerms,
   type DeliveryPlacement,
+  decodeContinuationInput,
   decodeDeliveryObservation,
   decodeWorkflowPlan,
   deliveryOutcomes,
-  effectiveVerificationMode,
-  type FrozenTestDefect,
   type ProposalInput,
+  WORKFLOW_LIMITS,
   WorkflowInputError,
   type WorkflowPlan,
   type WorkflowProposal,
@@ -55,7 +56,6 @@ import {
 import {
   type ObservedSeed,
   observeContinuationSeed,
-  selectAmendment,
   sourceAgreement,
 } from "../workflow-seed.ts";
 import type { WorkflowMerge } from "./merge.ts";
@@ -91,7 +91,7 @@ function executablePlanFields(plan: ProposalInput): Record<string, unknown> {
 
 /** Reject any known secret, control char, URL credential or sensitive key
  * anywhere in an agreement, and reject any heuristic match in executable/bound
- * fields so commands, paths, amendments and policies are never silently altered. */
+ * fields so commands, paths and policies are never silently altered. */
 function assertAgreementClean(
   plan: ProposalInput,
   secrets: readonly string[],
@@ -123,20 +123,8 @@ function assertProposalClean(
 }
 
 function assertExecutableAcceptance(plan: WorkflowPlan) {
-  const outcomes = deliveryOutcomes(plan);
   if (
-    effectiveVerificationMode(plan) === "red-green" &&
-    outcomes.some((row) => row.kind === "behavior") &&
-    !plan.testFile &&
-    !plan.testFiles &&
-    !plan.checks.some((c) => c.tier !== "heavy")
-  )
-    throw new WorkflowRefusal(
-      "invalid",
-      "checks: red-green behavior requires an approved fast check or a project testFile or testFiles command.",
-    );
-  if (
-    outcomes.some((row) => row.kind === "preserve") &&
+    deliveryOutcomes(plan).some((row) => row.kind === "preserve") &&
     !plan.baselineChecks.length
   )
     throw new WorkflowRefusal(
@@ -193,12 +181,7 @@ export class WorkflowQueries {
     });
   }
 
-  private observation(
-    plan: WorkflowPlan,
-    runtime: WorkerRuntime,
-    cwd: string,
-    amendment?: FrozenTestDefect,
-  ) {
+  private observation(plan: WorkflowPlan, runtime: WorkerRuntime, cwd: string) {
     if (plan.delivery === "local-merge") {
       const root = this.store.cwd
         .replaceAll("\\", "/")
@@ -242,7 +225,7 @@ export class WorkflowQueries {
     const delivery = plan.delivery === "local-merge" ? placement() : undefined;
     const seed =
       plan.continueFrom && delivery
-        ? observeContinuationSeed(this.store, plan, delivery, cwd, amendment)
+        ? observeContinuationSeed(this.store, plan, delivery, cwd)
         : undefined;
     const continuation = seed?.projection;
     return {
@@ -278,33 +261,25 @@ export class WorkflowQueries {
     model: ChoiceVersion,
   ) {
     this.store.floor();
-    let amendment: FrozenTestDefect | undefined;
     const secrets = this.store.secrets();
     let input: WorkflowPlan;
     if ("goal" in request) input = request;
     else {
-      const original = sourceAgreement(
-        this.store,
-        decodeId(request.continueFrom),
-      ).plan;
+      const { continueFrom, checks } = decodeContinuationInput(request);
+      const original = sourceAgreement(this.store, continueFrom).plan;
       const {
+        agreementVersion: _version,
         runnerInputs: _runner,
         testFile: _file,
         testFiles: _batch,
         ...terms
-      } = original;
+      } = currentAgreementTerms(original);
       input = {
         ...terms,
-        continueFrom: request.continueFrom,
-        checks: [...terms.checks, ...(request.checks ?? [])],
+        continueFrom,
+        checks: [...terms.checks, ...(checks ?? [])],
       };
     }
-    if (input.continueFrom)
-      amendment = selectAmendment(
-        this.store,
-        input.continueFrom,
-        "goal" in request ? undefined : request.amendment,
-      );
     assertAgreementClean(input, secrets);
     const inputPlan = decodeWorkflowPlan(input);
     const checks = projectChecks(this.store.cwd, inputPlan.checks);
@@ -369,19 +344,19 @@ export class WorkflowQueries {
       sanitized.build === undefined
         ? this.withDerived(sanitized, secrets)
         : sanitized;
-    const plan: WorkflowPlan =
-      built.links === undefined
-        ? {
-            ...built,
-            links:
-              built.delivery === "local-merge" && !built.policy?.installs
-                ? discoverManagedLinks(
-                    this.store.cwd,
-                    workflowWrites(built),
-                  ).filter((l) => sanitizeText(l.path, secrets) === l.path)
-                : [],
-          }
-        : built;
+    const plan: WorkflowProposal["plan"] = {
+      ...built,
+      agreementVersion: 1,
+      links:
+        built.links ??
+        (built.delivery === "local-merge" && !built.policy?.installs
+          ? discoverManagedLinks(this.store.cwd, workflowWrites(built)).filter(
+              (l) => sanitizeText(l.path, secrets) === l.path,
+            )
+          : []),
+    };
+    // Owner-bound links and the schema marker must also fit the stored plan.
+    canonicalJson(plan, WORKFLOW_LIMITS.bytes);
     // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
     // no expansion, redirection or command may run before admission.
     if (process.platform !== "win32") {
@@ -415,7 +390,7 @@ export class WorkflowQueries {
     const runtime = unattendedRuntime(
       this.store.o.models.workerSettings(cwd, selected),
     );
-    const observed = this.observation(plan, runtime, cwd, amendment);
+    const observed = this.observation(plan, runtime, cwd);
     const { source, digest, delivery, continuation, seed } = observed;
     const roleModels = bindRoles(this.store);
     if (continuation && roleModels?.planning)

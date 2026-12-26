@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowPlan } from "../src/service/contracts/workflow.ts";
 import {
+  isHistoricalTestFirst,
   readableWorkflowPlan,
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
@@ -236,9 +237,10 @@ it("checks acceptance feasibility after project binding, before issuing the prop
       tier: "heavy" as const,
     };
     const behavior = { ...plan(), checks: [heavy] };
-    expect(() => publish(behavior)).toThrow(
-      expect.objectContaining({ detail: expect.stringContaining("checks:") }),
-    );
+    const admitted = publish(behavior).plan;
+    expect(admitted.checks).toEqual([heavy]);
+    expect(isHistoricalTestFirst(admitted)).toBe(false);
+    expect(admitted).not.toHaveProperty("verificationMode");
     const mixed = {
       ...plan(),
       outcomes: (["behavior", "preserve"] as const).map((kind) => ({
@@ -661,7 +663,6 @@ it("fails cleanly without owner quarantine when working-copy observed scope exce
         ...plan(),
         delivery: "working-copy",
         acceptanceKind: "command",
-        verificationMode: "verify-green",
         checks: [{ name: "ok", command: "true" }],
       },
       model: version,

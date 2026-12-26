@@ -55,9 +55,7 @@ export function continuationStatus(run: WorkflowRun) {
     ...(candidate && retained
       ? {
           preservedFiles: retained.files,
-          frozenFiles: retained.frozen,
           ...(retained.changes ? { changes: retained.changes } : {}),
-          ...(retained.suggestion ? { suggestion: retained.suggestion } : {}),
         }
       : {}),
     notice: candidate

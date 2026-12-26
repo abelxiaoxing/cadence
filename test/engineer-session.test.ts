@@ -12,7 +12,6 @@ import type { Live } from "../src/service/workflows/types.ts";
 const initial = "Implement";
 const unrestricted = () => ({ protected: [] });
 const completed = { status: "completed", summary: "done" };
-const baseline = { status: "baseline", summary: "red", tests: ["test_a.py"] };
 function fixture(reports: unknown[], retained: unknown = completed) {
   const turns: OwnerFeedback[] = [];
   const worker = vi.fn(async (...args: unknown[]) => {
@@ -59,22 +58,25 @@ function fixture(reports: unknown[], retained: unknown = completed) {
     live,
   };
 }
-it("keeps one original through baseline and two corrections, then joins it", async () => {
-  const f = fixture([baseline, completed, completed, completed]);
+it("keeps one original through two corrections, then joins it", async () => {
+  const f = fixture([completed, completed, completed]);
   let checks = 0;
   const result = await f.session.run(
     "engineer",
     initial,
-    () => ({ protected: ["config", "test_a.py"] }),
-    async (report) => {
-      if (report.status === "baseline") return;
+    () => ({ protected: ["config"] }),
+    async () => {
       if (++checks < 3) throw new AttemptFailure("wrong answer", []);
       return "source";
     },
   );
   expect(result.value).toBe("source");
   expect(f.runner.worker).toHaveBeenCalledTimes(1);
-  expect(f.turns[0]).toMatchObject({ protected: ["config", "test_a.py"] });
+  expect(f.turns).toEqual([
+    { protected: ["config"], prompt: expect.stringContaining("wrong answer") },
+    { protected: ["config"], prompt: expect.stringContaining("wrong answer") },
+    null,
+  ]);
   expect(f.runner.checkpoint).toHaveBeenCalledTimes(2);
 });
 it("bounds feedback and never cites a running launch as failed evidence", async () => {

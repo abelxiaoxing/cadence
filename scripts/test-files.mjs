@@ -6,26 +6,6 @@ import { basename, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import cleanupTempRun, { runDir } from "../test/cleanup-temp.ts";
 
-function missingLocal(error) {
-  const match =
-    /Cannot find (?:module|package) ['"](\.\.?\/[^'"]+)['"] imported from ['"]?([^'"\n]+?)['"]?$/u.exec(
-      error.message ?? "",
-    );
-  if (
-    !match ||
-    !["ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"].includes(error.code)
-  )
-    return false;
-  const importer = resolve(match[2]);
-  const target = resolve(importer, "..", match[1]);
-  return (
-    [importer, target].every(
-      (p) => !relative(process.cwd(), p).startsWith(".."),
-    ) &&
-    existsSync(importer) &&
-    !existsSync(target)
-  );
-}
 function witness(file, target) {
   const passed = Array.from(target.children.allTests("passed")).length;
   const failed = Array.from(target.children.allTests("failed")).length;
@@ -34,16 +14,10 @@ function witness(file, target) {
     ...target.errors(),
     ...Array.from(target.children.allSuites()).flatMap((s) => s.errors()),
   ];
-  const missing =
-    !executed &&
-    target.state() === "failed" &&
-    errors.length > 0 &&
-    errors.every(missingLocal);
   if (
-    !missing &&
-    (errors.length ||
-      !executed ||
-      target.state() !== (failed ? "failed" : "passed"))
+    errors.length ||
+    !executed ||
+    target.state() !== (failed ? "failed" : "passed")
   )
     throw Error(`Cannot attest test results for ${file}`);
   return {
@@ -53,7 +27,6 @@ function witness(file, target) {
     passed,
     failed,
     durationMs: Math.round(target.diagnostic().duration),
-    ...(missing ? { failureKind: "missing-local-module" } : {}),
   };
 }
 async function group(config, files) {
@@ -84,10 +57,7 @@ async function group(config, files) {
           throw Error("Missing or duplicate test module");
         return witness(file, target);
       });
-      if (
-        process.exitCode &&
-        !rows.some((row) => row.failed || row.failureKind)
-      )
+      if (process.exitCode && !rows.some((row) => row.failed))
         throw Error("Unexpected Vitest failure");
       return rows;
     } finally {

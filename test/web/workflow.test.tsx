@@ -1763,7 +1763,7 @@ it("offers only a draft for retained work, never for uncertain or applied work",
     steps: [],
     status: "failed",
     phase: "finished",
-    retained: { digest: "d".repeat(64), files: 7, frozen: 2 },
+    retained: { digest: "d".repeat(64), files: 7 },
   });
   const discuss = vi.fn();
   const draw = () =>
@@ -1775,6 +1775,9 @@ it("offers only a draft for retained work, never for uncertain or applied work",
   expect(draw()).toContain("起草接力请求");
   expect(draw()).toContain("保留了 7 个文件");
   expect(discuss).not.toHaveBeenCalled();
+  failed.retained!.frozen = 2;
+  expect(draw()).not.toContain("起草接力请求");
+  delete failed.retained!.frozen;
   failed.status = "unknown";
   expect(draw()).not.toContain("起草接力请求");
   failed.status = "canceled";

@@ -53,20 +53,16 @@ function workers(
       runner.finishStep(live, step, failed);
       return { step, result: failed, cleanCrash: true, report: null };
     }
-    const report = { status: "completed" as const, summary: "done" };
+    const done = { status: "completed" as const, summary: "done" };
+    let report: typeof done & { tests?: string[] } = done;
     await act({
       root,
       id,
       turn: initial!,
-      send: (test) =>
-        submit!(
-          JSON.stringify(
-            test
-              ? { status: "baseline", tests: [test], summary: "red" }
-              : report,
-          ),
-          [],
-        ),
+      send: (test) => {
+        report = test ? { ...done, tests: [test] } : done;
+        return submit!(JSON.stringify(report), []);
+      },
     });
     runner.finishStep(live, step, result, undefined, report);
     return { step, result, report };
@@ -96,18 +92,15 @@ it.each([false, true])(
       async ({ root, turn, send }) => {
         if (!f.live.landing.merging) {
           put(root, "a.test.mjs", regression);
-          expect(await send("a.test.mjs")).toMatchObject({
-            protected: expect.arrayContaining(["a.test.mjs"]),
-          });
           put(root, "a.txt", "implemented");
           put(root, "b.txt", "second");
           put(r.root, "a.txt", "advanced");
           r.git("commit", "-qam", "advance");
-          expect(await send()).toBeNull();
+          expect(await send("a.test.mjs")).toBeNull();
           return;
         }
         expect(turn.writes).toEqual(["a.txt"]);
-        expect(turn.protected).toContain("a.test.mjs");
+        expect(turn.protected).not.toContain("a.test.mjs");
         put(root, "a.txt", "advanced and implemented");
         put(root, "b.txt", "outside");
         expect(await send()).toMatchObject({
@@ -121,6 +114,7 @@ it.each([false, true])(
         expect(feedback).not.toHaveProperty("writes");
         expect(f.live.landing.merging).toBeUndefined();
         put(root, "b.txt", "compatible");
+        put(root, "a.test.mjs", regression + "\n// compatible with upstream");
         expect(await send()).toBeNull();
       },
       crash ? "engineer" : undefined,
@@ -129,6 +123,10 @@ it.each([false, true])(
     expect(launches.length).toBe(crash ? 3 : 2);
     expect(f.live.run.mergedCommit).toBe(r.git("rev-parse", "HEAD"));
     expect(r.git("show", "HEAD:b.txt")).toBe("compatible");
+    expect(r.git("show", "HEAD:a.test.mjs")).toContain(
+      "compatible with upstream",
+    );
+    expect(f.view.acceptance?.testFileCount).toBe(1);
   },
 );
 
@@ -170,10 +168,9 @@ it.each(["first", "land", "auto", "failed verification"])(
     if (mode === "land") f.hooks.verified = move;
     const launched = workers(f, async ({ root, send }) => {
       put(root, name, original + "\n" + regression);
-      await send(name);
       put(root, "a.txt", "implemented");
       if (mode !== "land") move();
-      await send();
+      await send(name);
     });
     const run = f.engine.implement(f.live, f.proposal);
     if (mode === "failed verification") {
@@ -271,11 +268,8 @@ it("a dependent inherits frozen bytes, catches shell changes and survives a loca
         test,
         first ? regression : regression.replace("a.txt", "b.txt"),
       );
-      expect(await send(test)).toMatchObject({
-        protected: expect.arrayContaining([file, test]),
-      });
       put(root, first ? "a.txt" : "b.txt", "implemented");
-      expect(await send()).toBeNull();
+      expect(await send(test)).toBeNull();
     },
     "b",
   );
@@ -341,11 +335,8 @@ it("binds frozen inputs to the actual fork even while an integrated sibling is s
       }
       const file = `${id}.test`;
       put(root, file, "implemented");
-      expect(await send(file)).toMatchObject({
-        protected: expect.arrayContaining([file]),
-      });
       put(root, `${id}.txt`, "implemented");
-      expect(await send()).toBeNull();
+      expect(await send(file)).toBeNull();
     },
     "b",
   );

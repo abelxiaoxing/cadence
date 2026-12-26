@@ -92,7 +92,6 @@ function fixture(tasks: WorkflowTask[], fail?: string) {
           runnerInputs(tree, "", proposal.plan),
           [],
           {},
-          "",
         ),
       };
     });

@@ -251,19 +251,16 @@ export class WorkflowPlanner {
       await Promise.allSettled([...running.values()]);
     }
     if (failure) throw failure.error;
-    const tests = new Set<string>(),
-      red: string[] = [];
+    const tests = new Set<string>();
     for (const { id } of tasks) {
       const { fixed } = done.get(id)!;
       for (const file of fixed.tests) tests.add(file);
-      if (fixed.redExcerpt) red.push(fixed.redExcerpt);
     }
     live.routing.acceptance = recordBaseline(
       p.digest,
       runner,
       [...tests],
       integrated.frozen,
-      diagnosticText(red.join("\n"), 4096, this.store.secrets()),
     );
     assertBaseline(this.store, live, cwd, p);
     this.store.write(

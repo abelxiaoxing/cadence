@@ -43,7 +43,7 @@ Anchors: `src/service/workflows/merge.ts#twin`, `src/service/workflows/merge.ts#
 `settleMerge` gives a fresh Engineer the actual conflicting paths, the branch history and Git markers.
 Do not stage unresolved markers or introduce another planning cycle.
 Only while markers are outstanding, authorize the conflict paths and compare against the immediate replay snapshot, not against the initial task delta.
-Ordinary repair retains that original delta even before the red witness.
+Ordinary repair retains the original task delta.
 A conflict or automatic merge that changes fixed inputs is not editable.
 Before the first acceptance only, the owner may restore the exact private seal and verify it through normal Finalize for branch-only delivery.
 If the replay cannot be completed, preserve the last accepted candidate on the task branch.

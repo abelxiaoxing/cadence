@@ -89,6 +89,7 @@ export async function acceptingFixture(
     accessToken?: string;
     models?: string[];
     images?: boolean;
+    testOutputs?: boolean;
     responses?: {
       strict?: boolean;
       coordinator: (request: {
@@ -309,10 +310,12 @@ export async function acceptingFixture(
         if (last?.role === "tool") finish(res, "Route submitted.", false);
         else
           callTool(res, "route-plan", "cadence_route", {
-            tasks: tasks.map((t) => ({
-              ...t,
-              writes: [...t.writes, t.id + ".test.mjs"],
-            })),
+            tasks: options.testOutputs
+              ? tasks.map((t) => ({
+                  ...t,
+                  writes: [...t.writes, t.id + ".test.mjs"],
+                }))
+              : tasks,
           });
         return;
       }
@@ -389,18 +392,7 @@ export async function acceptingFixture(
         res.once("close", () => clearTimeout(timer));
         return;
       }
-      if (last?.tool_call_id === "write-acceptance") {
-        callTool(res, "baseline", "cadence_report", {
-          status: "baseline",
-          tests: [file],
-          summary: "Added a regression",
-        });
-        return;
-      }
-      if (
-        last?.role !== "tool" &&
-        messages.includes("report baseline before changing")
-      ) {
+      if (options.testOutputs && last?.role !== "tool") {
         const content = `import {readFileSync} from 'node:fs';import assert from 'node:assert/strict';for(const path of ${JSON.stringify(outputs)})assert.equal(readFileSync(path,'utf8'),'implemented '+path+'\\n');`;
         callTool(res, "write-acceptance", "write", {
           path: local(file),
@@ -434,16 +426,14 @@ export async function acceptingFixture(
         return;
       }
       try {
-        callTool(
-          res,
-          "assignment-report",
-          "cadence_report",
-          JSON.parse(
-            replyAssignment && replyAssignment !== assignment?.id
-              ? defaultReport
-              : implementationReply,
-          ),
+        const report = JSON.parse(
+          replyAssignment && replyAssignment !== assignment?.id
+            ? defaultReport
+            : implementationReply,
         );
+        if (options.testOutputs && report.status === "completed")
+          report.tests = [file];
+        callTool(res, "assignment-report", "cadence_report", report);
       } catch {
         finish(res, implementationReply, false);
       }

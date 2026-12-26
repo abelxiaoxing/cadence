@@ -4,9 +4,9 @@
 
 ### One immutable agreement per direct delivery
 
-`workflowPlanInput` resolves explicit choices and fills defaults (including `verificationMode: "verify-green"`); `decodeWorkflowPlan` is the only executable schema.
+`workflowPlanInput` resolves explicit choices and fills defaults; `decodeWorkflowPlan` is the only executable schema.
 It takes outcomes, limits, checks and delivery terms, never a version selector, assignments or permission to skip a gate.
-`readStoredPlan` applies that decoder to current records and keeps historical snapshots intact for display.
+`readStoredPlan` applies that decoder to current records and keeps historical snapshots, including strict test-first agreements, intact for display only.
 `WorkflowQueries.admit` validates and seals the agreement once under deterministic `deliveryRunId` idempotency; saved historical formats and pre-upgrade `archivedProposal` are read-only and never upgraded into execution authority.
 
 Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/workflows/queries.ts#admit`, `test/workflow-contract.test.ts`, `test/workflow-admission.test.ts`
@@ -47,7 +47,7 @@ Anchors: `src/service/workflows.ts#implement`, `src/service/workflows/engineer.t
 Only ready, disjoint assignments can run together, in detached worktrees based on the integration checkpoint.
 Compare a child's checked source again after committing and before picking it onto the candidate.
 Dependents receive the upstream summary and the actual commit diffstat after integration.
-Advance the immutable frozen file set with the integration tip inside the Git lease.
+Advance the verified input snapshot with the integration tip inside the Git lease.
 Capture its reference inside the child creation lease, not from scheduling completion: cleanup can outlast the integration and siblings can finish later.
 After any failure join outstanding children, preserving their real outcomes.
 

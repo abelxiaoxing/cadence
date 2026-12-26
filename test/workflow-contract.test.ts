@@ -18,6 +18,8 @@ import {
 } from "../src/service/contracts/design.ts";
 import {
   clipUnits,
+  currentAgreementTerms,
+  decodeHistoricalWorkflowRequest,
   decodeWorkflowPlan,
   decodeWorkflowProposal,
   decodeWorkflowRequest,
@@ -25,6 +27,7 @@ import {
   deliveryLabels,
   investigationId,
   isArchivedPlan,
+  isHistoricalTestFirst,
   readableWorkflowPlan,
   readStoredPlan,
   recordedInvestigations,
@@ -66,10 +69,7 @@ it("keeps selected results with their own conditions in worker context and the c
       "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nO2 [behavior] Notify staff",
     );
   expect(workflowPlanInput(plan())).not.toHaveProperty("outcomes");
-  expect(workflowPlanInput({ ...plan(), outcomes: [] })).toEqual({
-    ...plan(),
-    verificationMode: "verify-green",
-  });
+  expect(workflowPlanInput({ ...plan(), outcomes: [] })).toEqual(plan());
   expect(() => decodeWorkflowPlan({ ...p, outcomes: [] })).toThrow("outcomes");
   for (const [bad, field] of [
     [[{ result: "A\n  - B", conditions: [] }], "outcomes[0].result"],
@@ -323,6 +323,42 @@ it("global preferences persist only exact model choice and never silently replac
   expect(readFileSync(p.path, "utf8")).toBe('{"schema":"unknown"}');
 });
 
+it("preserves historical delivery terms without accepting retired fields on new requests", () => {
+  const model = {
+    epoch: randomUUID(),
+    configRev: 1,
+    accessGeneration: 1,
+    catalogId: randomUUID(),
+  };
+  const strict = { ...plan(), verificationMode: "red-green" };
+  const compatible = { ...plan(), verificationMode: "verify-green" };
+  const continuation = { continueFrom: randomUUID(), amendment: "unchanged" };
+  for (const input of [strict, compatible, continuation]) {
+    const request = { action: "deliver", plan: input, model };
+    expect(decodeHistoricalWorkflowRequest(request)).toEqual(request);
+    expect(() => decodeWorkflowRequest(request)).toThrow("has no field");
+  }
+  for (const input of [
+    plan(),
+    strict,
+    { ...strict, acceptanceKind: "command" },
+  ]) {
+    const stored = readStoredPlan(input);
+    expect(stored).toEqual(input);
+    expect(isHistoricalTestFirst(stored)).toBe(true);
+    expect(() => currentAgreementTerms(stored)).toThrow("read-only");
+  }
+  for (const input of [compatible, { ...plan(), acceptanceKind: "preserve" }]) {
+    const stored = readStoredPlan(input);
+    expect(isHistoricalTestFirst(stored)).toBe(false);
+    const current = currentAgreementTerms(stored);
+    expect(isHistoricalTestFirst(readStoredPlan(current))).toBe(false);
+    expect(() => workflowPlanInput(current)).toThrow("agreementVersion");
+    expect(stored).toEqual(input);
+  }
+  expect(() => readStoredPlan({ ...strict, agreementVersion: 1 })).toThrow();
+});
+
 it("archived snapshots remain read-only on every publication route", () => {
   const current = plan();
   expect(decodeWorkflowPlan(current)).toEqual(current);
@@ -470,6 +506,8 @@ it("the tool schemas state no count, so only the service's named refusal turns a
   const planProps = (PLAN_PARAMETERS as { properties: Record<string, unknown> })
     .properties;
   expect(planProps).not.toHaveProperty("tasks");
+  expect(planProps).not.toHaveProperty("verificationMode");
+  expect(planProps).not.toHaveProperty("amendment");
   expect(planProps).not.toHaveProperty("reviewReads");
   expect(planProps).not.toHaveProperty("investigations");
   expect(planProps).toHaveProperty("areas");
@@ -511,7 +549,6 @@ it("only omitted or null investigations default to the confirmed design followed
   const handoff = { design: [a, b], current: [b, c, a] };
   const expected = {
     ...draft,
-    verificationMode: "verify-green",
     investigations: [a, b, c],
   };
   expect(workflowPlanInput(draft, handoff)).toEqual(expected);
@@ -524,7 +561,6 @@ it("only omitted or null investigations default to the confirmed design followed
       workflowPlanInput({ ...draft, investigations: explicit }, handoff),
     ).toEqual({
       ...draft,
-      verificationMode: "verify-green",
       investigations: explicit,
     });
   expect(() =>
@@ -624,10 +660,7 @@ it("plan input preserves omitted vs empty links, completes defaults and names ev
   const { setup: _setup, links: _links, ...partial } = p;
   const completed = workflowPlanInput(partial);
   expect(completed.links).toBeUndefined();
-  expect({ ...completed, links: [] }).toEqual({
-    ...p,
-    verificationMode: "verify-green",
-  });
+  expect({ ...completed, links: [] }).toEqual(p);
   expect(workflowPlanInput({ ...partial, links: [] }).links).toEqual([]);
   expect(workflowPlanInput({ ...partial, policy: null }).policy).toEqual({
     installs: false,

@@ -13,14 +13,13 @@ Prefer read, ls, grep and find for inspection, and edit or write for changes.
 Keep shell calls focused.
 Verify repetitive edits.
 
-- In verify-green mode (default): edit code, tests, helpers and fixtures freely without weakening assertions, adding focus/skip markers, or altering the runner.
-  Review the diff, update required docs/knowledge anchors, then call cadence_report alone with status completed, summary, and changed executable test files in tests (excluding helpers/fixtures).
-- In red-green mode: first add/extend regression tests without touching product code or skips; probe unfamiliar runtime output in TMPDIR, then call cadence_report baseline (tests + summary).
-  After red observation and freeze, implement without editing frozen inputs and call completed after review.
-  If a frozen test is wrong, report blocked with defect: {kind:"frozen-test-defect",reason,evidence,preservation,changes:[{path,oldText,newText}]}.
-- For command/preservation work or an already frozen baseline proceed directly.
-  Fix real failures here; the owner runs the fixed acceptance tests and repository gates.
-- Otherwise report blocked only for a concrete external obstacle.
+Edit code, tests, helpers and fixtures within the assignment without weakening assertions, adding focus/skip markers, or altering the runner.
+Review the diff and update required docs and knowledge anchors.
+Call cadence_report alone with status completed and a summary.
+List changed executable test files in tests, excluding helpers and fixtures.
+The owner runs acceptance checks and repository gates.
+Fix reported failures here and report again.
+Report blocked only for a concrete external obstacle; explain it in the summary.
 
 The service owns delegation and recovery.
 There is no total runtime deadline.

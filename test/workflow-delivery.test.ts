@@ -9,8 +9,8 @@ import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
-function fixture(tests = ["test_api.py"]) {
-  const cwd = mkdtempSync(join(tmpdir(), "two-beat-"));
+function fixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "candidate-"));
   const proposal = {
     digest: "a".repeat(64),
     plan: {
@@ -77,9 +77,7 @@ function fixture(tests = ["test_api.py"]) {
   const put = (file: string, text: string) =>
     writeFileSync(join(cwd, file), text);
   const launch = (
-    answer: (
-      send: (status: "baseline" | "completed") => Promise<unknown>,
-    ) => Promise<void>,
+    answer: (send: (tests?: string[]) => Promise<unknown>) => Promise<void>,
   ) => {
     runner.worker = async (
       _live,
@@ -98,17 +96,12 @@ function fixture(tests = ["test_api.py"]) {
       expect(readonly).toBe(false);
       expect(initial?.writes).toBeUndefined();
       const step = runner.step(live, id, kind, randomUUID());
-      const report = { status: "completed" as const, summary: "done" };
-      await answer((status) =>
-        check!(
-          JSON.stringify(
-            status === "completed"
-              ? report
-              : { status, summary: "regression", tests },
-          ),
-          [],
-        ),
-      );
+      const done = { status: "completed" as const, summary: "done" };
+      let report: typeof done & { tests?: string[] } = done;
+      await answer((tests) => {
+        report = tests ? { ...done, tests } : done;
+        return check!(JSON.stringify(report), []);
+      });
       const result = {
         outcome: "completed" as const,
         closed: true,
@@ -124,13 +117,13 @@ function fixture(tests = ["test_api.py"]) {
     };
     return workflows.implement(live, proposal);
   };
-  return { cwd, live, launch, commands, planner, put, proposal, runner, store };
+  return { cwd, live, launch, commands, planner, put, proposal, runner };
 }
 it.skipIf(process.platform === "win32")(
-  "one batch process covers two obligations and persists the expected red on its first result",
+  "one batch process covers two obligations before the repository gate",
   async () => {
     const files = ["test_first.py", "test_second.py"];
-    const f = fixture(files);
+    const f = fixture();
     const home = mkdtempSync(join(tmpdir(), "batch-home-"));
     f.live.environment = {
       forWorkspace: () => ({ TMPDIR: home, TMP: home, TEMP: home }),
@@ -142,19 +135,12 @@ it.skipIf(process.platform === "win32")(
     fs.writeFileSync(path,JSON.stringify({schema:'cadence-test-witness/1',nonce:basename(path,'.json'),files:files.map(file=>({file,status:ok?'passed':'failed',executed:1,passed:+ok,failed:+!ok,durationMs:0}))}),{flag:'wx',mode:0o600});process.exitCode=ok?0:1;`,
     );
     f.proposal.plan.testFiles = ["node", "adapter.mjs", "{report}", "{files}"];
-    const first: boolean[] = [];
-    f.store.save = () => {
-      const step = f.live.run.steps.find((s) => s.status === "failed");
-      if (step) first.push(!!step.expectedRed);
-    };
     await f.launch(async (send) => {
       for (const file of files) f.put(file, "assert 1");
-      await send("baseline");
       f.put("manual.md", "fixed");
-      await send("completed");
+      expect(await send(files)).toBeNull();
     });
-    expect(first[0]).toBe(true);
-    expect(f.commands).toEqual(["node", "node", "sh"]);
+    expect(f.commands).toEqual(["node", "sh"]);
     expect(f.live.run.verification?.testFileCount).toBe(2);
     const test = f.live.run.steps.find((s) => s.id.startsWith("Test: "))!;
     expect(
@@ -170,24 +156,24 @@ it.skipIf(process.platform === "win32")(
     f.put("value", "1");
     await f.launch(async (send) => {
       f.put("test_api.py", `assert open('value').read() == '2'`);
-      const frozen = await send("baseline");
-      if (!frozen) return;
-      expect(frozen).toMatchObject({
-        protected: expect.arrayContaining(["test_api.py"]),
+      expect(await send(["test_api.py"])).toMatchObject({
+        prompt: expect.stringContaining("Test failed: test_api.py"),
       });
       f.put("value", "2");
-      expect(await send("completed")).toMatchObject({
+      expect(await send()).toMatchObject({
         prompt: expect.stringContaining("Repository checks failed"),
       });
       f.put("manual.md", "updated");
-      expect(await send("completed")).toBeNull();
+      expect(await send()).toBeNull();
     });
     expect(f.commands).toEqual(["python3", "python3", "sh", "python3", "sh"]);
     expect(f.planner.planRoute).not.toHaveBeenCalled();
     expect(
       f.live.run.steps.filter((s) => s.kind === "implementation"),
     ).toHaveLength(1);
-    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
+    expect(
+      f.live.run.steps.filter((s) => s.kind === "check").map((s) => s.exitCode),
+    ).toEqual([1, 0, 1, 0, 0]);
     expect(
       f.live.run.steps
         .filter((s) => s.kind === "checkpoint")
@@ -197,7 +183,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 it.skipIf(process.platform === "win32")(
-  "uses the approved fast gate as the witness when no file template exists",
+  "runs the approved gate once when no file template exists",
   async () => {
     const f = fixture();
     delete f.proposal.plan.testFile;
@@ -207,15 +193,11 @@ it.skipIf(process.platform === "win32")(
         "test_api.py",
         `from pathlib import Path\nassert Path('manual.md').is_file()`,
       );
-      expect(await send("baseline")).toMatchObject({
-        prompt: expect.stringContaining("Baseline frozen"),
-        protected: expect.arrayContaining(["test_api.py"]),
-      });
       f.put("manual.md", "ok");
-      expect(await send("completed")).toBeNull();
+      expect(await send(["test_api.py"])).toBeNull();
     });
-    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
-    expect(f.commands).toEqual(["sh", "sh"]);
+    expect(f.live.run.verification?.testFileCount).toBe(1);
+    expect(f.commands).toEqual(["sh"]);
   },
 );
 it.skipIf(process.platform === "win32")(
@@ -235,34 +217,31 @@ it.skipIf(process.platform === "win32")(
         "test_api.py",
         `from pathlib import Path\nassert Path('manual.md').is_file()`,
       );
-      expect(await send("baseline")).toMatchObject({
-        prompt: expect.stringContaining("Baseline frozen"),
-      });
       f.put("manual.md", "created");
-      expect(await send("completed")).toBeNull();
+      expect(await send(["test_api.py"])).toBeNull();
     });
-    expect(f.commands).toEqual(["sh", "python3", "python3", "sh"]);
+    expect(f.commands).toEqual(["sh", "python3", "sh"]);
   },
 );
 
 it.each(
   [126, 127, 9009].flatMap((code) =>
-    [true, false].map((atBaseline) => ({ code, atBaseline })),
+    [true, false].map((retry) => ({ code, retry })),
   ),
 )(
-  "an unavailable test command ($code, baseline: $atBaseline) stops without repair or false red",
-  async ({ code, atBaseline }) => {
+  "an unavailable test command ($code, retry: $retry) stops without further repair",
+  async ({ code, retry }) => {
     const f = fixture();
     let checks = 0;
     f.runner.run = async () => {
-      const red = ++checks === 1 && !atBaseline;
+      const failedTest = ++checks === 1 && retry;
       return {
         outcome: "failed",
         closed: true,
-        exitCode: red ? 1 : code,
+        exitCode: failedTest ? 1 : code,
         signal: null,
         text: "",
-        output: red
+        output: failedTest
           ? "AssertionError: No test files found"
           : "no match in test.config token=private-value",
         durationMs: 1,
@@ -271,15 +250,14 @@ it.each(
     };
     const run = f.launch(async (send) => {
       f.put("test_api.py", "assert value == 2");
-      const next = await send("baseline");
-      if (atBaseline) expect(next).toBeNull();
-      else {
+      const next = await send(["test_api.py"]);
+      if (retry) {
         expect(next).toMatchObject({
-          prompt: expect.stringContaining("Baseline frozen"),
+          prompt: expect.stringContaining("Test failed: test_api.py"),
         });
         f.put("value", "2");
-        expect(await send("completed")).toBeNull();
-      }
+        expect(await send()).toBeNull();
+      } else expect(next).toBeNull();
     });
     await expect(run).rejects.toThrow(
       `Test command unavailable: test_api.py (exit ${code})`,
@@ -287,10 +265,7 @@ it.each(
     await expect(run).rejects.toThrow(
       "no match in test.config token=[redacted]",
     );
-    expect(checks).toBe(atBaseline ? 1 : 2);
-    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(
-      atBaseline ? 0 : 1,
-    );
+    expect(checks).toBe(retry ? 2 : 1);
     expect(
       f.live.run.steps.filter((s) => s.kind === "implementation"),
     ).toHaveLength(1);
@@ -306,8 +281,8 @@ it("refuses an unchanged retry without rerunning the failed check or launching u
     f.launch(async (send) => {
       launches++;
       f.put("manual.md", "");
-      const reply = await send("completed");
-      if (reply) expect(await send("completed")).toBeNull();
+      const reply = await send();
+      if (reply) expect(await send()).toBeNull();
     }),
   ).rejects.toThrow("No source change");
   expect(f.commands).toHaveLength(1);
@@ -322,7 +297,7 @@ it("a post-check mutation prevents Finalize, without dispatching another Enginee
     f.launch(async (send) => {
       launches++;
       f.put("manual.md", "ok");
-      expect(await send("completed")).toBeNull();
+      expect(await send()).toBeNull();
       f.put("manual.md", "changed");
     }),
   ).rejects.toThrow("stale");

@@ -12,9 +12,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OwnerFeedback } from "../src/route-session.ts";
 import {
-  decodeWorkflowPlan,
-  effectiveVerificationMode,
-  readableWorkflowPlan,
   type WorkflowProposal,
   workflowPlanInput,
 } from "../src/service/contracts/workflow.ts";
@@ -22,14 +19,14 @@ import {
   AcceptanceInputError,
   executableTestPath,
 } from "../src/service/workflow-acceptance.ts";
-import { prepareVerifyGreenCandidate } from "../src/service/workflows/acceptance.ts";
+import { prepareCandidate } from "../src/service/workflows/acceptance.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const dirs: string[] = [];
 function tempDir() {
-  const dir = mkdtempSync(join(tmpdir(), "cadence-verify-green-"));
+  const dir = mkdtempSync(join(tmpdir(), "cadence-candidate-"));
   dirs.push(dir);
   return dir;
 }
@@ -37,43 +34,15 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-describe("verify-green contract and candidate validation", () => {
-  it("defaults new plans to verify-green while preserving historical semantics when omitted", () => {
-    const fresh = workflowPlanInput(plan());
-    expect(fresh.verificationMode).toBe("verify-green");
-    expect(effectiveVerificationMode(fresh)).toBe("verify-green");
-    expect(readableWorkflowPlan(fresh)).toContain(
-      "Verification mode: verify-green",
-    );
-
-    const strict = workflowPlanInput({
-      ...plan(),
-      verificationMode: "red-green",
-    });
-    expect(strict.verificationMode).toBe("red-green");
-    expect(effectiveVerificationMode(strict)).toBe("red-green");
-    expect(readableWorkflowPlan(strict)).toContain(
-      "Verification mode: red-green",
-    );
-
-    // Historical stored plans without verificationMode keep original semantics.
-    const historicalBehavior = decodeWorkflowPlan(plan());
-    expect(historicalBehavior.verificationMode).toBeUndefined();
-    expect(effectiveVerificationMode(historicalBehavior)).toBe("red-green");
-
-    const historicalCommand = decodeWorkflowPlan({
-      ...plan(),
-      acceptanceKind: "command",
-    });
-    expect(historicalCommand.verificationMode).toBeUndefined();
-    expect(effectiveVerificationMode(historicalCommand)).toBe("verify-green");
-
-    const historicalPreserve = decodeWorkflowPlan({
-      ...plan(),
-      acceptanceKind: "preserve",
-    });
-    expect(effectiveVerificationMode(historicalPreserve)).toBe("verify-green");
-  });
+describe("contract and candidate validation", () => {
+  it.each(["red-green", "verify-green"])(
+    "rejects the removed %s selector on new plans",
+    (verificationMode) => {
+      expect(() =>
+        workflowPlanInput({ ...plan(), verificationMode }),
+      ).toThrow();
+    },
+  );
 
   it("distinguishes executable test modules from test helpers and fixtures", () => {
     for (const p of [
@@ -117,7 +86,7 @@ describe("verify-green contract and candidate validation", () => {
       "test/feature.test.ts",
     ];
 
-    const prepared = await prepareVerifyGreenCandidate(
+    const prepared = await prepareCandidate(
       cwd,
       ["test/feature.test.ts"],
       changed,
@@ -128,7 +97,7 @@ describe("verify-green contract and candidate validation", () => {
     expect(Object.keys(prepared.frozenFiles)).toEqual(["test/feature.test.ts"]);
 
     // Helper-only changes with omitted tests succeed with empty frozenFiles (no exit 126).
-    const helperOnly = await prepareVerifyGreenCandidate(
+    const helperOnly = await prepareCandidate(
       cwd,
       undefined,
       ["src/feature.ts", "test/helpers/mock.ts", "test/fixtures/sample.json"],
@@ -139,22 +108,10 @@ describe("verify-green contract and candidate validation", () => {
 
     // Listing a helper or fixture as an executable test is refused with warm feedback.
     await expect(
-      prepareVerifyGreenCandidate(
-        cwd,
-        ["test/helpers/mock.ts"],
-        changed,
-        false,
-        [],
-      ),
+      prepareCandidate(cwd, ["test/helpers/mock.ts"], changed, false, []),
     ).rejects.toThrow(AcceptanceInputError);
     await expect(
-      prepareVerifyGreenCandidate(
-        cwd,
-        ["test/fixtures/sample.json"],
-        changed,
-        false,
-        [],
-      ),
+      prepareCandidate(cwd, ["test/fixtures/sample.json"], changed, false, []),
     ).rejects.toThrow(AcceptanceInputError);
 
     // Focus/skip markers in either declared tests or changed helpers are refused.
@@ -163,13 +120,7 @@ describe("verify-green contract and candidate validation", () => {
       'it.only("works", () => {});\n',
     );
     await expect(
-      prepareVerifyGreenCandidate(
-        cwd,
-        ["test/feature.test.ts"],
-        changed,
-        false,
-        [],
-      ),
+      prepareCandidate(cwd, ["test/feature.test.ts"], changed, false, []),
     ).rejects.toThrow(/focus\/skip/i);
 
     writeFileSync(
@@ -178,13 +129,7 @@ describe("verify-green contract and candidate validation", () => {
     );
     writeFileSync(join(cwd, "test/helpers/mock.ts"), "   \n");
     await expect(
-      prepareVerifyGreenCandidate(
-        cwd,
-        ["test/feature.test.ts"],
-        changed,
-        false,
-        [],
-      ),
+      prepareCandidate(cwd, ["test/feature.test.ts"], changed, false, []),
     ).rejects.toThrow(/cannot be empty/i);
   });
 
@@ -204,7 +149,6 @@ describe("verify-green contract and candidate validation", () => {
         parallel: true,
         delivery: "working-copy",
         acceptanceKind: "behavior",
-        verificationMode: "verify-green",
         testFile: ["python3", "{file}"],
         checks: [{ name: "gate", command: "test -s manual.md", tier: "heavy" }],
       },
@@ -300,7 +244,7 @@ describe("verify-green contract and candidate validation", () => {
   const feedbackText = (reply: OwnerFeedback) =>
     typeof reply === "string" ? reply : reply?.prompt;
 
-  it("retains previously declared failing verify-green test obligation across warm repairs even when omitted or emptied", async () => {
+  it("retains previously declared failing test obligation across warm repairs even when omitted or emptied", async () => {
     const { commands, live } = await verify(async (cwd, _live, submit) => {
       writeFileSync(join(cwd, "test_api.py"), "assert False, 'never green'\n");
       writeFileSync(join(cwd, "manual.md"), "first");

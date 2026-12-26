@@ -13,7 +13,6 @@ export function validateWitness(
   input: unknown,
   nonce: string,
   expected: readonly string[],
-  red: boolean,
 ) {
   const data = closed(input, ["schema", "nonce", "files"]);
   const remaining = new Set(expected);
@@ -36,7 +35,6 @@ export function validateWitness(
       "passed",
       "failed",
       "durationMs",
-      ...(Object.hasOwn(value ?? {}, "failureKind") ? ["failureKind"] : []),
     ]);
     if (typeof row.file !== "string" || !remaining.delete(row.file))
       throw new AcceptanceInputError("Duplicate or unrequested batch test");
@@ -44,27 +42,15 @@ export function validateWitness(
       passed = integer(row.passed, 0),
       failed = integer(row.failed, 0);
     const durationMs = integer(row.durationMs, 0);
-    const missing =
-      red && row.failureKind === "missing-local-module" && executed === 0;
-    const valid = red
-      ? row.status === "failed" &&
-        (missing || (failed > 0 && row.failureKind === undefined))
-      : row.status === "passed" &&
-        passed > 0 &&
-        failed === 0 &&
-        row.failureKind === undefined;
-    if (!valid || passed + failed !== executed)
-      throw new AcceptanceInputError(
-        `Expected ${red ? "failing" : "passing"} tests for ${row.file}`,
-      );
+    if (row.status !== "passed" || !passed || failed || passed !== executed)
+      throw new AcceptanceInputError(`Expected passing tests for ${row.file}`);
     return {
       file: row.file,
-      status: red ? ("failed" as const) : ("passed" as const),
+      status: "passed" as const,
       executed,
       passed,
       failed,
       durationMs,
-      ...(missing ? { failureKind: "missing-local-module" as const } : {}),
     };
   });
 }
@@ -97,7 +83,7 @@ export function prepareBatch(
     argv,
     files,
     obligations,
-    read(red: boolean) {
+    read() {
       const current = lstatSync(directory);
       if (original.dev !== current.dev || original.ino !== current.ino)
         throw new AcceptanceInputError("Batch report directory changed");
@@ -110,7 +96,6 @@ export function prepareBatch(
         ),
         nonce,
         files,
-        red,
       );
     },
   };

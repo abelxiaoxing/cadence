@@ -17,8 +17,8 @@ import {
   assertAcceptanceSteps,
   assertBaseline,
   gateKey,
-  greenTests,
   receiptBinding,
+  runDeclaredTests,
 } from "./acceptance.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
@@ -98,7 +98,7 @@ export class WorkflowVerifier {
     for (const [id, { live: owner, proposal }] of owners) {
       required.set(
         id,
-        await greenTests(
+        await runDeclaredTests(
           this.store,
           this.runner,
           live,

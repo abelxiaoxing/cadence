@@ -325,13 +325,13 @@ it.each([
     expect(checkRoute).toHaveBeenCalledTimes(2);
   },
 );
-it("has one stable set of tools and freezes reported paths only on owner feedback", async () => {
+it("keeps tools stable and reported tests editable during owner feedback", async () => {
   const root = await mkdtemp(join(tmpdir(), "engineer-"));
   const checkRoute = vi
     .fn()
     .mockResolvedValueOnce({
-      prompt: "Baseline frozen",
-      protected: ["test_api.py"],
+      prompt: "Correct the assertion",
+      protected: ["runner.config"],
     })
     .mockResolvedValueOnce(undefined);
   const kit = toolkit("edit", root, {
@@ -347,27 +347,28 @@ it("has one stable set of tools and freezes reported paths only on owner feedbac
   const write = (path) => call("write", { path, content: "fixture" });
   await write("test_api.py");
   const result = await call("cadence_report", {
-    status: "baseline",
-    summary: "red",
+    status: "completed",
+    summary: "Added coverage",
     tests: ["test_api.py"],
   });
   expect(result.terminate).not.toBe(true);
-  expect(result.content[0].text).toContain("frozen");
+  expect(result.content[0].text).toContain("Correct the assertion");
   expect(kit.active()).toEqual(names);
-  await expect(write("test_api.py")).rejects.toThrow(/frozen/);
+  await write("test_api.py");
+  await expect(write("runner.config")).rejects.toThrow(/outside|protected/);
   await expect(write(".env")).rejects.toThrow();
   await write("arbitrary-product");
   expect(
     await call("cadence_report", {
       status: "completed",
       summary: "green",
-      tests: [],
+      tests: ["test_api.py"],
     }),
   ).toMatchObject({ terminate: true });
   expect(kit.active()).toEqual(names);
   expect(kit.settled()).toBe(true);
 });
-it("validates reported test lists on baseline and completed and strips empty completion tests", async () => {
+it("validates changed test lists before submitting completion", async () => {
   const checkRoute = vi.fn(async () => undefined);
   const kit = toolkit("edit", resolve("."), {
     reporting: true,
@@ -381,8 +382,8 @@ it("validates reported test lists on baseline and completed and strips empty com
       .execute("report", args);
   const done = { status: "completed", summary: "green" };
   await expect(
-    submit({ status: "baseline", tests: [], summary: "draft" }),
-  ).rejects.toThrow(/tests/);
+    submit({ status: "baseline", tests: ["test.py"], summary: "draft" }),
+  ).rejects.toThrow(/status/);
   for (const tests of [
     "test_api.py",
     [{ command: "true" }],
@@ -420,43 +421,23 @@ it("only admitted editing workers get structured reporting; it grants no executi
     status: "blocked",
     summary: "Partial work; [redacted] was withheld",
   });
-  expect(Object.keys(report.parameters.properties)).toEqual([
-    "status",
-    "tests",
-    "summary",
-    "defect",
-  ]);
-  const defect = {
-    kind: "frozen-test-defect",
-    reason: "format",
-    evidence: "trace",
-    preservation: "same components",
-    changes: [{ path: "tests/a.ts", oldText: "old", newText: "new" }],
-  };
-  const suggestion = { status: "blocked", summary: "wrong literal", defect };
+  const completion = { status: "completed", summary: "Done" };
   const decoded = validateToolArguments(report, {
     type: "toolCall",
-    id: "defect",
+    id: "done",
     name: report.name,
-    arguments: report.prepareArguments(suggestion),
+    arguments: report.prepareArguments({ ...completion, tests: [] }),
   });
-  expect((await report.execute("defect", decoded)).details).toEqual(suggestion);
-  expect(
-    (
-      await report.execute("summary", {
-        ...suggestion,
-        summary: "wrong fixture-secret",
-      })
-    ).details,
-  ).toEqual({ ...suggestion, summary: "wrong [redacted]" });
+  expect((await report.execute("done", decoded)).details).toEqual(completion);
   await expect(
-    report.execute("invalid", { ...suggestion, status: "completed" }),
-  ).rejects.toThrow(/defect/);
-  await expect(
-    report.execute("private", {
-      ...suggestion,
-      defect: { ...defect, evidence: "fixture-secret" },
+    report.execute("invalid", {
+      status: "blocked",
+      summary: "Bad",
+      defect: {},
     }),
+  ).rejects.toThrow("Invalid assignment report");
+  await expect(
+    report.execute("private", { ...completion, tests: ["fixture-secret"] }),
   ).rejects.toThrow(/protected/);
   await expect(
     report.execute("report", {

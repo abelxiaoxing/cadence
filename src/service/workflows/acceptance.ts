@@ -1,4 +1,4 @@
-/** Owner observations for test-first delivery. No parser for test-framework output. */
+/** Owner observations for candidate verification. No parser for test-framework output. */
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunResult } from "../../task-types.ts";
@@ -19,18 +19,12 @@ import {
   focusedOrSkipped,
   freezeInputs,
   type RecordedBaseline,
-  recordBaseline,
   runnerInputs,
   testArguments,
   testPath,
 } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
-import {
-  assertWorkflowScope,
-  gitRun,
-  gitText,
-  sourceIdentityAsync,
-} from "../workflow-git.ts";
+import { gitRun, gitText } from "../workflow-git.ts";
 import { prepareBatch } from "./batch.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -163,78 +157,16 @@ export function assertAcceptanceSteps(
   return { baseline: fixed.digest, testFileCount: fixed.tests.length };
 }
 
-async function guardTest(cwd: string, path: string, git: boolean) {
-  let added: string[];
-  if (
-    git &&
-    (
-      await gitRun(cwd, ["ls-tree", "--name-only", "HEAD", "--", literal(path)])
-    ).stdout.trim()
-  ) {
-    const diff = await gitText(cwd, [
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "-U0",
-      "HEAD",
-      "--",
-      literal(path),
-    ]);
-    added = diff
-      .split("\n")
-      .filter((line) => line.startsWith("+") && !line.startsWith("+++ "));
-  } else added = readFileSync(join(cwd, path), "utf8").split("\n");
-  if (!added.length || added.some(focusedOrSkipped))
-    throw new AcceptanceInputError(
-      `Add runnable test coverage without focus/skip markers: ${path}`,
-    );
-}
-
-export async function freezeDraft(
-  cwd: string,
-  tests: string[],
-  changed: string[],
-  git: boolean,
-  protectedPaths: string[],
-) {
-  if (!tests.length || new Set(tests).size !== tests.length)
-    throw new AcceptanceInputError("List each changed test exactly once");
-  const outside = changed.filter(
-    (path) =>
-      workflowCovers(protectedPaths, path) ||
-      (!tests.includes(path) && !fixturePath(path)),
-  );
-  if (outside.length)
-    throw new AcceptanceInputError(
-      `Before baseline restore product paths: ${outside.join(", ")}`,
-    );
-  for (const path of tests) {
-    if (
-      !workflowBoundary(path) ||
-      !testPath(path) ||
-      !changed.includes(path) ||
-      workflowCovers(protectedPaths, path)
-    )
-      throw new AcceptanceInputError(
-        `Expected a changed test file, not a product or protected path: ${path}`,
-      );
-  }
-  const frozenFiles = freezeInputs(cwd, changed);
-  for (const file of tests) await guardTest(cwd, file, git);
-  return frozenFiles;
-}
-
-/** Verify-green candidate check: validate optional Engineer-declared executable
+/** Validate optional Engineer-declared executable
  * test paths against actual files (excluding helpers/fixtures so per-file test
  * commands do not fail with exit 126), and check every changed non-fixture test
  * file stays non-empty without newly added focus/skip markers. */
-export async function prepareVerifyGreenCandidate(
+export async function prepareCandidate(
   cwd: string,
   declared: readonly string[] | undefined,
   changed: readonly string[],
   git: boolean,
   protectedPaths: readonly string[],
-  allowRetained = false,
 ): Promise<{ tests: string[]; frozenFiles: Record<string, string> }> {
   const existing = (path: string) =>
     !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
@@ -245,7 +177,7 @@ export async function prepareVerifyGreenCandidate(
     if (
       !workflowBoundary(path) ||
       !executableTestPath(path) ||
-      (!allowRetained && !changed.includes(path)) ||
+      !changed.includes(path) ||
       !existing(path) ||
       workflowCovers(protectedPaths, path)
     )
@@ -307,7 +239,7 @@ export async function prepareVerifyGreenCandidate(
   };
 }
 
-/** A missing runner is neither a red baseline nor a repairable product failure. */
+/** A missing runner is not a repairable product failure. */
 function requireTestCommand(
   store: WorkflowStore,
   runner: WorkflowRunner,
@@ -337,113 +269,7 @@ function requireTestCommand(
   }
 }
 
-/** No user-supplied command, only a bound argv or the approved fast gates. */
-export async function observeRed(
-  store: WorkflowStore,
-  runner: WorkflowRunner,
-  live: Live,
-  cwd: string,
-  p: WorkflowProposal,
-  id: string,
-  draft: RecordedBaseline,
-) {
-  const project = store.cwdRelative(live);
-  const template = p.plan.testFile;
-  const batch = p.plan.testFiles
-    ? prepareBatch(
-        p.plan.testFiles,
-        draft.tests,
-        project,
-        live.environment?.forWorkspace(cwd).TMPDIR,
-      )
-    : undefined;
-  const commands = batch
-    ? [
-        {
-          command: { name: "Batch tests", command: JSON.stringify(batch.argv) },
-          argv: batch.argv,
-        },
-      ]
-    : template
-      ? draft.tests.map((file) => {
-          const argv = testArguments(template, file, project);
-          return {
-            command: { name: file, command: JSON.stringify(argv) },
-            argv,
-          };
-        })
-      : p.plan.checks
-          .filter((c) => c.tier !== "heavy")
-          .map((command) => ({ command, argv: undefined }));
-  if (!commands.length)
-    throw new Error(
-      "Behavior requires an approved testFile or testFiles command or a fast check",
-    );
-  const source = await sourceIdentityAsync(
-    cwd,
-    Object.keys(draft.frozenFiles),
-    live.abort.signal,
-  );
-  const steps: WorkflowStep[] = [],
-    red: string[] = [];
-  for (const { command, argv } of commands) {
-    const { step, result } = await runner.check(
-      live,
-      cwd,
-      { ...command, cwdRelative: project },
-      "Baseline: " + command.name,
-      {
-        purpose: "baseline",
-        candidate: source,
-        revision: live.run.revision ?? null,
-      },
-      argv,
-      batch,
-    );
-    steps.push(step);
-    requireTestCommand(store, runner, command.name, step, result);
-    if (result.outcome === "failed" && result.exitCode !== 0) {
-      red.push(
-        diagnosticText(
-          result.output || result.text || `exit ${result.exitCode}`,
-          2048,
-          store.secrets(),
-        ),
-      );
-    } else if (argv || result.exitCode !== 0 || result.outcome !== "completed")
-      throw new AttemptFailure(
-        `Expected a failing baseline for ${command.name}, got exit ${result.exitCode}`,
-        [step.id],
-      );
-    assertBaseline(store, live, cwd, p, live, draft);
-    if (live.seed && steps.length < commands.length)
-      await assertWorkflowScope(
-        cwd,
-        Object.keys(draft.frozenFiles),
-        store.confirmedLinks(live, cwd),
-      );
-  }
-  if (!red.length)
-    throw new AttemptFailure(
-      "The approved fast checks passed before implementation. Add a regression that fails.",
-      steps.map((s) => s.id),
-    );
-  const fixed = recordBaseline(
-    p.digest,
-    draft.runner,
-    draft.tests,
-    draft.frozenFiles,
-    diagnosticText(red.join("\n"), 4096, store.secrets()),
-  );
-  store.write(store.path(live.run.id, `baselines/${id}.json`), {
-    ...fixed,
-    source,
-    steps: steps.map((s) => s.id),
-  });
-  return fixed;
-}
-
-export async function greenTests(
+export async function runDeclaredTests(
   store: WorkflowStore,
   runner: WorkflowRunner,
   live: Live,
@@ -484,7 +310,7 @@ export async function greenTests(
     );
     requireTestCommand(store, runner, name, step, result);
     if (result.outcome !== "completed" || result.exitCode !== 0)
-      throw new AttemptFailure("Frozen batch tests failed", [step.id]);
+      throw new AttemptFailure("Batch tests failed", [step.id]);
     assertBaseline(store, owner, cwd, p, live, fixed);
     return [step];
   }
@@ -510,7 +336,7 @@ export async function greenTests(
     );
     requireTestCommand(store, runner, file, step, result);
     if (result.outcome !== "completed" || result.exitCode !== 0)
-      throw new AttemptFailure(`Frozen test failed: ${file}`, [step.id]);
+      throw new AttemptFailure(`Test failed: ${file}`, [step.id]);
     steps.push(step);
     assertBaseline(store, owner, cwd, p, live, fixed);
   }

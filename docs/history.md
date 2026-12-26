@@ -5,7 +5,7 @@ History is evidence, not a second task manager or renewed execution consent.
 
 ## Current workflows
 
-- In the conversation, select a workflow's line to open its steps: test baselines, executed checks, quality cleanup, delivery and failures.
+- In the conversation, select a workflow's line to open its steps: preconditions, executed checks, quality cleanup, delivery and failures.
   **Open subagent context** shows the retained transcript; **Read retained step result** reads the retained result rather than its clipped status preview.
 - A delivery's view lists the agreement's assignments with each one's state (queued, running, completed, failed), its steps, and its own worktree when it ran beside others.
   While assignments run side by side, the line in the conversation counts them by state instead of naming steps.

@@ -27,8 +27,8 @@ import {
 import { projectConfig } from "../src/service/workflow-derived.ts";
 import {
   assertAcceptanceSteps,
-  freezeDraft,
   gateKey,
+  prepareCandidate,
   receiptBinding,
 } from "../src/service/workflows/acceptance.ts";
 import {
@@ -191,11 +191,10 @@ it("rejects contradictory, incomplete, stale or mixed batch witnesses", () => {
     nonce: "unique",
     files,
   });
-  const read = (input: unknown, red = false) =>
-    validateWitness(input, "unique", expected, red);
+  const read = (input: unknown) => validateWitness(input, "unique", expected);
   const green = { ...passed, file: expected[1] };
   expect(read(report(passed, green))).toHaveLength(2);
-  expect(read(report(failed, missing), true)).toHaveLength(2);
+  expect(() => read(report(failed, missing))).toThrow();
   for (const invalid of [
     report(passed),
     report(passed, passed),
@@ -217,16 +216,6 @@ it("rejects contradictory, incomplete, stale or mixed batch witnesses", () => {
     { failureKind: "runtime" },
   ])
     expect(() => read(report({ ...passed, ...changes }, green))).toThrow();
-  for (const changes of [
-    { failureKind: "syntax-or-config" },
-    { status: "error" },
-    { failureKind: undefined },
-    { failureKind: "runtime" },
-  ])
-    expect(() =>
-      read(report(failed, { ...missing, ...changes }), true),
-    ).toThrow();
-  expect(() => read(report(passed, missing), true)).toThrow();
 });
 
 it("requires a fresh private report, exact argv and the current nonce", () => {
@@ -234,7 +223,7 @@ it("requires a fresh private report, exact argv and the current nonce", () => {
   const entry = ["node", "runner.mjs", "{report}", "--", "{files}"];
   const batch = prepareBatch(entry, ["sub/a b.test.js"], "sub", temp);
   expect(batch.argv.slice(3)).toEqual(["--", "a b.test.js"]);
-  expect(() => batch.read(false)).toThrow();
+  expect(() => batch.read()).toThrow();
   writeFileSync(
     batch.argv[2],
     JSON.stringify({
@@ -244,7 +233,7 @@ it("requires a fresh private report, exact argv and the current nonce", () => {
     }),
     { mode: 0o600 },
   );
-  expect(() => batch.read(false)).toThrow();
+  expect(() => batch.read()).toThrow();
   expect(() => prepareBatch(entry, ["sub/-opt"], "sub", temp)).toThrow();
   expect(() => prepareBatch(entry, ["outside.test.js"], "sub", temp)).toThrow();
 });
@@ -344,16 +333,16 @@ it("extends an existing tracked test and inspects only the added Git lines for f
   git("commit", "-qm", "fixture");
   const head = git("rev-parse", "HEAD");
   extend("def test_new(): assert result() == 7\n");
-  expect((await freezeDraft(cwd, [file], [file], true, []))[file]).toMatch(
-    /^[a-f0-9]{64}$/,
-  );
+  expect(
+    (await prepareCandidate(cwd, [file], [file], true, [])).frozenFiles[file],
+  ).toMatch(/^[a-f0-9]{64}$/);
   extend('@unittest.skip("new")\ndef test_new(): pass\n');
-  await expect(freezeDraft(cwd, [file], [file], true, [])).rejects.toThrow(
+  await expect(prepareCandidate(cwd, [file], [file], true, [])).rejects.toThrow(
     "skip",
   );
   expect(git("rev-parse", "HEAD")).toBe(head);
 });
-it("rejects product changes and added skip markers, freezes tests and fixtures, not unrelated sources", async () => {
+it("rejects added skip markers and pins only declared tests alongside product changes", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "witness-"));
   const file = "test_api.py";
   const put = (text: string) => writeFileSync(join(cwd, file), text);
@@ -366,24 +355,22 @@ it("rejects product changes and added skip markers, freezes tests and fixtures, 
     "@unittest.skip",
   ]) {
     put(line);
-    await expect(freezeDraft(cwd, [file], [file], false, [])).rejects.toThrow(
-      "skip",
-    );
+    await expect(
+      prepareCandidate(cwd, [file], [file], false, []),
+    ).rejects.toThrow("skip");
   }
   put("assert value == 42");
-  await expect(
-    freezeDraft(cwd, [file], [file, "product.py"], false, []),
-  ).rejects.toThrow("product.py");
+  writeFileSync(join(cwd, "product.py"), "value = 42");
   mkdirSync(join(cwd, "fixtures"));
   writeFileSync(join(cwd, "fixtures/a"), "x");
-  const frozen = await freezeDraft(
+  const { frozenFiles: frozen } = await prepareCandidate(
     cwd,
     [file],
-    [file, "fixtures/a"],
+    [file, "fixtures/a", "product.py"],
     false,
     [],
   );
-  writeFileSync(join(cwd, "another.test.ts"), "unrelated");
+  expect(Object.keys(frozen)).toEqual([file]);
   assertInputs(cwd, frozen);
   put("assert True");
   expect(() => assertInputs(cwd, frozen)).toThrow(file);
@@ -426,7 +413,6 @@ it("refuses a duplicate, unexecuted, wrong command, wrong revision or wrong tip 
     runnerInputs(cwd, "", plan()),
     [],
     {},
-    "",
   );
   const live = {
     run: { id: "run", epoch: "epoch", revision: 0 },

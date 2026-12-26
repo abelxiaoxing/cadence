@@ -47,7 +47,7 @@ export class EngineerSession {
     id: string,
     prompt: string,
     boundaries: () => Omit<EngineerTurn, "prompt">,
-    check: (report: Report) => Promise<T | undefined>,
+    check: (report: Report) => Promise<T>,
   ) {
     const live = this.live,
       runner = this.runner,
@@ -58,31 +58,23 @@ export class EngineerSession {
     let rounds = 0;
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
-    let blocked: Report | undefined;
     const checkpoint = async (
       text: string,
       secrets: readonly string[],
     ): Promise<OwnerFeedback> => {
       if (done || failure) throw new ContractError("stale");
-      let feedback = "";
+      let feedback: string;
       try {
         store.assertRunning(live);
         const report = implementationReport(text, secrets);
         if (!report)
           throw new AcceptanceInputError(
-            "Report a summary and status baseline (with tests), completed or blocked.",
+            "Report a summary and status completed or blocked.",
           );
-        if (report.status === "blocked") {
-          blocked = report;
+        if (report.status === "blocked")
           throw new Error("Engineer blocked: " + report.summary);
-        }
-        const value = await check(report);
-        if (value !== undefined) {
-          done = { report, value };
-          return null;
-        }
-        feedback =
-          "Baseline frozen. Implement the agreed behavior without changing the tests. Review the diff, update required documents and call cadence_report completed.";
+        done = { report, value: await check(report) };
+        return null;
       } catch (error) {
         if (
           !(
@@ -133,7 +125,7 @@ export class EngineerSession {
       const scope = boundaries();
       if (initial.writes && !scope.writes)
         feedback +=
-          " Git conflicts are resolved. The temporary conflict-only restriction has ended. Fix remaining checks within the agreement; frozen inputs still apply.";
+          " Git conflicts are resolved. The temporary conflict-only restriction has ended. Fix remaining checks within the agreement; protected inputs still apply.";
       return { prompt: feedback, ...scope };
     };
     // Await the original launch, including stream draining, shutdown and native
@@ -157,16 +149,6 @@ export class EngineerSession {
         step.text || "Engineer stopped after confirmed cleanup",
       );
     runner.success(result, step);
-    // Keep a suggestion only from the joined, acknowledged report. Never
-    // edit or unprotect the source. Settlement validates before persistence.
-    if (
-      blocked?.defect &&
-      report &&
-      canonicalJson(blocked) === canonicalJson(report) &&
-      live.delivery?.view.worktreeRoot === cwd &&
-      live.routing.acceptance?.tests.length
-    )
-      live.routing.suggestion = blocked.defect;
     if (failure) throw failure.error;
     if (
       !done ||

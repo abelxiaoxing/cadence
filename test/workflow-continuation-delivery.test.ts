@@ -1,6 +1,6 @@
 // @module-tag slow
 /** Real two-run local-merge worktree continuation: blocked run records changed
- * files, continuation seeds fresh worktree, witnesses red on clean base commit,
+ * files, continuation seeds a fresh worktree with editable tests and code,
  * replays onto moved main, and lands cleanly without mutating the source run. */
 
 import { randomUUID } from "node:crypto";
@@ -20,9 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import {
   continuationCandidate,
-  readableContinuation,
   type WorkflowRequest,
 } from "../src/service/contracts/workflow.ts";
+import { recordBaseline } from "../src/service/workflow-acceptance.ts";
 import type { Report } from "../src/service/workflows/engineer.ts";
 import {
   UnacceptedWorkflowCommand,
@@ -35,7 +35,7 @@ import { plan } from "./helpers/workflow-plan.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
-function makeWorkflows(secrets: string[] = []) {
+function makeWorkflows() {
   const f = deliveryFixture();
   f.git("config", "user.name", "Fixture");
   f.git("config", "core.autocrlf", "false");
@@ -93,7 +93,7 @@ function makeWorkflows(secrets: string[] = []) {
       assertCurrent() {},
     },
     choice: { snapshot: () => ({ version }) },
-    secrets: () => secrets,
+    secrets: () => [],
   } as unknown as ConstructorParameters<typeof Workflows>[0]);
   const propose = (
     definition: Extract<WorkflowRequest, { action: "deliver" }>["plan"],
@@ -190,13 +190,6 @@ function makeWorkflows(secrets: string[] = []) {
 const path = "tests/test_spawn.cjs";
 const oldText = '"(3, 0, -2)"';
 const newText = '"(3.0, 0.0, -2.0)"';
-const defect = {
-  kind: "frozen-test-defect" as const,
-  reason: "Wrong engine format",
-  evidence: "Observed (3.0, 0.0, -2.0)",
-  preservation: "All components still match exactly",
-  changes: [{ path, oldText, newText }],
-};
 const script = `const fs = require("node:fs");
 if (!fs.existsSync("product.txt")) { console.error("missing entity"); process.exit(1); }
 require("node:assert").strictEqual(fs.readFileSync("product.txt","utf8").trim(),${oldText});\n`;
@@ -216,29 +209,17 @@ const completed = {
   status: "completed" as const,
   summary: "Reviewed implementation and tests",
 };
-async function blocked(
-  f: ReturnType<typeof makeWorkflows>,
-  suggestion = defect,
-) {
+async function blocked(f: ReturnType<typeof makeWorkflows>) {
   const first = await f.runPlan(definition, async (cwd, _prompt, send) => {
     mkdirSync(join(cwd, "tests"));
     mkdirSync(join(cwd, "fixtures"));
     writeFileSync(join(cwd, "fixtures/world.json"), "{}\n");
     writeFileSync(join(cwd, path), script);
     chmodSync(join(cwd, path), 0o755);
-    const frozen = await send({
-      status: "baseline",
-      summary: "spawn regression",
-      tests: [path],
-    });
-    expect(frozen).toMatchObject({
-      protected: expect.arrayContaining([path, "fixtures/world.json"]),
-    });
     writeFileSync(join(cwd, "product.txt"), "(3.0, 0.0, -2.0)\n");
     const report = {
       status: "blocked" as const,
-      summary: "Frozen Vector3 literal is wrong",
-      defect: suggestion,
+      summary: "Vector3 literal is wrong",
     };
     await send(report);
     return report;
@@ -248,7 +229,10 @@ async function blocked(
   expect(first.run.notice).toContain("Changed files so far:");
   expect(first.run.notice).toContain("product.txt");
   expect(first.run.notice).toContain(path);
-  expect(first.run.retained).toMatchObject({ files: 3, frozen: 2 });
+  expect(first.run.retained).toMatchObject({
+    files: 3,
+    changes: { added: 3, changed: 0, deleted: 0 },
+  });
   const report = f.workflows.store.path(first.run.id, "report.md");
   expect(readFileSync(report, "utf8").split("## Changed files")[1]).toContain(
     "product.txt",
@@ -268,7 +252,7 @@ async function blocked(
   expect(f.head(f.root)).toBe(f.base);
   return first.run;
 }
-describe("after a settled frozen-test blocker", () => {
+describe("after a settled implementation blocker", () => {
   let f: ReturnType<typeof makeWorkflows>;
   let first: Awaited<ReturnType<typeof blocked>>;
   beforeEach(async () => {
@@ -278,7 +262,7 @@ describe("after a settled frozen-test blocker", () => {
   afterEach(async () => {
     await f.close();
   });
-  it("continues a blocked local-merge run, witnesses red on clean base, absorbs moved main, and lands cleanly", async () => {
+  it("restores a blocked local-merge run, allows test repairs, absorbs moved main, and lands cleanly", async () => {
     const source = first.delivery!.worktreeRoot;
     writeFileSync(join(f.root, "unrelated.txt"), "moved\n");
     f.git("add", "unrelated.txt");
@@ -288,49 +272,45 @@ describe("after a settled frozen-test blocker", () => {
       request,
       async (cwd, prompt, send, protectedPaths) => {
         expect(prompt).toContain(first.id);
-        expect(protectedPaths).toContain(path);
-        expect(protectedPaths).toContain("fixtures/world.json");
+        expect(protectedPaths).not.toContain(path);
+        expect(protectedPaths).not.toContain("fixtures/world.json");
+        expect(readFileSync(join(cwd, "fixtures/world.json"), "utf8")).toBe(
+          "{}\n",
+        );
         expect(readFileSync(join(cwd, "product.txt"), "utf8").trim()).toBe(
           "(3.0, 0.0, -2.0)",
         );
         const file = join(cwd, path);
-        const corrected = readFileSync(file, "utf8");
-        expect(corrected).toBe(script.replace(oldText, newText));
+        expect(readFileSync(file, "utf8")).toBe(script);
         if (process.platform !== "win32")
           expect(statSync(file).mode & 0o111).not.toBe(0);
-        expect(existsSync(join(cwd, "..", "witness"))).toBe(false);
-        writeFileSync(file, "process.exit(0)");
-        expect(await send(completed)).toMatchObject({
-          prompt: expect.stringContaining("Frozen input changed"),
-        });
-        writeFileSync(file, corrected);
+        writeFileSync(file, script.replace(oldText, newText));
         writeFileSync(join(cwd, "notes.md"), "Godot 4.8\n");
-        expect(await send(completed)).toBeNull();
-        return completed;
+        const report = { ...completed, tests: [path] };
+        expect(await send(report)).toBeNull();
+        return report;
       },
     );
     expect(run.status, run.notice).toBe("completed");
-    expect(proposal.continuation?.amendment).toEqual(defect);
     const record = (id: string, name: string) =>
       JSON.parse(readFileSync(f.workflows.store.path(id, name), "utf8"));
     const old = record(first.id, "acceptance-baseline.json");
     const revised = record(run.id, "acceptance-baseline.json");
-    expect(revised.frozenFiles[path]).not.toBe(old.frozenFiles[path]);
-    expect(revised.frozenFiles["fixtures/world.json"]).toBe(
-      old.frozenFiles["fixtures/world.json"],
-    );
+    expect(revised.tests).toEqual([path]);
+    expect(revised.digest).not.toBe(old.digest);
     expect(record(run.id, "continuation.json")).toMatchObject({
       runId: first.id,
       baseline: old.digest,
       approved: proposal.digest,
-      restoredBaseline: revised.digest,
+      restoredBaseline: recordBaseline(
+        proposal.digest,
+        old.runner,
+        old.tests,
+        {},
+      ).digest,
     });
     expect(run.mergedCommit).toBe(f.head(f.root));
-    expect(run.steps.filter((s) => s.expectedRed)).toMatchObject([
-      { exitCode: 1, text: expect.stringContaining("missing entity") },
-    ]);
     expect(run.steps.filter((s) => s.id.startsWith("setup:"))).toHaveLength(1);
-    expect(run.steps.some((s) => s.id.includes("witness"))).toBe(false);
     expect(readFileSync(join(f.root, "unrelated.txt"), "utf8").trim()).toBe(
       "moved",
     );
@@ -339,40 +319,14 @@ describe("after a settled frozen-test blocker", () => {
     expect(() => f.propose({ ...definition, continueFrom: run.id })).toThrow();
   });
 
-  it("binds a refusal of the saved suggestion through both seed stages and a new Engineer", async () => {
-    const request = { continueFrom: first.id, amendment: "unchanged" as const };
-    const p = f.propose(request);
-    expect(p.digest).not.toBe(f.propose({ continueFrom: first.id }).digest);
-    expect(p.continuation?.amendment).toBeUndefined();
-    expect(readableContinuation(p.continuation)).toContain(
-      "Restore frozen inputs unchanged",
-    );
-    const next = await f.runPlan(
-      request,
-      async (cwd, _prompt, send, protectedPaths) => {
-        expect(protectedPaths).toContain(path);
-        expect(readFileSync(join(cwd, path), "utf8")).toBe(script);
-        const report = {
-          status: "blocked" as const,
-          summary: "original test confirmed",
-        };
-        await send(report);
-        return report;
-      },
-    );
-    expect(next.run.notice).toContain("original test confirmed");
-    expect(next.run.steps.some((s) => s.expectedRed)).toBe(true);
-    expect(
-      f.propose({ continueFrom: first.id }).continuation?.amendment,
-    ).toEqual(defect);
-  });
-  it("rejects weakened terms, substituted frozen bytes, runner drift and a green-on-base amendment", async () => {
+  it("rejects weakened terms, substituted test bytes and runner drift", () => {
     const request = { ...definition, continueFrom: first.id };
     for (const change of [
       { acceptanceKind: "command" as const },
       { checks: [{ name: "other", command: "node -v" }] },
       { acceptance: "different" },
       { setup: [] },
+      { policy: { installs: true } },
     ])
       expect(() => f.propose({ ...request, ...change })).toThrow();
     const source = first.delivery!.worktreeRoot;
@@ -381,28 +335,9 @@ describe("after a settled frozen-test blocker", () => {
     writeFileSync(join(source, path), script);
     writeFileSync(join(source, "vitest.config.ts"), "export default {}");
     expect(() => f.propose(request)).toThrow();
-    unlinkSync(join(source, "vitest.config.ts"));
-    const next = await f.runPlan(
-      {
-        continueFrom: first.id,
-        amendment: {
-          ...defect,
-          changes: [{ path, oldText: script, newText: "process.exit(0)" }],
-        },
-      },
-      async () => {
-        throw Error("no worker before red");
-      },
-    );
-    expect(next.run.status).toBe("failed");
-    expect(next.run.notice).toContain("passed before implementation");
-    expect(next.run.steps.some((s) => s.kind === "implementation")).toBe(false);
-    expect(
-      existsSync(join(next.run.delivery!.worktreeRoot, "product.txt")),
-    ).toBe(false);
   });
 
-  it("keeps checks and corrected tests through a canceled continuation, with no automatic restart", async () => {
+  it("keeps checks and tests through a canceled continuation, with no automatic restart", async () => {
     const extra = { name: "more", command: "node -v", tier: "heavy" as const };
     const next = await f.runPlan(
       { continueFrom: first.id, checks: [extra] },
@@ -424,30 +359,27 @@ describe("after a settled frozen-test blocker", () => {
     const again = f.propose({ continueFrom: next.run.id });
     expect(again.plan.checks).toEqual([...definition.checks, extra]);
     expect(again.continuation?.files).toContain("review.md");
-    expect(again.continuation?.amendment).toBeUndefined();
+    expect(again.continuation?.files).toContain(path);
     expect(again.continuation?.agreement).toBe(next.proposal.digest);
     expect(() =>
       f.propose({ ...definition, continueFrom: next.run.id }),
     ).toThrow();
   });
 
-  it("refuses drift between red and product restoration before admitting any Engineer", async () => {
+  it("refuses drift during setup before restoring any work or admitting an Engineer", async () => {
     const source = first.delivery!.worktreeRoot;
-    // Instrument a checkpoint, never replace the native process or Git path.
-    const checkpoint = f.workflows.runner.checkpoint.bind(f.workflows.runner);
-    vi.spyOn(f.workflows.runner, "checkpoint").mockImplementation(
-      (live, id, ...args) => {
-        const step = checkpoint(live, id, ...args);
-        if (id === "engineer-baseline")
+    const finish = f.workflows.runner.finishStep.bind(f.workflows.runner);
+    vi.spyOn(f.workflows.runner, "finishStep").mockImplementation(
+      (live, step, ...args) => {
+        finish(live, step, ...args);
+        if (step.id.startsWith("setup:"))
           writeFileSync(join(source, "product.txt"), "drift");
-        return step;
       },
     );
     const failed = await f.runPlan({ continueFrom: first.id }, async () => {
       throw Error("unexpected engineer");
     });
     expect(failed.run.status).toBe("failed");
-    expect(failed.run.steps.some((s) => s.expectedRed)).toBe(true);
     expect(failed.run.notice).toContain("stale");
     expect(failed.run.steps.some((s) => s.kind === "implementation")).toBe(
       false,
@@ -457,39 +389,6 @@ describe("after a settled frozen-test blocker", () => {
     ).toBe(false);
     expect(failed.run.retained).toBeUndefined();
   });
-
-  it("binds revised bytes and added checks; refuses out-of-scope changes and old scope reductions", () => {
-    const source = { continueFrom: first.id };
-    const revised = {
-      ...defect,
-      changes: [{ path, oldText, newText: '"(3.0,0.0,-2.0)"' }],
-    };
-    const a = f.propose(source);
-    const b = f.propose({ ...source, amendment: revised });
-    expect(a.digest).not.toBe(b.digest);
-    expect(a.continuation?.digest).not.toBe(b.continuation?.digest);
-    expect(() =>
-      f.propose({
-        ...source,
-        amendment: {
-          ...defect,
-          changes: [{ path: "product.txt", oldText, newText }],
-        },
-      }),
-    ).toThrow();
-    expect(() =>
-      f.propose({
-        ...source,
-        amendment: {
-          ...defect,
-          changes: [{ path, oldText, newText: "it.skip()" }],
-        },
-      }),
-    ).toThrow();
-    expect(() =>
-      f.propose({ ...definition, ...source, policy: { installs: true } }),
-    ).toThrow();
-  });
 });
 it("records the actual replay parent and excludes other deliveries from a retained seed", async () => {
   const f = makeWorkflows();
@@ -497,22 +396,16 @@ it("records the actual replay parent and excludes other deliveries from a retain
     const result = await f.runPlan(definition, async (cwd, _prompt, send) => {
       mkdirSync(join(cwd, "tests"));
       writeFileSync(join(cwd, path), script);
-      await send({
-        status: "baseline",
-        tests: [path],
-        summary: "initial test",
-      });
       writeFileSync(join(cwd, "product.txt"), "(3.0, 0.0, -2.0)\n");
       writeFileSync(join(f.root, "other.txt"), "not ours");
       f.git("add", "other.txt");
       f.git("commit", "-qm", "another delivery");
-      expect(await send(completed)).toMatchObject({
+      expect(await send({ ...completed, tests: [path] })).toMatchObject({
         prompt: expect.stringContaining("Repository checks failed"),
       });
       const report = {
         status: "blocked" as const,
         summary: "bad literal",
-        defect,
       };
       await send(report);
       return report;
@@ -565,85 +458,8 @@ it("preserves command-only runner pins even when a blocked worker leaves its gat
   }
 });
 
-it.each([
-  { path: "product.txt", oldText: "(3.0, 0.0, -2.0)", newText: "new" },
-  { path, oldText: "missing expression", newText },
-  { path, oldText: "fs", newText },
-  { path, oldText, newText: "test.skip()" },
-])(
-  "drops unusable blocked suggestions without losing the blocker or default continuation: $oldText",
-  async (edit) => {
-    const f = makeWorkflows();
-    try {
-      const run = await blocked(f, { ...defect, changes: [edit] });
-      expect(run.notice).toContain("Engineer blocked: Frozen Vector3");
-      expect(run.notice).toContain("suggestion was not saved");
-      expect(existsSync(f.workflows.store.path(run.id, "defect.json"))).toBe(
-        false,
-      );
-      expect(
-        f.propose({ continueFrom: run.id }).continuation?.amendment,
-      ).toBeUndefined();
-    } finally {
-      await f.close();
-    }
-  },
-);
-it("exposes counts and a freshly redacted suggestion summary, not proposed test bytes, on the run", async () => {
-  const secrets: string[] = [];
-  const f = makeWorkflows(secrets);
-  try {
-    const run = await blocked(f);
-    expect(run.retained).toMatchObject({
-      changes: { added: 3, changed: 0, deleted: 0 },
-      suggestion: { reason: defect.reason, replacements: 1 },
-    });
-    secrets.push("engine format");
-    const view = f.workflows.view(run.id);
-    if (view.kind !== "workflow" || view.response.type !== "run")
-      throw Error("missing run");
-    expect(view.response.run.retained?.suggestion).toEqual({
-      reason: "Wrong [redacted]",
-      replacements: 1,
-    });
-    expect(JSON.stringify(view.response.run.retained)).not.toContain("oldText");
-    // Newly sensitive advice must not be silently rewritten or required.
-    expect(() => f.propose({ continueFrom: run.id })).toThrow();
-    const unchanged = f.propose({
-      continueFrom: run.id,
-      amendment: "unchanged",
-    });
-    expect(unchanged.continuation?.amendment).toBeUndefined();
-  } finally {
-    await f.close();
-  }
-});
-it("retains the diagnostic delta but does not offer unclassified behavior tests as a seed", async () => {
-  const f = makeWorkflows();
-  try {
-    const helper = "tests/helper.test.js";
-    const { run } = await f.runPlan(definition, async (cwd, _prompt, send) => {
-      mkdirSync(join(cwd, "tests"));
-      writeFileSync(join(cwd, path), script);
-      await send({ status: "baseline", summary: "red", tests: [path] });
-      writeFileSync(join(cwd, helper), "// extra");
-      const report = { status: "blocked" as const, summary: "blocked" };
-      await send(report);
-      return report;
-    });
-    expect(run.notice).toContain("unclassified test or fixture: " + helper);
-    expect(run.retained).toBeUndefined();
-    expect(continuationCandidate(run)).toBe(false);
-    expect(
-      readFileSync(f.workflows.store.path(run.id, "changes.json"), "utf8"),
-    ).toContain(helper);
-    expect(() => f.propose({ continueFrom: run.id })).toThrow();
-  } finally {
-    await f.close();
-  }
-});
 it.each(["command", "preserve"] as const)(
-  "restores ordinary test and fixture changes for %s without a red baseline",
+  "restores ordinary test and fixture changes for %s",
   async (acceptanceKind) => {
     const f = makeWorkflows();
     try {
@@ -677,7 +493,6 @@ it.each(["command", "preserve"] as const)(
         },
       );
       expect(next.status, next.notice).toBe("completed");
-      expect(next.steps.some((s) => s.expectedRed)).toBe(false);
     } finally {
       await f.close();
     }
@@ -849,7 +664,7 @@ it.each([
   },
 );
 
-it("verify-green allows single-phase code+test+helper edits, warm test repairs in one Engineer session, and continueFrom without red observation", async () => {
+it("allows code, test and helper edits with warm test repairs in one Engineer session", async () => {
   const f = makeWorkflows();
   try {
     mkdirSync(join(f.root, ".cadence"), { recursive: true });
@@ -859,9 +674,8 @@ it("verify-green allows single-phase code+test+helper edits, warm test repairs i
     );
     f.git("add", ".cadence/config.json");
     f.git("commit", "-qm", "declare per-file test runner");
-    const vgPlan = {
+    const featurePlan = {
       ...plan(),
-      verificationMode: "verify-green" as const,
       checks: [
         {
           name: "heavy-only-gate",
@@ -872,7 +686,7 @@ it("verify-green allows single-phase code+test+helper edits, warm test repairs i
       ],
     };
     let engineerCalls = 0;
-    const { run } = await f.runPlan(vgPlan, async (cwd, _prompt, send) => {
+    const { run } = await f.runPlan(featurePlan, async (cwd, _prompt, send) => {
       engineerCalls++;
       mkdirSync(join(cwd, "test/helpers"), { recursive: true });
       mkdirSync(join(cwd, "test/fixtures"), { recursive: true });
@@ -893,17 +707,15 @@ it("verify-green allows single-phase code+test+helper edits, warm test repairs i
         prompt: expect.stringContaining("exclude helpers"),
       });
 
-      // Second attempt lists the real test file -> fails test, returns warm feedback,
-      // and leaves test/feature.test.js UNLOCKED so Engineer can fix both test and code!
-      const redFeedback = (await send({
+      // A failed candidate must leave both test and code editable.
+      const feedback = (await send({
         status: "completed",
         summary: "second",
         tests: ["test/feature.test.js"],
       })) as { prompt?: string; protected?: string[] } | null;
-      expect(redFeedback?.prompt).toContain("Owner feedback");
-      expect(redFeedback?.protected).not.toContain("test/feature.test.js");
+      expect(feedback?.prompt).toContain("Owner feedback");
+      expect(feedback?.protected).not.toContain("test/feature.test.js");
 
-      // Fix BOTH the test bug and the product code in the SAME Engineer session.
       writeFileSync(join(cwd, "product.js"), "module.exports = 42;\n");
       writeFileSync(
         join(cwd, "test/feature.test.js"),
@@ -919,7 +731,6 @@ it("verify-green allows single-phase code+test+helper edits, warm test repairs i
     });
     expect(run.status, run.notice).toBe("completed");
     expect(engineerCalls).toBe(1);
-    expect(run.steps.some((s) => s.expectedRed)).toBe(false);
     expect(run.verification?.testFileCount).toBe(1);
     expect(readFileSync(join(f.root, "product.js"), "utf8")).toBe(
       "module.exports = 42;\n",
@@ -929,7 +740,7 @@ it("verify-green allows single-phase code+test+helper edits, warm test repairs i
   }
 }, 15000);
 
-it("verify-green continueFrom restores tests, helpers and code without forcing red observation", async () => {
+it("restores tests, helpers and code together for a new Engineer", async () => {
   const f = makeWorkflows();
   try {
     mkdirSync(join(f.root, ".cadence"), { recursive: true });
@@ -939,9 +750,8 @@ it("verify-green continueFrom restores tests, helpers and code without forcing r
     );
     f.git("add", ".cadence/config.json");
     f.git("commit", "-qm", "declare per-file test runner");
-    const vgPlan = {
+    const featurePlan = {
       ...plan(),
-      verificationMode: "verify-green" as const,
       checks: [
         {
           name: "heavy-only-gate",
@@ -952,7 +762,7 @@ it("verify-green continueFrom restores tests, helpers and code without forcing r
       ],
     };
     const { run: blocked } = await f.runPlan(
-      vgPlan,
+      featurePlan,
       async (cwd, _prompt, send) => {
         mkdirSync(join(cwd, "test/helpers"), { recursive: true });
         writeFileSync(
@@ -987,53 +797,8 @@ it("verify-green continueFrom restores tests, helpers and code without forcing r
       },
     );
     expect(resumed.status, resumed.notice).toBe("completed");
-    expect(resumed.steps.some((s) => s.expectedRed)).toBe(false);
+    expect(resumed.verification?.testFileCount).toBe(1);
   } finally {
     await f.close();
   }
 }, 15000);
-
-it("red-green explicit mode still freezes tests and ignores any tests list on completed", async () => {
-  const f = makeWorkflows();
-  try {
-    mkdirSync(join(f.root, ".cadence"), { recursive: true });
-    writeFileSync(
-      join(f.root, ".cadence/config.json"),
-      JSON.stringify({ testFile: ["node", "{file}"] }),
-    );
-    f.git("add", ".cadence/config.json");
-    f.git("commit", "-qm", "declare per-file test runner");
-    const rgPlan = {
-      ...definition,
-      verificationMode: "red-green" as const,
-    };
-    const { run } = await f.runPlan(rgPlan, async (cwd, _prompt, send) => {
-      mkdirSync(join(cwd, "tests"), { recursive: true });
-      writeFileSync(join(cwd, path), script);
-      const next = (await send({
-        status: "baseline",
-        summary: "red",
-        tests: [path],
-      })) as { protected?: string[] } | null;
-      expect(next?.protected).toContain(path);
-      writeFileSync(join(cwd, "product.txt"), "(3, 0, -2)\n");
-      // Even if Engineer sends a different tests list on completed, red-green keeps frozen baseline.
-      writeFileSync(join(cwd, "tests/other.test.js"), "process.exit(0);\n");
-      const report = {
-        status: "completed" as const,
-        summary: "implemented",
-        tests: ["tests/other.test.js"],
-      };
-      expect(await send(report)).toBeNull();
-      return report;
-    });
-    expect(run.status, run.notice).toBe("completed");
-    expect(run.steps.some((s) => s.expectedRed)).toBe(true);
-    expect(run.steps.some((s) => s.id.includes(path))).toBe(true);
-    expect(run.steps.some((s) => s.id.includes("tests/other.test.js"))).toBe(
-      false,
-    );
-  } finally {
-    await f.close();
-  }
-});

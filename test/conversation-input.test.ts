@@ -1364,7 +1364,6 @@ function coordinatorFixture() {
     expect(receipt).toMatchObject({ runId: expect.any(String) });
     const wanted = {
       ...agreement,
-      verificationMode: "verify-green",
       investigations: expected,
     };
     if (draft) {
@@ -1661,7 +1660,6 @@ it("coordinator IPC binds a full Pi user UUID only to its exact delivery marker"
   expect(f.answers.get(user)).toBeDefined();
   expect(f.deliveredPlans.at(-1)?.plan).toEqual({
     ...agreement,
-    verificationMode: "verify-green",
     investigations: [f.answers.get(user)],
   });
   await f.finish(a.worker);

@@ -30,7 +30,6 @@ async function run() {
       const [target] = testModules;
       if (testModules.length !== 1 || target.moduleId !== id)
         throw new Error("Missing or unexpected test module");
-      // Importing a not-yet-implemented module is a legitimate TDD failure.
       if (target.state() === "failed") process.exitCode = 1;
       else if (target.state() !== "passed")
         throw new Error(`Test module ${target.state()}`);

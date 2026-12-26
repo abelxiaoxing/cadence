@@ -5,8 +5,8 @@
 ### Test-based delivery
 
 The generated owner fixture exercises direct delivery and model binding through real SDK workers.
-The acceptance suite covers owner-observed red and green commands, protected inputs, mismatched receipts and this repository's own test command under a managed `node_modules` link.
-Delivery and landing fixtures run real checks in Git worktrees against frozen inputs, integrated behavior, moving targets, user edits and grouped member receipts.
+The acceptance suite covers owner-observed commands, protected inputs, mismatched receipts and this repository's own test command under a managed `node_modules` link.
+Delivery and landing fixtures run real checks in Git worktrees against pinned candidate inputs, integrated behavior, moving targets, user edits and grouped member receipts.
 
 Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`, `test/workflow-replay-boundaries.test.ts`, `test/workflow-continuation.test.ts`, `test/workflow-continuation-delivery.test.ts`
 
@@ -30,9 +30,9 @@ Anchors: `test/gateway-prepare.test.ts`, `test/gateway-send.test.ts`, `test/gate
 
 Pair the owner test for shared control, direct delivery and design binding with the Web and CLI suites (`shared-conversation-control`, `cadence-mode`, `workflow-reader`).
 Pair `test/worker-generation.test.ts` and `test/worker-recovery.test.ts` with the SDK coverage in `test/worker-model.test.mjs` and `test/worker-transports.test.mjs`.
-`test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts; `test/workflow-verify-green.test.ts` covers `verify-green` candidate validation.
+`test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts; `test/workflow-candidate.test.ts` covers candidate validation and retained test obligations during repairs.
 
-Anchors: `test/workbench-cadence-control.test.ts`, `test/shared-conversation-control.test.ts`, `test/workflow-reader.test.ts`, `test/workflow-verify-green.test.ts`, `test/cadence-mode.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
+Anchors: `test/workbench-cadence-control.test.ts`, `test/shared-conversation-control.test.ts`, `test/workflow-reader.test.ts`, `test/workflow-candidate.test.ts`, `test/cadence-mode.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
 
 ### WebUI rendering, streaming and theme suites
 
@@ -62,7 +62,7 @@ Anchors: `test/web/statusbar.test.tsx`, `test/web/entry-recovery.test.tsx`, `tes
 
 The root config includes `test/**/*.test.{ts,mjs}` only, so `vitest run test/web/<file>.tsx` finds no test file; the Web config lists no `slow` tag, so adding `--tags-filter` there is rejected.
 For an exact file use `node scripts/test-file.mjs <file>`: the launcher initializes one Vitest configuration, looks up its absolute module ID rather than a substring filter and runs just that specification.
-A failed import can be red even before any case executes; no matching file or an entirely skipped module cannot supply a witness.
+A failed import, no matching file or an entirely skipped module cannot supply a passing witness.
 
 Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`, `scripts/test-file.mjs`, `test/test-file.test.mjs`
 

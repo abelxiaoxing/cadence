@@ -49,15 +49,6 @@ it("implementation reports distinguish blocked work from a complete assignment w
   ).toBe("blocked");
   expect(
     implementationReport(
-      JSON.stringify({
-        status: "baseline",
-        summary: "Draft",
-        tests: ["test.py"],
-      }),
-    ),
-  ).toEqual({ status: "baseline", summary: "Draft", tests: ["test.py"] });
-  expect(
-    implementationReport(
       JSON.stringify({ status: "partial", summary: "draft" }),
     ),
   ).toBeNull();
@@ -83,7 +74,7 @@ it("implementation reports distinguish blocked work from a complete assignment w
   for (const reply of [
     '{"status":"completed","summary":"ok","tests":[{"command":"true"}]}',
     '{"status":"completed","summary":"ok","tests":["a"],"approved":true}',
-    '{"status":"baseline","summary":"red","tests":[]}',
+    '{"status":"baseline","summary":"Draft","tests":["test.py"]}',
     '{"status":"completed","summary":"ok","lessons":"one"}',
     '{"status":"completed","summary":"ok","lessons":[1]}',
     '{"status":"completed","summary":"ok","lessons":[""]}',

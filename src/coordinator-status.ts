@@ -109,7 +109,7 @@ const validation = "Validation failed for tool ";
 const malformed = "Invalid arguments for tool ";
 const diagnosticFields = new Set(
   [
-    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom amendment defect changes oldText newText evidence preservation delivery acceptanceKind verificationMode policy installs",
+    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom delivery acceptanceKind policy installs",
     "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs",
     "questions options recommended reason question option label id cost when agreement outcome",
     "roots checkout investigation match section proposal continuation runId stepId offset digest before page transcript",

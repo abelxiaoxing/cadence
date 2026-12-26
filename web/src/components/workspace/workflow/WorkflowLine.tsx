@@ -209,17 +209,14 @@ export function WorkflowOutcome({
       {continuationCandidate(run) && (
         <p>
           {run.retained &&
-            t("Preserved files: {files}, including {frozen} frozen inputs.", {
-              files: run.retained.files,
-              frozen: run.retained.frozen,
-            })}{" "}
+            t("Preserved files: {files}.", { files: run.retained.files })}{" "}
           {onDiscuss ? (
             <button
               type="button"
               onClick={() =>
                 onDiscuss(
                   t(
-                    "Prepare a continuation plan for run {id}. Keep all acceptance conditions and show any proposed test fixes. Do not start work.",
+                    "Prepare a continuation plan for run {id}. Keep all acceptance conditions. Do not start work.",
                     { id: run.id },
                   ),
                 )

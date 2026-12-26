@@ -11,7 +11,6 @@ import { ContractError, parseWireJson } from "../contracts/core.ts";
 import type { ExecutionContext } from "../contracts/models.ts";
 import {
   type AcceptanceRecord,
-  type FrozenTestDefect,
   type WorkflowBuild,
   type WorkflowCheck,
   type WorkflowProposal,
@@ -232,7 +231,6 @@ export interface OwnerWorkEntry {
 
 export interface RoutingState {
   acceptance?: RecordedBaseline;
-  suggestion?: FrozenTestDefect;
   planned?: RoutePlan;
   /** Compact settled work summaries from implementation/repair steps (persisted
    * to owner-context.json) for continuable owner context across direct repairs. */

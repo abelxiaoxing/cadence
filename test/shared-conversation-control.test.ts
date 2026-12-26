@@ -446,7 +446,6 @@ describe("Phase 3: shared conversation control, revision lock & idempotency", ()
         plan: {
           ...plan(),
           delivery: "working-copy" as const,
-          verificationMode: "verify-green" as const,
         },
         model: { ...version, conversation: { id: conversationId, cwd: root } },
       },

@@ -9,8 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
-import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
+import { sanitizeText } from "../worker-redaction.ts";
 import { readBounded, safeDirectory } from "../workspace.ts";
 import {
   ContractError,
@@ -22,14 +21,11 @@ import {
   parseWireJson,
 } from "./contracts/core.ts";
 import {
-  type ContinuationInput,
+  currentAgreementTerms,
   type DeliveryPlacement,
-  decodeFrozenTestDefect,
   decodeWorkflowRun,
-  deliveryOutcomes,
-  effectiveVerificationMode,
-  type FrozenTestDefect,
   isArchivedPlan,
+  isHistoricalTestFirst,
   WORKFLOW_LIMITS,
   type WorkflowContinuation,
   type WorkflowPlan,
@@ -39,7 +35,6 @@ import { hash } from "./private-files.ts";
 import { worktreeIdentity } from "./repository-coordination.ts";
 import {
   AcceptanceInputError,
-  amendedTest,
   fixturePath,
   proposalDigest,
   type RecordedBaseline,
@@ -70,7 +65,6 @@ interface SeedEntry {
   change: "added" | "changed" | "deleted";
   sha256: string | null;
   executable: boolean;
-  amended?: string;
 }
 export interface ObservedSeed {
   source: string;
@@ -112,6 +106,8 @@ export function sourceAgreement(store: WorkflowStore, id: string) {
     !p.delivery
   )
     refuse("requires a current single-Engineer local delivery agreement");
+  if (isHistoricalTestFirst(p.plan))
+    refuse("historical test-first agreements are read-only");
   return p;
 }
 
@@ -228,7 +224,6 @@ function sourceBaseline(
   store: WorkflowStore,
   id: string,
   digest: string,
-  redGreen: boolean,
   runner: RecordedBaseline["runner"],
 ) {
   const record = read(store, id, "acceptance-baseline.json");
@@ -238,16 +233,15 @@ function sourceBaseline(
     "runner",
     "frozenFiles",
     "tests",
-    "redExcerpt",
+    ...(Object.hasOwn(record, "redExcerpt") ? ["redExcerpt"] : []),
   ]);
-  // Multiple verify-green reports can add tests within the same delivery scope.
-  const tests = list(b.tests, redGreen ? 32 : WORKFLOW_LIMITS.scope, (path) => {
+  // Multiple reports can add tests within the same delivery scope.
+  const tests = list(b.tests, WORKFLOW_LIMITS.scope, (path) => {
     if (typeof path !== "string" || !workflowBoundary(path) || !testPath(path))
       return refuse("invalid retained test");
     return path;
   });
   if (
-    (redGreen && !tests.length) ||
     new Set(tests).size !== tests.length ||
     !b.frozenFiles ||
     typeof b.frozenFiles !== "object" ||
@@ -266,11 +260,11 @@ function sourceBaseline(
   );
   if (canonicalJson(b.runner) !== canonicalJson(runner))
     refuse("pinned runner/link path or package script changed");
-  const fixed = recordBaseline(digest, runner, tests, frozenFiles, "");
+  const fixed = recordBaseline(digest, runner, tests, frozenFiles);
   if (
     fixed.digest !== b.digest ||
-    // A failed verify-green candidate releases all pins while retaining paths.
-    ((redGreen || Object.keys(frozenFiles).length > 0) &&
+    // Failed candidates release all pins while retaining test paths.
+    (Object.keys(frozenFiles).length > 0 &&
       tests.some((path) => !Object.hasOwn(frozenFiles, path)))
   )
     refuse("original acceptance baseline does not match the agreement");
@@ -335,84 +329,13 @@ function settlementDigest(
   return hash(canonicalJson({ base, baseline: baseline.digest, files }));
 }
 
-/** Only publication may default to a saved suggestion. Subsequent observations
- * receive the exact decision, including the absence of any amendment. */
-export function selectAmendment(
-  store: WorkflowStore,
-  id: string,
-  choice: ContinuationInput["amendment"],
-) {
-  if (choice === "unchanged") return;
-  const value =
-    choice === undefined ? read(store, decodeId(id), "defect.json") : choice;
-  return value === undefined ? undefined : decodeFrozenTestDefect(value);
-}
-
-/** Classify the same delta at settlement and publication. A verify-green,
- * command, or preserve agreement has no red stage; its tests are ordinary work,
- * not frozen inputs. */
-function classifySeed(
-  files: SeedEntry[],
+function assertSeedPaths(
+  paths: string[],
   baseline: RecordedBaseline,
   managed: string[],
-  redGreen: boolean,
 ) {
-  const frozen = redGreen ? Object.keys(baseline.frozenFiles).sort() : [];
-  const all = files.map((f) => f.path);
-  if (frozen.some((path) => !all.includes(path)))
-    refuse("missing original frozen tests or fixtures");
-  if (overlapping([...baseline.runner.protected, ...managed], all).length)
+  if (overlapping([...baseline.runner.protected, ...managed], paths).length)
     refuse("pinned runner/link path or package script changed");
-  for (const { path, sha256 } of files) {
-    if (frozen.includes(path)) {
-      if (baseline.frozenFiles[path] !== sha256)
-        refuse("frozen input changed: " + path);
-    } else if (
-      redGreen &&
-      baseline.tests.length &&
-      (testPath(path) || fixturePath(path))
-    )
-      refuse("unclassified test or fixture: " + path);
-  }
-  return { all, frozen };
-}
-
-/** Compute, but never write, the exact amended hashes against the original bytes. */
-function amendedHashes(
-  source: string,
-  baseline: RecordedBaseline,
-  amendment: FrozenTestDefect,
-  secrets: readonly string[],
-) {
-  if (
-    sanitizeData(amendment, secrets) !== canonicalJson(amendment) ||
-    amendment.changes.some((c) => !Object.hasOwn(baseline.frozenFiles, c.path))
-  )
-    refuse(
-      "amendment must contain only public text for original frozen inputs",
-    );
-  const hashes = new Map<string, string>();
-  for (const path of new Set(amendment.changes.map((c) => c.path))) {
-    const { bytes } = bytesAt(source, path, SEED_BYTES);
-    if (hash(bytes) !== baseline.frozenFiles[path])
-      throw new ContractError("stale");
-    try {
-      hashes.set(
-        path,
-        hash(
-          amendedTest(
-            bytes,
-            amendment.changes.filter((c) => c.path === path),
-          ),
-        ),
-      );
-    } catch (e) {
-      refuse(
-        `amendment for ${path}: ${e instanceof Error ? e.message : "invalid"}`,
-      );
-    }
-  }
-  return hashes;
 }
 
 /** Settlement evidence is advisory for diagnostics, but a new run must not
@@ -448,12 +371,8 @@ export async function recordRetainedDelta(store: WorkflowStore, live: Live) {
   )
     return;
   const files = manifest(root, delta, secrets);
-  const { acceptance, suggestion } = live.routing;
-  const redGreen =
-    !!live.proposal &&
-    effectiveVerificationMode(live.proposal.plan) === "red-green" &&
-    deliveryOutcomes(live.proposal.plan).some((o) => o.kind === "behavior");
-  const { frozen } = classifySeed(files, acceptance, links, redGreen);
+  const { acceptance } = live.routing;
+  assertSeedPaths(paths, acceptance, links);
   if (
     !live.proposal ||
     canonicalJson(
@@ -464,32 +383,12 @@ export async function recordRetainedDelta(store: WorkflowStore, live: Live) {
   live.run.retained = {
     digest: settlementDigest(base, acceptance, files),
     files: files.length,
-    frozen: frozen.length,
     changes: {
       added: observation.added.length,
       changed: observation.changed.length,
       deleted: observation.deleted.length,
     },
   };
-  if (!suggestion) return;
-  try {
-    amendedHashes(root, acceptance, suggestion, secrets);
-    if (store.keep(store.path(live.run.id, "defect.json"), suggestion)) {
-      live.run.retained.suggestion = {
-        reason: diagnosticText(suggestion.reason, 512, secrets),
-        replacements: suggestion.changes.length,
-      };
-      live.notes.push(
-        "Frozen test defect reported. Review the proposed replacements in a new continuation agreement; no change was applied.",
-      );
-      return;
-    }
-  } catch (error) {
-    if (error instanceof WorkflowRefusal) live.notes.push(error.detail);
-  }
-  live.notes.push(
-    "The test suggestion was not saved. Continue with the original frozen inputs or propose exact corrections.",
-  );
 }
 
 export function observeContinuationSeed(
@@ -497,7 +396,6 @@ export function observeContinuationSeed(
   plan: WorkflowPlan,
   placement: DeliveryPlacement,
   cwd: string,
-  amendment?: FrozenTestDefect,
 ): ObservedSeed {
   const id = decodeId(plan.continueFrom);
   const { run, source, identity, base, head, candidateBase } = verifySource(
@@ -517,8 +415,11 @@ export function observeContinuationSeed(
   // Only additive checks are allowed. This also binds exact choices, conditions,
   // setup, installation policy, runner templates and pre-edit checks on every hop.
   if (
-    canonicalJson({ ...original, continueFrom: id, checks: plan.checks }) !==
-      canonicalJson(plan) ||
+    canonicalJson({
+      ...currentAgreementTerms(original),
+      continueFrom: id,
+      checks: plan.checks,
+    }) !== canonicalJson(plan) ||
     original.checks.some(
       (c, i) =>
         !plan.checks[i] || canonicalJson(c) !== canonicalJson(plan.checks[i]),
@@ -527,9 +428,6 @@ export function observeContinuationSeed(
     refuse(
       "keep all original agreement terms and checks; use only continueFrom for the original plan",
     );
-  const redGreen =
-    effectiveVerificationMode(original) === "red-green" &&
-    deliveryOutcomes(original).some((o) => o.kind === "behavior");
   const links = store.retainedLinks(id, source);
   const managed = (plan.links ?? []).map((l) => l.path).sort();
   if (canonicalJson(links.sort()) !== canonicalJson(managed))
@@ -538,7 +436,7 @@ export function observeContinuationSeed(
   const files = manifest(source, retainedDelta(source, base, links), secrets);
   const project = relative(store.cwd, cwd).split(sep).join("/");
   const runner = seedRunner(source, project, original, links);
-  const baseline = sourceBaseline(store, id, prior.digest, redGreen, runner);
+  const baseline = sourceBaseline(store, id, prior.digest, runner);
   if (
     candidateBase &&
     run.retained?.digest !== settlementDigest(base, baseline, files)
@@ -547,9 +445,8 @@ export function observeContinuationSeed(
       "stale",
       "continueFrom: retained work or baseline changed after settlement",
     );
-  const { all, frozen } = classifySeed(files, baseline, managed, redGreen);
-  if (amendment && !redGreen)
-    refuse("amendment applies only to frozen red-green tests");
+  const all = files.map((f) => f.path);
+  assertSeedPaths(all, baseline, managed);
   if (plan.checks.length > original.checks.length) {
     const effective = seedRunner(source, project, plan, links);
     if (overlapping(effective.protected, all).length)
@@ -568,13 +465,6 @@ export function observeContinuationSeed(
         refuse("additional check runner package script changed");
     }
   }
-  if (amendment) {
-    const hashes = amendedHashes(source, baseline, amendment, secrets);
-    for (const entry of files) {
-      const amended = hashes.get(entry.path);
-      if (amended) entry.amended = amended;
-    }
-  }
   const digest = hash(canonicalJson({ id, identity, base, head, files }));
   const projection = {
     runId: id,
@@ -582,21 +472,14 @@ export function observeContinuationSeed(
     digest,
     files: all,
     deleted: files.filter((f) => f.sha256 === null).map((f) => f.path),
-    frozen,
     agreement: prior.digest,
     baseline: baseline.digest,
-    ...(amendment ? { amendment } : {}),
   };
   return { source, projection, baseline, original, files };
 }
 
-export function applySeedStage(
-  cwd: string,
-  seed: ObservedSeed,
-  stage: "tests" | "implementation",
-) {
-  for (const { path, sha256, change, amended, executable } of seed.files) {
-    if (seed.projection.frozen.includes(path) !== (stage === "tests")) continue;
+export function applySeed(cwd: string, seed: ObservedSeed) {
+  for (const { path, sha256, change, executable } of seed.files) {
     const dst = safeWorkflowFile(cwd, path);
     const present = lstatSync(dst, { throwIfNoEntry: false });
     if (change === "added" ? present : !present)
@@ -614,26 +497,17 @@ export function applySeedStage(
     const file = bytesAt(seed.source, path, SEED_BYTES);
     if (hash(file.bytes) !== sha256 || file.executable !== executable)
       throw new ContractError("stale");
-    const contents = amended
-      ? amendedTest(
-          file.bytes,
-          seed.projection.amendment!.changes.filter((c) => c.path === path),
-        )
-      : file.bytes;
-    if (hash(contents) !== (amended ?? sha256))
-      throw new ContractError("stale");
     if (!safeDirectory(dirname(dst), true))
       throw new ContractError("forbidden");
     // Never write through a replaced link or hardlinked target.
     if (present) unlinkSync(safeWorkflowFile(cwd, path));
-    writeFileSync(dst, contents, { flag: "wx" });
+    writeFileSync(dst, file.bytes, { flag: "wx" });
     if (process.platform !== "win32")
       chmodSync(dst, executable ? 0o755 : 0o644);
   }
 }
 
-/** The checked-out bytes (including the approved amendments and mode) must
- * be exactly the approved manifest when the Engineer takes over. */
+/** The checked-out bytes and modes must match the approved manifest. */
 export function assertRestoredSeed(cwd: string, seed: ObservedSeed) {
   for (const f of seed.files) {
     if (f.sha256 === null) {
@@ -642,7 +516,7 @@ export function assertRestoredSeed(cwd: string, seed: ObservedSeed) {
       continue;
     }
     const { bytes, executable } = bytesAt(cwd, f.path, SEED_BYTES);
-    if (hash(bytes) !== (f.amended ?? f.sha256) || executable !== f.executable)
+    if (hash(bytes) !== f.sha256 || executable !== f.executable)
       throw new ContractError("stale");
   }
 }

@@ -260,12 +260,6 @@ export const PLAN_PARAMETERS = Type.Object({
       description: "Prior failed/canceled run UUID.",
     }),
   ),
-  amendment: Type.Optional(
-    Type.Union([
-      Type.Object({}, { additionalProperties: true }),
-      Type.Literal("unchanged"),
-    ]),
-  ),
   acceptanceKind: Type.Optional(
     Type.Union(
       [
@@ -275,12 +269,6 @@ export const PLAN_PARAMETERS = Type.Object({
         Type.Null(),
       ],
       { description: "behavior | preserve | command." },
-    ),
-  ),
-  verificationMode: Type.Optional(
-    Type.Union(
-      [Type.Literal("verify-green"), Type.Literal("red-green"), Type.Null()],
-      { description: 'Default "verify-green"; "red-green" for strict TDD.' },
     ),
   ),
   assumptions: Type.Optional(Type.String()),
@@ -366,18 +354,8 @@ export function preparePlanArguments(
     fail("parallel", "must be true or false");
   if (input.continueFrom != null && typeof input.continueFrom !== "string")
     fail("continueFrom", "must be a retained run UUID or null");
-  if (
-    input.amendment != null &&
-    input.amendment !== "unchanged" &&
-    !object(input.amendment)
-  )
-    fail("amendment", 'use an exact defect object or "unchanged"');
   choice(input.delivery, "delivery", ["local-merge", "working-copy"]);
   choice(input.acceptanceKind, "acceptanceKind", kinds);
-  choice(input.verificationMode, "verificationMode", [
-    "verify-green",
-    "red-green",
-  ]);
   strings(input.documents, "documents");
   strings(input.investigations, "investigations");
   for (const key of [

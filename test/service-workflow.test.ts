@@ -27,6 +27,8 @@ async function setup(
             vi.stubEnv(key, value);
         }
       : undefined,
+    null,
+    { testOutputs: true },
   );
   try {
     const git = (...args: string[]) =>
@@ -252,7 +254,7 @@ it.each([1, 2])(
       const tools = view.value.turn.items.filter(
         (i) => i.role === "tool" && i.state === "completed",
       );
-      expect(tools.filter((i) => i.name === "write")).toHaveLength(2); // baseline + implementation
+      expect(tools.filter((i) => i.name === "write")).toHaveLength(2); // test + implementation
       expect(tools.filter((i) => i.name === "read")).toHaveLength(0);
       if (n === 1) {
         expect(run.status, run.notice).toBe("completed");
@@ -881,6 +883,7 @@ it("a structured completion report containing credential-shaped text survives re
       expect(report).toEqual({
         status: "completed",
         summary: "Implemented token: [redacted]",
+        tests: ["delivery.test.mjs"],
       });
     }
   } finally {

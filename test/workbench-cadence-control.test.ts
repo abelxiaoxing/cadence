@@ -596,10 +596,7 @@ it("one browser Send can investigate more than two batches and still start deliv
   expect(f.cw.records.state(id).runs).toHaveLength(4);
   const started = await f.tool(turn, "cadence_deliver", planWithoutIds());
   expect(started).toMatchObject({ runId: deriveDeliveryRunId(turn) });
-  expect(f.proposals.get(String(started.runId))?.plan).toEqual({
-    ...plan(),
-    verificationMode: "verify-green",
-  });
+  expect(f.proposals.get(String(started.runId))?.plan).toEqual(plan());
   await f.settle(turn);
   expect(() => f.send(id)).not.toThrow();
 });
@@ -704,7 +701,6 @@ it("a delivery may leave out what is empty, and an investigation takes what a mo
   expect(f.proposals.get(String(started.runId))?.plan).toEqual({
     ...expectedWithoutLinks,
     decisions: "",
-    verificationMode: "verify-green",
   });
   // Blank and repeated questions are dropped, an unknown field is ignored and
   // a lone question need not be a list.
@@ -746,14 +742,6 @@ it("scopes continuation diagnostics to the conversation and starts continuation 
     baseline: hash("baseline"),
     files: [path, "product.js", "removed"],
     deleted: ["removed"],
-    frozen: [path],
-    amendment: {
-      kind: "frozen-test-defect" as const,
-      reason: "format",
-      evidence: "trace",
-      preservation: "same values",
-      changes: [{ path, oldText: "before-literal", newText: "after-literal" }],
-    },
   };
   const f = fixture(
     async (run) => {
@@ -780,17 +768,13 @@ it("scopes continuation diagnostics to the conversation and starts continuation 
   run.retained = {
     digest: hash("delta"),
     files: 3,
-    frozen: 1,
     changes: { added: 1, changed: 1, deleted: 1 },
-    suggestion: { reason: "format", replacements: 1 },
   };
   const request = { runId: run.id, continuation: true };
   expect(await f.tool(turn, "cadence_status", request)).toMatchObject({
     candidate: true,
     preservedFiles: 3,
-    frozenFiles: 1,
     changes: run.retained.changes,
-    suggestion: run.retained.suggestion,
   });
   const other = f.send(randomUUID(), "enter", "/cadence");
   expect(await f.tool(other, "cadence_status", request)).toMatchObject({
@@ -800,7 +784,7 @@ it("scopes continuation diagnostics to the conversation and starts continuation 
     continueFrom: run.id,
   });
   expect(receipt).toMatchObject({ runId: deriveDeliveryRunId(turn) });
-  expect(JSON.stringify(receipt)).not.toContain("before-literal");
+  expect(JSON.stringify(receipt)).not.toContain(path);
   expect(f.runs.size).toBe(2);
   await f.settle(other);
   await f.settle(turn);
@@ -908,7 +892,6 @@ it("a research result has one entry per question: its last step, and the identit
   });
   expect(f.proposals.get(String(started.runId))?.plan).toEqual({
     ...plan(),
-    verificationMode: "verify-green",
     investigations: [child, original],
   });
   expect([...f.runs.keys()]).toEqual([result.id, started.runId]);
@@ -1626,7 +1609,6 @@ it("design batch validates choices, preserves submitted design across research, 
   expect(started).toMatchObject({ runId });
   expect(f.proposals.get(runId)?.plan).toEqual({
     ...designPlan(),
-    verificationMode: "verify-green",
     outcomes: [
       {
         result: "Apply the selected glass treatment",
@@ -2316,7 +2298,6 @@ it("concurrent research batches inherit in admission order; explicit lists never
   expect(started).toMatchObject({ runId: deriveDeliveryRunId(turn) });
   expect(f.proposals.get(String(started.runId))?.plan).toEqual({
     ...plan(),
-    verificationMode: "verify-green",
     investigations: [first, second],
   });
   await f.settle(turn);
@@ -2328,7 +2309,6 @@ it("concurrent research batches inherit in admission order; explicit lists never
     });
     expect(f.proposals.get(String(out.runId))?.plan).toEqual({
       ...plan(),
-      verificationMode: "verify-green",
       investigations,
     });
     await f.settle(next);

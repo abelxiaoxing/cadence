@@ -4,8 +4,6 @@ import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { canonicalJson } from "./contracts/core.ts";
 import {
   deliveryOutcomes,
-  displayText,
-  type FrozenTestDefect,
   type WorkflowPlan,
   type WorkflowProposal,
   workflowBoundary,
@@ -18,7 +16,6 @@ export interface RecordedBaseline {
   digest: string;
   tests: string[];
   frozenFiles: Record<string, string>;
-  redExcerpt: string;
   runner: ReturnType<typeof runnerInputs>;
 }
 
@@ -189,7 +186,7 @@ export function runnerInputs(
           /^(?:(?:node|sh|bash|bun|python3?|ruby|deno)\s+)?(?:-\S+\s+)*([\w./-]+\/[\w.-]+|[\w.-]+\.\w+)(?:\s|$)/u,
         );
       // A direct test invocation (e.g. python3 test_api.py) names the
-      // regression itself. Its bytes freeze at baseline, not before authoring.
+      // regression itself. Validate it with the candidate, not before authoring.
       if (
         invocation &&
         !isAbsolute(invocation[1]) &&
@@ -242,10 +239,9 @@ export function recordBaseline(
   runner: RecordedBaseline["runner"],
   tests: string[],
   frozenFiles: Record<string, string>,
-  redExcerpt: string,
 ): RecordedBaseline {
   const digest = hash(canonicalJson({ agreement, runner, tests, frozenFiles }));
-  return { digest, runner, tests, frozenFiles, redExcerpt };
+  return { digest, runner, tests, frozenFiles };
 }
 
 export function proposalDigest(
@@ -265,55 +261,4 @@ export function proposalDigest(
       ...(continuation ? { continuation } : {}),
     }),
   );
-}
-/** Match all replacements against the same bytes. The wire uses LF (CR is
- * a terminal control); translate only for an unambiguously CRLF source. */
-export function amendedTest(
-  bytes: Buffer,
-  changes: FrozenTestDefect["changes"],
-): Buffer {
-  const original = bytes.toString("utf8");
-  if (!Buffer.from(original).equals(bytes) || original.includes("\0"))
-    throw new AcceptanceInputError("Expected UTF-8 test text");
-  const crlf = original.includes("\r\n");
-  if (
-    original.replaceAll("\r\n", "").includes("\r") ||
-    (crlf && original.replaceAll("\r\n", "").includes("\n"))
-  )
-    throw new AcceptanceInputError("Ambiguous test line endings");
-  const local = (s: string) => (crlf ? s.replaceAll("\n", "\r\n") : s);
-  const edits = changes
-    .map(({ oldText, newText }) => {
-      displayText("oldText", oldText);
-      displayText("newText", newText);
-      const old = local(oldText),
-        start = original.indexOf(old);
-      if (start < 0 || start !== original.lastIndexOf(old))
-        throw new AcceptanceInputError("oldText must match exactly once");
-      return { start, end: start + old.length, value: local(newText) };
-    })
-    .sort((a, b) => a.start - b.start);
-  let cursor = 0,
-    result = "";
-  for (const edit of edits) {
-    if (edit.start < cursor)
-      throw new AcceptanceInputError("Overlapping replacements");
-    result += original.slice(cursor, edit.start) + edit.value;
-    cursor = edit.end;
-  }
-  result += original.slice(cursor);
-  if (
-    !result.trim() ||
-    result === original ||
-    result.startsWith("\uFEFF") !== original.startsWith("\uFEFF")
-  )
-    throw new AcceptanceInputError("Invalid amended test");
-  const previous = new Set(original.split("\n"));
-  if (
-    result
-      .split("\n")
-      .some((line) => !previous.has(line) && focusedOrSkipped(line))
-  )
-    throw new AcceptanceInputError("Focus/skip markers are not allowed");
-  return Buffer.from(result);
 }

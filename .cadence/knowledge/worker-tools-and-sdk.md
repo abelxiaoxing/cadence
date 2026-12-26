@@ -27,8 +27,8 @@ Anchors: `src/subagent-process.ts#WorkerStandbyPool`, `src/service/host.ts#creat
 Pi validates the schema in-session and the owner validates graph and write boundaries.
 An owner-accepted route or blocker ends the session without prose.
 `submission-end` must identify the current successful call for its purpose and follow a terminal owner acknowledgement, never a refusal or next assignment.
-Validate the complete submission before discarding optional commentary: only a blocker needs a reason; in `red-green` mode baseline reports select frozen test paths, while in `verify-green` mode completion reports declare changed executable test files for owner validation.
-An echoed test list at completion cannot replace owner-frozen inputs in `red-green` mode or waive owner verification.
+Validate the complete submission before discarding optional commentary: only a blocker needs a reason; a completion report may list changed executable test files for owner validation.
+A report cannot waive owner verification.
 
 Anchors: `src/worker-toolkit.ts#createRouteTool`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflow-report.ts#decodeAssignmentReport`, `test/worker-structure.test.mjs`, `test/worker-toolkit.test.mjs`
 

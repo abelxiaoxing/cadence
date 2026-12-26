@@ -902,7 +902,9 @@ it.each([undefined, true])(
         "Which outputs? — Both text files only",
       );
       expect(agreement.value.text).toContain("No additional installation.");
-      expect(agreement.value.text).toContain("Verification mode: verify-green");
+      expect(agreement.value.text).toContain(
+        "The owner verifies the final candidate.",
+      );
       expect(agreement.value.text).toContain("## Prior investigations");
       const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {

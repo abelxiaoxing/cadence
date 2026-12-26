@@ -79,11 +79,9 @@ export const zh = {
   "Review choices": "查看或修改选择",
   "{answered} of {total} questions answered":
     "已回答 {answered} / {total} 个问题",
-  "Restore frozen inputs unchanged.": "原样恢复冻结输入。",
-  "Preserved files: {files}, including {frozen} frozen inputs.":
-    "保留了 {files} 个文件，其中 {frozen} 个为冻结输入。",
-  "Prepare a continuation plan for run {id}. Keep all acceptance conditions and show any proposed test fixes. Do not start work.":
-    "请为运行 {id} 准备接力方案。保留全部验收条件，展示拟议的测试修订。不要开始执行。",
+  "Preserved files: {files}.": "保留了 {files} 个文件。",
+  "Prepare a continuation plan for run {id}. Keep all acceptance conditions. Do not start work.":
+    "请为运行 {id} 准备接力方案。保留全部验收条件。不要开始执行。",
   "Draft a continuation request": "起草接力请求",
   Recommended: "推荐",
   Acceptance: "验收",

@@ -84,30 +84,20 @@ it("collects exact Root and Web modules, including a space in a path, without re
     ],
   });
 });
-it("reports assertion and missing-local-module red separately", () => {
+it("reports a failed assertion with its execution count", () => {
   const { code, output, report } = run(
-    "test/red.test.ts",
-    `test('no',()=>expect(1).toBe(0))`,
+    "test/a.test.ts",
+    "test('no',()=>expect(1).toBe(0))",
     false,
-    { "test/new.test.ts": "import './new-module'" },
+    {},
   );
   expect(code, output).toBe(1);
-  expect(report.files).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        file: "test/red.test.ts",
-        failed: 1,
-        executed: 1,
-      }),
-      expect.objectContaining({
-        file: "test/new.test.ts",
-        executed: 0,
-        failureKind: "missing-local-module",
-      }),
-    ]),
-  );
+  expect(report.files).toMatchObject([
+    { file: "test/a.test.ts", failed: 1, executed: 1 },
+  ]);
 });
 it.each([
+  "import './new-module'",
   "import 'absent-external-dependency'",
   "test.skip('not executed',()=>{})",
   "throw Error('broken setup')",

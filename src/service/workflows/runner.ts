@@ -1126,7 +1126,6 @@ export class WorkflowRunner {
         live.metrics.checkMs[receipt.purpose] += result.durationMs;
       // Record the real exit even when the adapter failed to attest the requested files.
       let invalidBatch: string | undefined;
-      const baseline = receipt.purpose === "baseline";
       if (
         settledExit(result) &&
         !live.abort.signal.aborted &&
@@ -1136,11 +1135,8 @@ export class WorkflowRunner {
       ) {
         if (batch) {
           try {
-            const witness = batch.read(baseline);
-            if (
-              result.exitCode !== (baseline ? 1 : 0) ||
-              result.outcome !== (baseline ? "failed" : "completed")
-            )
+            const witness = batch.read();
+            if (result.exitCode !== 0 || result.outcome !== "completed")
               throw Error("Batch exit contradicts the expected result");
             this.store.recordProcess(live, step, {
               ...receipt,
@@ -1155,13 +1151,6 @@ export class WorkflowRunner {
             );
           }
         }
-        if (
-          baseline &&
-          !invalidBatch &&
-          result.outcome === "failed" &&
-          result.exitCode !== 0
-        )
-          step.expectedRed = true;
       }
       this.finishStep(
         live,

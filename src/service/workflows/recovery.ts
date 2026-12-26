@@ -3,8 +3,6 @@ import { join } from "node:path";
 import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
-  deliveryOutcomes,
-  effectiveVerificationMode,
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
   type WorkflowProposal,
@@ -30,12 +28,10 @@ import {
 import {
   assertAcceptanceSteps,
   assertBaseline,
-  freezeDraft,
-  greenTests,
-  observeRed,
   observeRunner,
-  prepareVerifyGreenCandidate,
+  prepareCandidate,
   receiptBinding,
+  runDeclaredTests,
 } from "./acceptance.ts";
 import {
   EngineerCrashed,
@@ -90,14 +86,14 @@ export async function runEngineer(
       ? `Implement ${job.task.id}: ${job.task.title}\n${job.task.instructions}`
       : "Implement the approved agreement.",
     seed
-      ? `The owner restored preserved work from ${seed.projection.runId} and fixed the baseline. Keep valid implementation, inspect remaining failures and finish the original agreement.`
+      ? `The owner restored preserved work from ${seed.projection.runId}. Keep valid implementation, inspect remaining failures and finish the original agreement.`
       : "",
     writes
       ? `This is a detached snapshot. Write only these exact files: ${writes.join(", ")} (a directory includes its contents). Include tests. Do not run whole-repository test suites.`
       : "",
     job.upstream,
     job.inheritedFrozen && Object.keys(job.inheritedFrozen).length
-      ? "Integrated tests and fixtures are frozen. Use a separate test file for this assignment."
+      ? "Keep verified prerequisite tests unchanged. Use a separate test file for this assignment."
       : "",
     `Areas: ${plan.areas?.join(", ") || "as needed"}. Documents: ${plan.documents?.join(", ") || "as needed"}.`,
     `Owner checks: ${JSON.stringify(plan.checks)}. Test argv: ${JSON.stringify(plan.testFiles ?? plan.testFile ?? null)}.`,
@@ -105,28 +101,20 @@ export async function runEngineer(
   ]
     .filter(Boolean)
     .join("\n");
-  const behavior = deliveryOutcomes(plan).some((o) => o.kind === "behavior");
-  const redGreen = effectiveVerificationMode(plan) === "red-green" && behavior;
   const previous = live.routing.acceptance;
   const inputs = previous?.runner ?? observeRunner(store, live, live, cwd, p);
   const inherited = job.inheritedFrozen ?? {};
   assertInputs(cwd, inherited);
-  const empty = recordBaseline(p.digest, inputs, [], {}, "");
+  const empty = recordBaseline(p.digest, inputs, [], {});
   if (previous && !live.landing.merging)
-    assertBaseline(store, live, cwd, p, live, redGreen ? previous : empty);
+    assertBaseline(store, live, cwd, p, live, empty);
+  // A repair releases candidate hashes, never previously declared tests.
+  const unpinned = (receipt: RecordedBaseline) =>
+    recordBaseline(p.digest, inputs, receipt.tests, {});
+  let fixed = !child && previous ? unpinned(previous) : empty;
   const links = (plan.links ?? []).map((link) => link.path);
-  // Verify-green releases candidate hashes, not the obligation to rerun each test.
-  const unpinned = (baseline?: RecordedBaseline) =>
-    recordBaseline(p.digest, inputs, baseline?.tests ?? [], {}, "");
-  let fixed = child ? undefined : previous;
-  if (!redGreen) fixed = unpinned(fixed);
   const protection = () => [
-    ...new Set([
-      ...links,
-      ...inputs.protected,
-      ...Object.keys(inherited),
-      ...(redGreen ? Object.keys(fixed?.frozenFiles ?? {}) : []),
-    ]),
+    ...new Set([...links, ...inputs.protected, ...Object.keys(inherited)]),
   ];
   const snapshot = await workingSnapshot(cwd, []);
   const extra = snapshot.git ? [] : ["."];
@@ -167,24 +155,11 @@ export async function runEngineer(
   };
   let pending: Awaited<ReturnType<WorkflowVerifier["observe"]>> | undefined;
   let checkedPaths: Map<string, string | null> | undefined;
-  const assertRunner = () => {
+  const validateInputs = (receipt: RecordedBaseline) => {
     assertInputs(cwd, inherited);
     if (!live.landing.merging)
-      assertBaseline(
-        store,
-        live,
-        cwd,
-        p,
-        live,
-        redGreen ? (fixed ?? empty) : empty,
-      );
-    else if (redGreen && fixed) assertInputs(cwd, fixed.frozenFiles);
-  };
-  const baseline = () => {
-    assertInputs(cwd, inherited);
-    if (!live.landing.merging)
-      assertBaseline(store, live, cwd, p, live, fixed ?? empty);
-    else if (fixed) assertInputs(cwd, fixed.frozenFiles);
+      assertBaseline(store, live, cwd, p, live, receipt);
+    else assertInputs(cwd, receipt.frozenFiles);
   };
   const assertHead = async () => {
     if (live.delivery) await live.delivery.assertTip(cwd);
@@ -204,14 +179,14 @@ export async function runEngineer(
       );
     }
   };
-  if (fixed && !previous) saveBaseline(fixed);
+  if (!previous) saveBaseline(fixed);
   const check = async (report: Report) => {
     await assertHead();
-    assertRunner();
+    validateInputs(empty);
     const conflict = conflictPaths();
     // A cherry-pick already staged the nonconflicting parts of this delivery.
     // Only reconciliation has a local origin. Ordinary repairs must still see
-    // every edit made before the crash, especially before the first red test.
+    // every edit made before the crash, including changes made before the first report.
     const files = await delta(conflict ? conflictStart : before);
     const outside = files.filter(
       (path) =>
@@ -223,53 +198,6 @@ export async function runEngineer(
     if (outside.length)
       throw new AcceptanceInputError(
         "Restore changes outside the assignment: " + outside.join(", "),
-      );
-    if (!fixed) {
-      if (report.status !== "baseline" || !report.tests)
-        throw new AcceptanceInputError(
-          "Submit baseline with the changed test files before editing product code.",
-        );
-      const frozen = await freezeDraft(
-        cwd,
-        report.tests,
-        files,
-        !!head,
-        protection(),
-      );
-      const draft = recordBaseline(p.digest, inputs, report.tests, frozen, "");
-      if (attempted.has(draft.digest))
-        throw new EngineerExhausted(
-          "Unchanged failed baseline; no command was repeated.",
-        );
-      attempted.add(draft.digest);
-      const observed = await observeRed(
-        store,
-        runner,
-        live,
-        cwd,
-        p,
-        taskId,
-        draft,
-      );
-      await assertHead();
-      if (canonicalJson(files) !== canonicalJson(await delta()))
-        throw new ContractError("stale");
-      assertInputs(cwd, inherited);
-      saveBaseline(observed);
-      runner.checkpoint(
-        live,
-        `${taskId}-baseline`,
-        `Baseline frozen: ${report.tests.join(", ")}`,
-      );
-      live.run.phase = "implementing";
-      progress("Baseline frozen. Implementing the agreed changes.");
-      return;
-    }
-    if (report.status !== "completed")
-      throw new AcceptanceInputError(
-        redGreen
-          ? "Baseline is fixed. Finish implementation and report completed."
-          : "This delivery uses verify-green mode (no separate baseline step). Edit code and tests freely, then report completed (list changed executable test files in tests).",
       );
     for (const file of files) changed.add(file);
     const scope =
@@ -293,42 +221,32 @@ export async function runEngineer(
       throw new EngineerExhausted(
         "No source change since the failed check; not repeating it.",
       );
-    if (!redGreen) {
-      const existing = (path: string) =>
-        !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
-      const prior = fixed.tests;
-      const requiredPrior = prior.filter(existing);
-      const declared = [
-        ...new Set([...(report.tests ?? []), ...requiredPrior]),
-      ];
-      // A surviving test cannot also replace a missing one. Every new path
-      // must pass candidate validation before it replaces a prior obligation.
-      if (declared.length < prior.length) {
-        const missing = prior.filter((path) => !requiredPrior.includes(path));
-        throw new AcceptanceInputError(
-          `Previously declared test(s) were removed without replacement (${missing.join(", ")}). Restore them or declare a new executable test file in tests for each missing path.`,
-        );
-      }
-      const candidateFiles = [
-        ...new Set([...changed, ...files, ...live.delivered, ...requiredPrior]),
-      ];
-      const candidate = await prepareVerifyGreenCandidate(
-        cwd,
-        declared,
-        candidateFiles,
-        !!head,
-        protection(),
-      );
-      saveBaseline(
-        recordBaseline(
-          p.digest,
-          inputs,
-          candidate.tests,
-          candidate.frozenFiles,
-          "",
-        ),
+    const existing = (path: string) =>
+      !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
+    const prior = fixed.tests;
+    const requiredPrior = prior.filter(existing);
+    const declared = [...new Set([...(report.tests ?? []), ...requiredPrior])];
+    // A surviving test cannot also replace a missing one. Every new path
+    // must pass candidate validation before it replaces a prior obligation.
+    if (declared.length < prior.length) {
+      const missing = prior.filter((path) => !requiredPrior.includes(path));
+      throw new AcceptanceInputError(
+        `Previously declared test(s) were removed without replacement (${missing.join(", ")}). Restore them or declare a new executable test file in tests for each missing path.`,
       );
     }
+    const candidateFiles = [
+      ...new Set([...changed, ...files, ...live.delivered, ...requiredPrior]),
+    ];
+    const candidate = await prepareCandidate(
+      cwd,
+      declared,
+      candidateFiles,
+      !!head,
+      protection(),
+    );
+    saveBaseline(
+      recordBaseline(p.digest, inputs, candidate.tests, candidate.frozenFiles),
+    );
     attempted.add(identity);
     if (
       job.failure &&
@@ -341,7 +259,7 @@ export async function runEngineer(
     runner.checkpoint(live, `${taskId}-submitted`, report.summary);
     try {
       if (child) {
-        const steps = await greenTests(
+        const steps = await runDeclaredTests(
           store,
           runner,
           live,
@@ -387,9 +305,9 @@ export async function runEngineer(
         live.run.phase = "verifying";
         pending = await verifier.observe(live, cwd, p);
       }
-      baseline();
+      validateInputs(fixed);
     } catch (error) {
-      if (!redGreen) saveBaseline(unpinned(fixed));
+      saveBaseline(unpinned(fixed));
       throw error;
     }
     checkedPaths = (await current()).paths;
@@ -412,8 +330,8 @@ export async function runEngineer(
       }
       if (failure instanceof ConflictRepair)
         conflictStart = await workingSnapshot(cwd, []);
-      if (!redGreen) saveBaseline(unpinned(fixed));
-      assertRunner();
+      saveBaseline(unpinned(fixed));
+      validateInputs(empty);
     }
     const id = failure && !child ? `repair-${live.run.revision}` : taskId;
     const evidence =
@@ -433,11 +351,7 @@ export async function runEngineer(
         : "",
       failure instanceof ConflictRepair ? failure.instructions : "",
       failure ? store.ownerContextBrief(live) : "",
-      !redGreen
-        ? "Verification mode: verify-green. Implement product code and tests freely (no separate baseline freeze). Review the diff, update required docs, and report completed (list changed executable test files in tests, excluding helpers/fixtures)."
-        : fixed
-          ? `Verification mode: red-green. No new baseline. Frozen tests: ${fixed.tests.join(", ")}. Report completed after review.`
-          : "Verification mode: red-green. First add or extend regression tests; frozen tests cannot be edited later in this run, so probe any unverified external runtime formatting or teardown behavior in TMPDIR first, then report baseline before changing any product code.",
+      "Implement code and tests as needed. Review the diff, update relevant knowledge and documentation, then report completed with changed executable test files in tests (exclude helpers and fixtures).",
       prompt,
     ]
       .filter(Boolean)
@@ -456,7 +370,7 @@ export async function runEngineer(
         check,
       );
       await assertHead();
-      baseline();
+      validateInputs(fixed);
       const closedPaths = (await current()).paths;
       if (
         !checkedPaths ||

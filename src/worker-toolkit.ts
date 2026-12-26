@@ -184,7 +184,7 @@ export function createWorkerToolkit(
       name: "cadence_report",
       label: "Report to the owner",
       description:
-        'Call alone. In verify-green mode report completed (with changed executable test files in tests, excluding helpers/fixtures). In red-green mode report baseline with changed tests before product edits, then completed. blocked names an obstacle; for a frozen test bug include defect={kind:"frozen-test-defect",reason,evidence,preservation,changes:[{path,oldText,newText}]}.',
+        "Call alone. Report completed after review, listing changed executable test files in tests (exclude helpers and fixtures). For blocked, summarize the concrete obstacle.",
       parameters: REPORT_PARAMETERS,
       prepareArguments: prepareReportArguments,
       async execute(_id, input, signal) {
@@ -197,10 +197,6 @@ export function createWorkerToolkit(
         )
           throw new Error("Assignment report exceeds bound");
         const report = decodeAssignmentReport(args, options.secrets);
-        if (report.status === "baseline" && !turn)
-          throw new Error(
-            "status: baseline requires an active Engineer checkpoint",
-          );
         if (settled) throw new Error("Report already submitted");
         const next = turn
           ? await options.checkRoute!(canonicalJson(report, 16384), signal)
@@ -345,33 +341,19 @@ export function createWorkerToolkit(
 
 export const REPORT_PARAMETERS = Type.Object(
   {
-    status: Type.Union([
-      Type.Literal("baseline"),
-      Type.Literal("completed"),
-      Type.Literal("blocked"),
-    ]),
+    status: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]),
     tests: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
         maxItems: 32,
-        description: "Baseline paths only.",
+        description: "Changed executable test paths on completion.",
       }),
     ),
     summary: Type.String({ minLength: 1, maxLength: 8192 }),
-    defect: Type.Optional(Type.Object({}, { additionalProperties: true })),
   },
   { additionalProperties: false },
 );
 
 export function prepareReportArguments(input: unknown): unknown {
-  if (
-    input &&
-    typeof input === "object" &&
-    "defect" in input &&
-    input.defect == null
-  ) {
-    const { defect, ...rest } = input;
-    return prepareReportArguments(rest);
-  }
   if (
     input &&
     typeof input === "object" &&

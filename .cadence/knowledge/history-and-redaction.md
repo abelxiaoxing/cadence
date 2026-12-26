@@ -54,7 +54,7 @@ Anchors: `src/service/workflows/reader.ts#WorkflowReader`, `src/service/workflow
 
 Follow `report.json`'s `stepIndex` through archived pages and the tail.
 In historical review ledgers `findingSources` lists sources cited by the sanitized verdict; `sources` and `triggerSteps` explain dispatch.
-For current runs correlate verification step IDs with owner-held baseline and candidate receipts, not model messages.
+For current runs correlate verification step IDs with the acceptance digest and owner-held candidate receipts, not model messages.
 Count distinct started step IDs, not references to the same observation.
 Not-run is not passed; missing history is unknown.
 Measure elapsed time from admission to settlement.

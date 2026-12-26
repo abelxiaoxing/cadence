@@ -22,8 +22,7 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Submitting the final answer sends your choices in one atomic request — proceeding directly to implementation for `next:"deliver"` or continuing discussion for `next:"discuss"`, without sending your chat draft or attachments.
 3. On delivery admission, the owner binds one immutable execution agreement (goal, selected outcomes and choices, design, checks, setup/build/links, delivery policy, model and role bindings) and starts implementation immediately.
    You can inspect the readonly execution agreement anytime inside the workflow card.
-   By default one Engineer implements the agreement directly in `verify-green` mode (editing code, tests, helpers and fixtures freely; the owner validates declared executable test files, checks for focus/skip markers or empty tests, and runs tests plus all repository gates).
-   When strict test-first isolation is requested (`verificationMode: "red-green"`), the Engineer submits failing tests first and the owner observes red and freezes them before product edits.
+   By default one Engineer works on code, tests, helpers and fixtures together.
    For local-merge work, an explicit `parallel` request or a configured planning model can first produce a readonly dependency DAG.
 4. Expand progress or the workflow card to see the recorded stage, tasks, changed files, verification results and readonly agreement.
    The latest settled delivery shows a compact outcome summary directly (merged commit, branch-only with conflict reason and copyable branch name, failed, canceled, or unknown), including when the project owner is stopped.
@@ -43,7 +42,7 @@ If the result says **not merged**, read the reason and copy the task branch.
 An applied local update remains recorded even if cleanup fails.
 When uncommitted work was carried over, check the backup reference: it expires 30 days after settlement only if it still points to the recorded object.
 Deviations and checks set aside remain visible.
-Expected pre-edit failures (in `red-green` mode) are evidence of the baseline: expand the step for its actual failure status and exit code.
+Expand a check to see its recorded status and exit code.
 For an unknown result, refresh to check the record; this never starts the work again.
 A saved native mode is active only in a trusted interactive terminal; print/RPC sessions keep ordinary tools and can still exit with `/cadence exit`.
 In Pi, the agent panel shows only running subagents belonging to the current conversation, not other Pi conversations in the same directory.
@@ -204,62 +203,45 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-### Verification modes (`verify-green` default and `red-green`)
+### Verification
 
 Normally one Engineer keeps the same Pi session, tools and working directory for the change.
 A working-copy agreement never needs a separate planner.
 For isolated work a `parallel` hint or a configured planning model requests a readonly dependency plan.
 A shared foundation lands in the integration worktree before its consumers start.
 Each independent Engineer sees the integrated code, a short summary and the actual diffstat of its prerequisites.
-Tests and fixtures already fixed in that checkout cannot be changed again.
 Use separate test files for independent tasks; keep work that needs the same test file together.
 
-By default (`verificationMode: "verify-green"`), the Engineer edits product code, tests, helpers and fixtures freely in one phase.
-When ready, the Engineer reports `completed` (optionally listing changed executable test files in `tests`, excluding helpers/fixtures).
-The owner checks every changed non-fixture test file for emptiness or focus/skip markers, pins the declared tests, runs them plus all repository checks, and returns warm feedback to the same Engineer if verification fails (leaving tests unlocked so both code and tests can be fixed together).
+After reviewing the change and updating relevant documents, the Engineer reports `completed`, optionally listing changed executable test files in `tests` (not helpers or fixtures), or `blocked` with a reason.
+The owner checks changed non-fixture test files for empty content and new focus/skip markers, pins the declared tests for verification and runs them through the configured runner alongside all repository gates.
+If a check fails, the Engineer can fix both code and tests together.
 Leaving a previously declared test out of a later report does not drop it.
-When renaming or replacing tests, list a new executable test file for each removed path.
+When renaming or replacing tests, list a distinct new executable test file for each removed path.
 
-When strict test-first isolation is requested (`verificationMode: "red-green"`, also preserved for historical agreements), the Engineer adds or extends tests and reports `baseline` before editing product code.
-Cadence checks that only tests and fixtures changed, rejects focus/skip markers, observes the failing test command without committing, and freezes test and fixture bytes before implementation.
-The Engineer then implements the change, reviews it and updates relevant documents before reporting completion; the owner runs the frozen tests and all repository gates against the exact candidate after the worker closes.
-Replaying on a changed branch or combining deliveries requires fresh checks on the new tip.
+The candidate must stay unchanged during verification and until the worker closes.
+If checks leave changed or unexpected files, Cadence identifies the affected paths and rejects that result.
+Only changes that can be safely attributed and repaired within the controlled workspace go back to the Engineer for correction.
+Repairs, replay on a changed branch and combined deliveries require fresh checks on the resulting candidate.
 
 #### Continue a retained local delivery
 
-If an Engineer finds a defect in a frozen test, it can report the problem, evidence and exact proposed corrections instead of changing the test or distorting the product to satisfy it.
-The original run stops and keeps its outcome, worktree and diagnostic files.
-It is never unlocked or restarted.
-
-Ask Cadence in the original project folder to **prepare a continuation plan**.
+Ask Cadence in the original project folder to continue a failed or canceled local delivery.
 In the browser, **Draft a continuation request** only fills the composer; review it and press Send.
-You can ask for a summary of the retained changes and any proposed test correction before requesting a plan.
-By default the plan includes the saved suggestion, if any.
-To decline it, ask to **keep the original frozen tests unchanged**, or request different exact replacements.
-The new agreement identifies its source, starting commit, files (including deletions), frozen inputs and whether they will be restored unchanged or with specific replacements.
-Read the changes before approving: a failing command does not prove that the assertions still cover the same requirements.
-For an older failure without a proposed fix, provide the exact old and new text and the reason if the retained evidence does not establish them.
-A suggestion that cannot be applied exactly is not saved as a default.
-The blocker and the retained work are still recorded.
-No approval permits arbitrary edits to frozen tests.
+The original run keeps its outcome and is never restarted.
+A new agreement identifies the source run, starting commit and retained changes, including deletions.
 The owner keeps the original choices, outcomes, setup and checks.
 Additional checks can be included, not substitutions or waivers.
 A new check cannot use a runner file or package script modified by the retained work.
 If a check uses package scripts, any `package.json` it reads must contain a JSON object.
 
-The new agreement keeps the original verification mode.
-In `verify-green`, the owner restores code, tests and fixtures together in a fresh isolated worktree.
-Previously declared tests must still run, but the Engineer can edit them.
-For `red-green` behavior, the owner restores the tests and fixtures with only the agreed corrections and requires a new failing baseline **without** the preserved implementation.
-Only then does it restore the remaining work and start the Engineer with the inputs protected.
-In either mode, verification and delivery target the current branch tip.
+The owner restores code, tests, helpers and fixtures together in a fresh isolated worktree.
+Previously declared tests remain required but editable; verification and delivery target the current branch tip.
 If preparation fails, the original worktree remains intact.
 
 This requires a settled failed or canceled single-Engineer local delivery with an unmerged retained integration, valid ownership evidence and an intact acceptance baseline.
 It is unavailable for working-copy edits, parallel assignments, an explicit planning model, unknown outcomes, changed protected inputs, or an unprovable base.
 A retained worktree may still be available for diagnosis even when its changes are too large to restore or replace a file with a directory or vice versa.
-For `red-green` behavior, a changed test or fixture outside the frozen set prevents continuation: the owner cannot treat it as part of the witnessed baseline or restore it later as product code.
-For command and preservation work, tests and fixtures can be restored with other files unless they are protected runner inputs.
+Historical strict test-first agreements are read-only: they cannot be continued, upgraded or executed.
 For older runs without a recorded replay parent, the actual and recorded HEAD must still be the original target commit.
 The owner never guesses a base or reuses an earlier approval.
 
@@ -269,12 +251,11 @@ For example, a Python project can set `"testFile": ["python3", "-m", "pytest", "
 Use a fixed executable and separate arguments, not a shell string.
 `{file}` and `{dir}` are relative to the project execution directory; `{stem}` is the filename without its last extension.
 The owner binds this template in the execution agreement.
-In `red-green` mode, each reported test file must first fail and later pass with the same command.
 If your repository uses multiple test configurations, use a project-owned entry such as `["node", "scripts/test-file.mjs", "{file}"]` and list any indirectly loaded configuration in `runnerInputs`.
 Have the entry select the exact file and exit 126 with a diagnostic if it cannot run that file.
 List repository files it loads in `runnerInputs`; installed entries under a linked `node_modules` are accepted only through the owner's confirmed link.
-For per-file tests, exits 126, 127 and 9009 stop the workflow as an unavailable command, not an expected failure or a request to repair the product.
-Without a template, `red-green` behavior needs fast checks: at least one must fail before implementation and all must pass afterward.
+For per-file tests, exits 126, 127 and 9009 stop the workflow as an unavailable command, not a request to repair the product.
+Every agreement needs at least one final check, even with a test template.
 Choose commands that actually exercise the requested behavior and work in a fresh worktree.
 This witnesses command results and fixed file bytes, not individual assertions: Cadence does not interpret framework reports.
 Document or build work can instead rely on approved commands alone.
@@ -282,16 +263,14 @@ Only the explicit `baselineChecks` run as preconditions after setup.
 These must pass before editing.
 Any `preserve` outcome, even alongside new behavior, requires a precondition that checks existing behavior.
 List a gate in both places if it must pass both before and after the work.
-The owner refuses a missing required precondition or a `red-green` behavior plan with neither a test template nor a fast check before starting work.
-Older proposals with different execution terms remain readable; publish a new agreement rather than reusing their approval.
 
-Settled check failures go back to the same Engineer with actual evidence.
+Repairable check failures go back to the same Engineer with actual evidence after the command settles.
 For check failures, the service prioritizes blocking diagnostics over passing logs and unrelated suggestions when preparing the worker's excerpt.
 Warnings remain relevant when they are the only failure signal or the check treats them as errors.
 The recorded check result and exit status stay available in step details; filtering does not waive a check or rerun a command.
 
 Earlier agreements, named cases, reviewer verdicts and ledgers remain available as historical records.
-You can inspect a retired agreement but cannot revalidate or start it; a new delivery requires a new agreement and explicit approval.
+You can inspect a retired agreement but cannot revalidate or start it; a new delivery requires a new agreement.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.
 Markdown is not execution authority.
 Old task summaries and history are neither imported nor reset.
@@ -331,10 +310,8 @@ For example, for a successful run:
 Include every requested file exactly once and no others.
 Counts and `durationMs` are nonnegative safe integers; `executed` is `passed + failed`.
 Exit 0 requires a nonempty pass for every file.
-A baseline requires exit 1 and `failed` status with at least one failed test in **each** file.
-The sole zero-test exception is an identified, not-yet-implemented local import (`failureKind: "missing-local-module"` with all three counts zero).
 An unavailable adapter should exit 126.
-Missing reports, contradictory counts, filters that leave a module empty and configuration errors do not establish an expected failure.
+Missing reports, contradictory counts, filters that leave a module empty and configuration errors cannot establish a pass.
 The adapter is trusted project code, not a sandbox; the nonce identifies the invocation, not the author.
 
 ## Execution and delivery
@@ -493,13 +470,19 @@ System-service installation and remote access remain separate explicit operation
 `/cadence-history [run-id]` provides readonly diagnostics without model calls or service startup; see [History and diagnostics](history.md).
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
 The message box starts at one line and grows as you type unless you set its height manually.
-The workflow bar above it shows the goal and up to four numbered subagent shortcuts.
-Select a number to open that subagent or hover over it for its latest activity.
-Choose **Show workflow progress** to see all subagents, including any that need attention, and their models, context use and tool counts when available.
-Use the eye for a preview or **Timeline** for the full workflow; press Escape or click outside to dismiss the list without moving the conversation.
-When research is the only running workflow, select its goal to open workflow details or **Stop** beside it to request cancellation of that research.
-After it finishes, the result appears in the conversation.
-For any workflow shown there, expand it and choose **Open workflow details**.
+On mobile, the composer has two rows: model and Cadence controls above, attachments, text and Send below.
+Each running workflow appears as a collapsed row in the conversation with its own **Stop** button.
+Tap the row for progress and subagents; no monitoring panel is pinned above the keyboard.
+On desktop, the workflow bar shows the goal and up to four numbered subagent shortcuts.
+The thin bar shows context usage for the current conversation or selected subagent.
+Each shortcut shows that agent’s own percentage when known, not task completion.
+Select the goal or chevron to expand or collapse progress without leaving the conversation.
+The summary shows the current phase, tasks and subagent activity.
+Use the eye for a preview, or select a number to open that agent’s transcript.
+Escape or a click outside closes the summary.
+**Stop** beside a research goal requests cancellation of that run.
+After the run finishes, expand its entry in the conversation.
+**Steps and checks** opens the full record in place, both here and in the workflow bar.
 Read from the top, load **Earlier workflow steps**, or choose **Go to active step**.
 Expand a step to see its preview and request its recorded result separately.
 Models, execution context, Git delivery and runtime diagnostics have their own disclosures.
@@ -509,7 +492,8 @@ Use **Earlier agent activity** to inspect an archived page while the latest page
 Tool arguments and output are bounded, redacted previews, not a complete command log.
 Older pages can expire; the separate step result remains available.
 A crash can leave the most recent previews unsaved.
-Go back to the execution and then the conversation, or directly back to your starting view.
+Return directly from a subagent to the conversation or task you were reading.
+Workflow titles in the sidebar expand there without switching conversations.
 On mobile use the top bar.
 Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
@@ -519,7 +503,7 @@ Saved pre-upgrade pending proposals remain strictly read-only and never auto-exe
 Losing a response only observes its original command/run identity; it never retries execution.
 Exit does not stop accepted work, and **Cancel workflow — request stop** remains independent of conversation mode.
 There is no generic browser shell/PTY, service management/recovery or checkpoint pause/resume feature.
-Conversation response completion is distinct from workflow completion; read the workflow's line and view for actual delivery/check outcomes.
+Conversation response completion is distinct from workflow completion; expand the workflow to see delivery and check outcomes.
 
 ### Research scope, timing and retained results
 
@@ -622,7 +606,7 @@ Ordinary Send and implementation use Pi's resource loader in the SDK worker, inc
 These are trusted host programs: an extension can execute code and Pi can connect to enabled MCP servers.
 The agreement pins execution preferences, not a copy of external programs.
 Configure only trusted tools and sign in interactively before running unattended.
-Readonly roles do not load third-party extensions; the Engineer keeps one set of tools across the baseline and completion reports.
+Readonly roles do not load third-party extensions; the Engineer keeps the same tools across feedback rounds.
 Text tools remain usable without language servers.
 
 `cadence setup lsp` inspects known Pi user packages without activating a project or contacting language servers.

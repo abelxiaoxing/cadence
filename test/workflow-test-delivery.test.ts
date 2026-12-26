@@ -80,19 +80,13 @@ it.each([false, true])(
         `import {readFileSync} from 'node:fs';import assert from 'node:assert';assert.equal(readFileSync('${file}','utf8'),'done')`,
         { flag: "a" },
       );
-      expect(
-        await check!(
-          JSON.stringify({
-            status: "baseline",
-            summary: "new regression",
-            tests: [test],
-          }),
-          [],
-        ),
-      ).toMatchObject({ protected: expect.arrayContaining([test]) });
-      expect(repo.gitAt(cwd, "rev-parse", "HEAD")).toBe(head);
       writeFileSync(join(cwd, file), "done");
-      const report = { status: "completed" as const, summary: "wrote " + file };
+      expect(repo.gitAt(cwd, "rev-parse", "HEAD")).toBe(head);
+      const report = {
+        status: "completed" as const,
+        summary: "wrote " + file,
+        tests: [test],
+      };
       expect(await check!(JSON.stringify(report), [])).toBeNull();
       runner.finishStep(live, step, result, undefined, report);
       return { step, result, report };
@@ -101,9 +95,13 @@ it.each([false, true])(
     expect(launches.sort()).toEqual(
       parallel ? ["a", "b", "route-plan"] : ["engineer"],
     );
-    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(
-      tasks.length,
-    );
+    for (const { id } of tasks) {
+      const checks = f.live.run.steps.filter((s) =>
+        s.id.startsWith(`Test: ${id}.test.mjs`),
+      );
+      expect(checks.every((s) => s.exitCode === 0)).toBe(true);
+      expect(f.view.acceptance?.checks).toContain(checks.at(-1)!.id);
+    }
     expect(f.view.acceptance?.candidate).toBe(repo.git("rev-parse", "HEAD"));
     expect(f.view.acceptance?.testFileCount).toBe(tasks.length);
     for (const t of tasks)

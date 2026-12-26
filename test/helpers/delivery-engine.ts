@@ -351,7 +351,6 @@ export function repository(branchName = "main") {
         live.routing.acceptance ??= {
           tests: [],
           frozenFiles: {},
-          redExcerpt: "",
           digest: "b".repeat(64),
           runner: runnerInputs(cwd, store.cwdRelative(live), definition),
         };

@@ -30,9 +30,6 @@ import {
 export type AcceptanceKind = "behavior" | "preserve" | "command";
 const acceptanceKind = (v: unknown) =>
   oneOf(v, ["behavior", "preserve", "command"] as const);
-export type VerificationMode = "verify-green" | "red-green";
-const verificationMode = (v: unknown) =>
-  oneOf(v, ["verify-green", "red-green"] as const);
 export const WORKFLOW_LIMITS = {
   tasks: 16,
   /** Assignments one run may list in all, counting those its revisions added
@@ -126,11 +123,6 @@ export interface WorkflowPolicy {
 /** Agreement only. The owner records assignments separately after admission. */
 export interface WorkflowPlan {
   acceptanceKind?: AcceptanceKind;
-  /** Verification order: "verify-green" (default for new deliveries: edit code
-   * and tests freely, owner verifies final candidate) or "red-green" (strict
-   * test-first red observation and freeze). Omitted on historical plans preserves
-   * their original semantics via effectiveVerificationMode(). */
-  verificationMode?: VerificationMode;
   assumptions?: string;
   investigations?: string[];
   areas?: string[];
@@ -166,6 +158,11 @@ export interface WorkflowPlan {
   setup: WorkflowSetup[];
   baselineChecks: WorkflowCheck[];
   delivery: "local-merge" | "working-copy";
+}
+/** Only the owner seals a version. Older agreements predate this marker. */
+interface StoredWorkflowPlan extends WorkflowPlan {
+  agreementVersion?: 1;
+  verificationMode?: "verify-green" | "red-green";
 }
 /** Owner-selected Git placement, not a model's permission to pick refs. */
 export interface DeliveryTarget {
@@ -272,7 +269,8 @@ export interface DeliveryObservation {
   cleanup: { status: "pending" | "removed" | "retained"; reason: string };
 }
 const MAX_REPLACEMENTS = 16;
-export interface FrozenTestDefect {
+/** Historical continuation records only. */
+interface FrozenTestDefect {
   kind: "frozen-test-defect";
   reason: string;
   evidence: string;
@@ -282,7 +280,6 @@ export interface FrozenTestDefect {
 /** A proposal request only. The owner expands this into one complete agreement. */
 export interface ContinuationInput {
   continueFrom: string;
-  amendment?: FrozenTestDefect | "unchanged";
   checks?: WorkflowCheck[];
 }
 export type ProposalInput = WorkflowPlan | ContinuationInput;
@@ -296,8 +293,8 @@ export interface WorkflowContinuation {
   baseline: string;
   files: string[];
   deleted: string[];
-  frozen: string[];
-  /** Absence here is a bound decision to restore the original bytes, never a default lookup. */
+  /** Historical test-first records only. */
+  frozen?: string[];
   amendment?: FrozenTestDefect;
 }
 export interface WorkflowProposal {
@@ -311,7 +308,7 @@ export interface WorkflowProposal {
   digest: string;
   observation: string;
   model: ChoiceVersion;
-  plan: WorkflowPlan;
+  plan: StoredWorkflowPlan;
   cwd: string;
   checkoutRoot?: string;
   display?: {
@@ -493,7 +490,7 @@ export interface WorkflowRun {
   retained?: {
     digest: string;
     files: number;
-    frozen: number;
+    frozen?: number;
     changes?: { added: number; changed: number; deleted: number };
     suggestion?: { reason: string; replacements: number };
   };
@@ -531,8 +528,7 @@ function decodeRetainedSummary(
   const r = closed(value, [
     "digest",
     "files",
-    "frozen",
-    ...["changes", "suggestion"].filter((key) =>
+    ...["changes", "frozen", "suggestion"].filter((key) =>
       Object.hasOwn(value ?? {}, key),
     ),
   ]);
@@ -540,8 +536,9 @@ function decodeRetainedSummary(
   const summary: NonNullable<WorkflowRun["retained"]> = {
     digest: decodeHash(r.digest),
     files,
-    frozen: integer(r.frozen, 0, WORKFLOW_LIMITS.scope),
   };
+  if (r.frozen !== undefined)
+    summary.frozen = integer(r.frozen, 0, WORKFLOW_LIMITS.scope);
   if (r.changes !== undefined) {
     const changes = closed(r.changes, ["added", "changed", "deleted"]);
     const added = integer(changes.added, 0, files),
@@ -570,6 +567,8 @@ export function continuationCandidate(run: WorkflowRun): boolean {
     !run.roleModels?.planning &&
     !run.steps.some((s) => s.status === "unknown" || s.status === "running") &&
     !run.deviations?.length &&
+    !run.retained?.frozen &&
+    !run.retained?.suggestion &&
     run.mergedCommit === null &&
     !!d &&
     d.workspace?.state === "retained" &&
@@ -965,9 +964,8 @@ export function displayText(path: string, value: string): string {
     );
   return value;
 }
-/** Bound the entire suggestion independently of the 16 KiB report envelope.
- * The exact strings are data: never trim or coerce either replacement side. */
-export function decodeFrozenTestDefect(value: unknown): FrozenTestDefect {
+/** Preserve exact historical replacement text without issuing new instructions. */
+function decodeFrozenTestDefect(value: unknown): FrozenTestDefect {
   const d = fields("defect", value, [
     "kind",
     "reason",
@@ -1006,23 +1004,10 @@ export function decodeFrozenTestDefect(value: unknown): FrozenTestDefect {
     changes,
   };
 }
-function decodeContinuationInput(value: unknown): ContinuationInput {
-  const o = fields(
-    "continueFrom",
-    value,
-    ["continueFrom"],
-    ["amendment", "checks"],
-  );
+export function decodeContinuationInput(value: unknown): ContinuationInput {
+  const o = fields("continueFrom", value, ["continueFrom"], ["checks"]);
   return {
     continueFrom: at("continueFrom", () => decodeId(o.continueFrom)),
-    ...(o.amendment === undefined
-      ? {}
-      : {
-          amendment:
-            o.amendment === "unchanged"
-              ? o.amendment
-              : decodeFrozenTestDefect(o.amendment),
-        }),
     ...(o.checks === undefined
       ? {}
       : {
@@ -1083,6 +1068,9 @@ export function workflowProposalInput(
 }
 
 export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
+  return decodePlan(v, false);
+}
+function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
   try {
     canonicalJson(v, WORKFLOW_LIMITS.bytes);
   } catch (error) {
@@ -1114,7 +1102,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     [
       "outcomes",
       "acceptanceKind",
-      "verificationMode",
+      ...(stored ? ["agreementVersion", "verificationMode"] : []),
       "build",
       "links",
       "testFile",
@@ -1270,19 +1258,12 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
         });
   if (outcomes && !outcomes.length)
     issue("outcomes", "needs at least one selected result");
-  const result: WorkflowPlan = {
+  const result: StoredWorkflowPlan = {
     ...(o.acceptanceKind === undefined
       ? {}
       : {
           acceptanceKind: at("acceptanceKind", () =>
             acceptanceKind(o.acceptanceKind),
-          ),
-        }),
-    ...(o.verificationMode === undefined
-      ? {}
-      : {
-          verificationMode: at("verificationMode", () =>
-            verificationMode(o.verificationMode),
           ),
         }),
     ...(outcomes ? { outcomes } : {}),
@@ -1356,6 +1337,16 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       }
     }),
   };
+  if (o.agreementVersion !== undefined) {
+    if (o.agreementVersion !== 1 || o.verificationMode !== undefined)
+      throw new ContractError("invalid");
+    result.agreementVersion = 1;
+  } else if (o.verificationMode !== undefined) {
+    result.verificationMode = oneOf(o.verificationMode, [
+      "verify-green",
+      "red-green",
+    ]);
+  }
   if (result.continueFrom !== undefined) {
     if (result.delivery !== "local-merge")
       issue("continueFrom", "requires local-merge delivery");
@@ -1420,13 +1411,13 @@ export function isArchivedPlan(value: unknown): boolean {
     Object.hasOwn(value ?? {}, "testTools")
   );
 }
-export function readStoredPlan(value: unknown): WorkflowPlan {
-  if (!isArchivedPlan(value)) return decodeWorkflowPlan(value);
+export function readStoredPlan(value: unknown): StoredWorkflowPlan {
+  if (!isArchivedPlan(value)) return decodePlan(value, true);
   canonicalJson(value, WORKFLOW_LIMITS.bytes);
   if (Object.hasOwn(value ?? {}, "testTools")) {
     const { testTools, ...terms } = value as Record<string, unknown>;
     list(testTools, 2, (t) => oneOf(t, ["biome", "typescript"]));
-    decodeWorkflowPlan(terms);
+    decodePlan(terms, true);
     return value as WorkflowPlan;
   }
   const o = fields(
@@ -1553,8 +1544,6 @@ export function workflowPlanInput(
     baselineChecks: [],
   });
   if (plan.continueFrom === "") delete plan.continueFrom;
-  if (plan.verificationMode === undefined && !plan.continueFrom)
-    plan.verificationMode = "verify-green";
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.
   const answers = handoff.answers;
@@ -1763,15 +1752,21 @@ export function deliveryOutcomes(plan: WorkflowPlan) {
     }),
   );
 }
-/** Historical plans without an explicit verificationMode preserve their original
- * semantics: behavior used red-green, while command/preserve used verify-green. */
-export function effectiveVerificationMode(
-  plan: WorkflowPlan,
-): VerificationMode {
-  if (plan.verificationMode) return plan.verificationMode;
-  return deliveryOutcomes(plan).some((row) => row.kind === "behavior")
-    ? "red-green"
-    : "verify-green";
+/** Only for sealed agreements: before versioning, behavior implied test-first. */
+export function isHistoricalTestFirst(plan: StoredWorkflowPlan): boolean {
+  if (plan.verificationMode) return plan.verificationMode === "red-green";
+  return (
+    !plan.agreementVersion &&
+    deliveryOutcomes(plan).some((row) => row.kind === "behavior")
+  );
+}
+/** Compare a compatible continuation against the same terms under today's seal.
+ * The original remains intact for digest checks. */
+export function currentAgreementTerms(plan: StoredWorkflowPlan) {
+  if (isArchivedPlan(plan) || isHistoricalTestFirst(plan))
+    issue("continueFrom", "historical agreement is read-only");
+  const { verificationMode: _mode, ...terms } = plan;
+  return { ...terms, agreementVersion: 1 as const };
 }
 export function readableOutcomes(p: WorkflowPlan): string {
   if (!p.outcomes || isArchivedPlan(p)) return "";
@@ -2182,12 +2177,9 @@ export function readableContinuation(
     `Preserved files (${files.length}): ${JSON.stringify(files)}`,
     continuation.deleted.length &&
       `Deletions: ${JSON.stringify(continuation.deleted)}`,
-    `Frozen tests and fixtures (${frozen.length}): ${JSON.stringify(frozen)}`,
-    frozen.length &&
-      "The owner must witness red again before restoring implementation.",
-    frozen.length && !amendment && "Restore frozen inputs unchanged.",
+    frozen?.length && `Historical frozen inputs: ${JSON.stringify(frozen)}`,
     amendment &&
-      `Review these exact replacements (suggestions, not proof of equivalent assertions):\n${JSON.stringify(amendment, null, 2)}`,
+      `Historical amendment (read-only):\n${JSON.stringify(amendment, null, 2)}`,
     `Source: ${continuation.digest}; agreement: ${continuation.agreement}; baseline: ${continuation.baseline}`,
   ]
     .filter(Boolean)
@@ -2201,23 +2193,23 @@ function decodeContinuation(value: unknown): WorkflowContinuation {
     "agreement",
     "baseline",
     "files",
-    "frozen",
+    ...(Object.hasOwn(value ?? {}, "frozen") ? ["frozen"] : []),
     "deleted",
     ...(Object.hasOwn(value ?? {}, "amendment") ? ["amendment"] : []),
   ]);
   const paths = (v: unknown) =>
     list(v, WORKFLOW_LIMITS.scope, (path) => workflowPath(path, true));
   const files = paths(c.files),
-    frozen = paths(c.frozen),
+    frozen = c.frozen === undefined ? undefined : paths(c.frozen),
     deleted = paths(c.deleted);
   const amendment =
     c.amendment === undefined ? undefined : decodeFrozenTestDefect(c.amendment);
   if (
     !files.length ||
     new Set(files).size !== files.length ||
-    frozen.some((path) => !files.includes(path) || deleted.includes(path)) ||
+    frozen?.some((path) => !files.includes(path) || deleted.includes(path)) ||
     deleted.some((path) => !files.includes(path)) ||
-    amendment?.changes.some((edit) => !frozen.includes(edit.path))
+    amendment?.changes.some((edit) => !frozen?.includes(edit.path))
   )
     throw new ContractError("invalid");
   return {
@@ -2227,7 +2219,7 @@ function decodeContinuation(value: unknown): WorkflowContinuation {
     agreement: decodeHash(c.agreement),
     baseline: decodeHash(c.baseline),
     files,
-    frozen,
+    ...(frozen ? { frozen } : {}),
     deleted,
     ...(amendment ? { amendment } : {}),
   };
@@ -2254,6 +2246,8 @@ export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
     o.continuation === undefined
       ? undefined
       : decodeContinuation(o.continuation);
+  if (plan.agreementVersion && continuation?.frozen !== undefined)
+    throw new ContractError("invalid");
   if (continuation?.runId !== plan.continueFrom)
     throw new ContractError("invalid");
   return {
@@ -2359,6 +2353,26 @@ export function decodeHistoricalWorkflowRequest(
       digest: decodeHash(o.digest),
       grant: decodeId(o.grant),
     };
+  }
+  if (action === "deliver") {
+    const o = closed(v, ["action", "plan", "model"]);
+    if (Object.hasOwn(o.plan ?? {}, "verificationMode"))
+      return {
+        action,
+        plan: decodePlan(o.plan, true),
+        model: decodeChoiceVersion(o.model),
+      };
+    if (Object.hasOwn(o.plan ?? {}, "amendment")) {
+      const { amendment, ...terms } = o.plan as Record<string, unknown>;
+      const plan = {
+        ...decodeContinuationInput(terms),
+        amendment:
+          amendment === "unchanged"
+            ? amendment
+            : decodeFrozenTestDefect(amendment),
+      };
+      return { action, plan, model: decodeChoiceVersion(o.model) };
+    }
   }
   return decodeWorkflowRequest(v);
 }
@@ -2724,7 +2738,7 @@ const readableBuild = (b: WorkflowBuild) =>
   `${b.name}: ${b.command} (${b.timeoutMs === undefined ? "no timeout" : `${b.timeoutMs}ms`})${b.outputs.length ? ` -> outputs: ${b.outputs.join(", ")}` : ""}${b.refreshes?.length ? ` -> refreshes: ${b.refreshes.join(", ")}` : ""}`;
 const readableLink = (l: WorkflowSetupLink) =>
   `[${l.placement ?? "worktree"}] ${l.path} -> ${l.source ?? l.path}`;
-export function readableWorkflowPlan(p: WorkflowPlan): string {
+export function readableWorkflowPlan(p: StoredWorkflowPlan): string {
   if (isArchivedPlan(p))
     return `# ${p.goal}\n\nHistorical agreement (read-only).\n\n${JSON.stringify(p, null, 2)}`;
   const local = p.delivery === "local-merge";
@@ -2735,7 +2749,9 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     `## Acceptance\n${p.acceptance}`,
     !p.outcomes &&
       `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior"}`,
-    `Verification mode: ${effectiveVerificationMode(p) === "red-green" ? "red-green (failing test baseline frozen before product edits)" : "verify-green (edit code and tests together; owner verifies final candidate)"}`,
+    isHistoricalTestFirst(p)
+      ? "Historical test-first agreement (read-only)."
+      : "Code and tests may change together. The owner verifies the final candidate.",
     `## Assumptions (confirmed by approval)\n${p.assumptions || "None beyond the decisions above."}`,
     p.areas?.length && `## Focus areas (advisory)\n${p.areas.join("\n")}`,
     p.investigations?.length &&
