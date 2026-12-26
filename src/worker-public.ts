@@ -533,7 +533,7 @@ export function decodePublicError(v: unknown): PublicError {
 }
 
 export type TaskKind = "code" | "research" | "diagnosis";
-const workerPurposes = ["research", "plan", "edit"] as const;
+const workerPurposes = ["research", "plan", "edit", "verify"] as const;
 export type Purpose = (typeof workerPurposes)[number];
 export type ExecutionOutcome =
   | "completed"
@@ -658,6 +658,7 @@ export interface RoleSelection {
     | "design-explorer"
     | "route-planner"
     | "implementation-worker"
+    | "independent-verifier"
     | "diagnosis-worker";
   sha256: string;
 }
@@ -669,6 +670,7 @@ export function role(v: unknown): RoleSelection {
       "design-explorer",
       "route-planner",
       "implementation-worker",
+      "independent-verifier",
       "diagnosis-worker",
     ]),
     sha256: decodeHash(o.sha256),
@@ -680,7 +682,9 @@ export function roleForPurpose(purpose: Purpose): RoleSelection["role"] {
     ? "implementation-worker"
     : purpose === "plan"
       ? "route-planner"
-      : "design-explorer";
+      : purpose === "verify"
+        ? "independent-verifier"
+        : "design-explorer";
 }
 
 export interface ContentRef {

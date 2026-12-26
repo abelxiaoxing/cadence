@@ -33,6 +33,11 @@ import {
 } from "./design.ts";
 import { decodeModelSelector, type ModelSelector } from "./domain.ts";
 import {
+  CIRCUIT_BREAKER_DECISIONS,
+  type CircuitBreakerDecision,
+  decodeEpicEntityId,
+} from "./epic.ts";
+import {
   type ChoiceVersion,
   type ConversationContext,
   type ConversationLocation,
@@ -298,7 +303,13 @@ export type WorkbenchRead =
   | { kind: "workflow-active" }
   | { kind: "workflow-role-settings" }
   | { kind: "workflow-history"; after: string | null; scan?: string }
-  | { kind: "workflow-detail"; id: string; stepId: string }
+  | {
+      kind: "workflow-detail";
+      id: string;
+      stepId: string;
+      page?: number;
+      pageSize?: number;
+    }
   | { kind: "workflow-agreement"; id: string }
   | { kind: "workflow-transcript"; id: string; stepId: string; page?: number }
   | { kind: "workflow"; id: string; before?: number }
@@ -502,6 +513,22 @@ export type WorkbenchCommand =
       choice: ModelSelector | null;
     }
   | { kind: "workflow-cancel"; commandId: string; epoch: string; runId: string }
+  | {
+      kind: "workflow-resume";
+      commandId: string;
+      epoch?: string;
+      runId: string;
+      breakerId: string;
+      decision: CircuitBreakerDecision;
+      note?: string;
+    }
+  | {
+      kind: "workflow-rollback";
+      commandId: string;
+      epoch?: string;
+      runId: string;
+      waveIndex: number;
+    }
   | {
       kind: "workflow";
       commandId: string;
@@ -974,7 +1001,14 @@ export type WorkbenchResult =
       upstream?: string;
       detail?: WorkspaceGitDetail;
     }
-  | { kind: "file"; path: string; text: string; limited: boolean }
+  | {
+      kind: "file";
+      path: string;
+      text: string;
+      limited: boolean;
+      page?: number;
+      totalPages?: number;
+    }
   | {
       kind: "file-part";
       path: string;
@@ -1121,8 +1155,22 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
       };
     }
     case "workflow-detail": {
-      const o = closed(v, ["kind", "id", "stepId"]);
-      return { kind, id: decodeId(o.id), stepId: text(o.stepId, 160, true) };
+      const hasPage = Object.hasOwn(v as object, "page");
+      const hasPageSize = Object.hasOwn(v as object, "pageSize");
+      const o = closed(v, [
+        "kind",
+        "id",
+        "stepId",
+        ...(hasPage ? ["page"] : []),
+        ...(hasPageSize ? ["pageSize"] : []),
+      ]);
+      return {
+        kind,
+        id: decodeId(o.id),
+        stepId: text(o.stepId, 160, true),
+        ...(hasPage ? { page: integer(o.page, 1, 10_000) } : {}),
+        ...(hasPageSize ? { pageSize: integer(o.pageSize, 256, 65536) } : {}),
+      };
     }
     case "workflow-agreement": {
       const o = closed(v, ["kind", "id"]);
@@ -1342,6 +1390,45 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       runId: decodeId(o.runId),
       revision: integer(o.revision, 0),
       confirmed: true,
+    };
+  }
+  if (kind === "workflow-resume") {
+    const hasEpoch = Object.hasOwn(v ?? {}, "epoch");
+    const hasNote = Object.hasOwn(v ?? {}, "note");
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "runId",
+      "breakerId",
+      "decision",
+      ...(hasEpoch ? ["epoch"] : []),
+      ...(hasNote ? ["note"] : []),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(hasEpoch ? { epoch: decodeId(o.epoch) } : {}),
+      runId: decodeId(o.runId),
+      breakerId: decodeEpicEntityId(o.breakerId),
+      decision: oneOf(o.decision, CIRCUIT_BREAKER_DECISIONS),
+      ...(hasNote ? { note: text(o.note, 2048) } : {}),
+    };
+  }
+  if (kind === "workflow-rollback") {
+    const hasEpoch = Object.hasOwn(v ?? {}, "epoch");
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "runId",
+      "waveIndex",
+      ...(hasEpoch ? ["epoch"] : []),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(hasEpoch ? { epoch: decodeId(o.epoch) } : {}),
+      runId: decodeId(o.runId),
+      waveIndex: integer(o.waveIndex, 0, 1024),
     };
   }
   if (kind === "restore-model" || kind === "workflow-cancel") {
@@ -2402,12 +2489,33 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     };
   }
   if (kind === "file") {
-    const o = closed(v, ["kind", "path", "text", "limited"]);
+    const hasPage = Object.hasOwn(v ?? {}, "page");
+    const hasTotalPages = Object.hasOwn(v ?? {}, "totalPages");
+    const o = closed(v, [
+      "kind",
+      "path",
+      "text",
+      "limited",
+      ...(hasPage ? ["page"] : []),
+      ...(hasTotalPages ? ["totalPages"] : []),
+    ]);
+    const page = hasPage ? integer(o.page, 1, 10_000) : undefined;
+    const totalPages = hasTotalPages
+      ? integer(o.totalPages, 1, 10_000)
+      : undefined;
+    if (
+      (page !== undefined) !== (totalPages !== undefined) ||
+      (page !== undefined && totalPages !== undefined && page > totalPages)
+    )
+      throw new ContractError("invalid");
     return {
       kind,
       path: text(o.path, 4096),
       text: text(o.text, 256 * 1024),
       limited: bool(o.limited),
+      ...(page !== undefined && totalPages !== undefined
+        ? { page, totalPages }
+        : {}),
     };
   }
   if (kind === "file-part") {

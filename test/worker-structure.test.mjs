@@ -30,6 +30,10 @@ it("caps the model-facing schema and profile bytes independently", () => {
   expect(Object.keys(ROUTE_PLAN_PARAMETERS.properties)).toEqual([
     "action",
     "reason",
+    "waveIndex",
+    "milestones",
+    "hotspots",
+    "protectedTestPaths",
     "tasks",
   ]);
 });

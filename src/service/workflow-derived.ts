@@ -7,6 +7,7 @@
  * and changes nothing. */
 import { join } from "node:path";
 import { readBounded } from "../workspace.ts";
+import { canonicalJson } from "./contracts/core.ts";
 import {
   decodeRunnerInputs,
   decodeTestFile,
@@ -18,6 +19,19 @@ import {
   workflowCovers,
 } from "./contracts/workflow.ts";
 import { WorkflowRefusal } from "./workflow-git.ts";
+
+export interface ProjectConcurrencyConfig {
+  maxWorkers?: number;
+}
+
+export interface ProjectConfig {
+  checks: WorkflowCheck[];
+  build?: WorkflowBuild[];
+  testFile?: string[];
+  testFiles?: string[];
+  runnerInputs?: string[];
+  concurrency?: ProjectConcurrencyConfig;
+}
 
 /** The repository's own declaration of its build steps. An agreement that
  * leaves `build` out is bound to it at admission. */
@@ -32,13 +46,7 @@ export function readDerived(checkoutRoot: string): WorkflowBuild[] {
 }
 
 /** Read data only. No commands, scripts, package resolution or writes during discovery. */
-export function projectConfig(root: string): {
-  checks: WorkflowCheck[];
-  build?: WorkflowBuild[];
-  testFile?: string[];
-  testFiles?: string[];
-  runnerInputs?: string[];
-} {
+export function projectConfig(root: string): ProjectConfig {
   try {
     const bytes = readBounded(join(root, PROJECT_CONFIG), DERIVED_BYTES);
     if (!bytes) return { checks: [] };
@@ -57,11 +65,12 @@ export function projectConfig(root: string): {
             "testFile",
             "testFiles",
             "runnerInputs",
+            "concurrency",
           ].includes(key),
       )
     )
       throw new Error(
-        "expected checks, testFile, testFiles, runnerInputs and/or build",
+        "expected checks, testFile, testFiles, runnerInputs, concurrency and/or build",
       );
     if (
       raw.checks !== undefined &&
@@ -73,7 +82,34 @@ export function projectConfig(root: string): {
     );
     if (new Set(checks.map((c) => c.name)).size !== checks.length)
       throw new Error("duplicate check name");
-    const options = {
+    let concurrency: ProjectConcurrencyConfig | undefined;
+    if (raw.concurrency !== undefined) {
+      if (
+        !raw.concurrency ||
+        typeof raw.concurrency !== "object" ||
+        Array.isArray(raw.concurrency) ||
+        Object.keys(raw.concurrency).some((key) => key !== "maxWorkers")
+      )
+        throw new Error(
+          "concurrency must be an object with optional maxWorkers",
+        );
+      if (raw.concurrency.maxWorkers !== undefined) {
+        const n = raw.concurrency.maxWorkers;
+        if (
+          typeof n !== "number" ||
+          !Number.isSafeInteger(n) ||
+          n < 1 ||
+          n > 16
+        )
+          throw new Error(
+            "concurrency.maxWorkers must be an integer between 1 and 16",
+          );
+        concurrency = { maxWorkers: n };
+      } else {
+        concurrency = {};
+      }
+    }
+    const options: ProjectConfig = {
       checks,
       ...(raw.testFile === undefined
         ? {}
@@ -84,6 +120,7 @@ export function projectConfig(root: string): {
       ...(raw.runnerInputs === undefined
         ? {}
         : { runnerInputs: decodeRunnerInputs(raw.runnerInputs) }),
+      ...(concurrency === undefined ? {} : { concurrency }),
     };
     if (raw.build === undefined) return options;
     if (readBounded(join(root, DERIVED_FILE), DERIVED_BYTES))
@@ -111,7 +148,13 @@ export function projectChecks(
       same &&
       (same.command !== check.command ||
         (same.tier ?? "fast") !== (check.tier ?? "fast") ||
-        same.timeoutMs !== check.timeoutMs)
+        same.timeoutMs !== check.timeoutMs ||
+        (same.scope ?? "worktree") !== (check.scope ?? "worktree") ||
+        Boolean(same.exclusive) !== Boolean(check.exclusive) ||
+        (same.resourceLock ?? undefined) !==
+          (check.resourceLock ?? undefined) ||
+        canonicalJson(same.outputAssertions ?? null) !==
+          canonicalJson(check.outputAssertions ?? null))
     )
       throw new WorkflowRefusal(
         "invalid",

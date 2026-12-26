@@ -6,6 +6,7 @@ export const AGENT_FILES = [
   "design-explorer.md",
   "route-planner.md",
   "implementation-worker.md",
+  "independent-verifier.md",
 ] as const;
 export function loadAgentDefinitions() {
   return AGENT_FILES.map((fileName) => {

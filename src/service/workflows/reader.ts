@@ -13,6 +13,12 @@ import {
   parseWireJson,
 } from "../contracts/core.ts";
 import {
+  decodeEpicLedger,
+  decodeEpicProjection,
+  type EpicProjection,
+  projectEpicLedger,
+} from "../contracts/epic.ts";
+import {
   decodeExecutionContext,
   type ExecutionContext,
 } from "../contracts/models.ts";
@@ -352,6 +358,40 @@ export class WorkflowReader {
     }
   }
 
+  /** Pure readonly projection of optional runs/<runId>/epic.json. Never mutates disk. */
+  private readEpicProjection(
+    id: string,
+    secrets: readonly string[],
+  ): EpicProjection | undefined {
+    try {
+      const file = this.o.files.read(this.path(id, "epic.json"), RECORD_BYTES);
+      if (!file) return undefined;
+      const ledger = decodeEpicLedger(
+        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      );
+      if (ledger.runId !== id) return undefined;
+      return decodeEpicProjection(
+        JSON.parse(sanitizeData(projectEpicLedger(ledger), secrets)),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  private projectEpic(
+    run: WorkflowRun,
+    secrets: readonly string[],
+  ): WorkflowRun {
+    if (run.epic) {
+      return {
+        ...run,
+        epic: decodeEpicProjection(JSON.parse(sanitizeData(run.epic, secrets))),
+      };
+    }
+    const epic = this.readEpicProjection(run.id, secrets);
+    return epic ? { ...run, epic } : run;
+  }
+
   /** Shared public projection for a full WorkflowRun across ack, view and cold reads. */
   projectRun(
     source: WorkflowRun,
@@ -425,7 +465,7 @@ export class WorkflowReader {
         }
       }
     }
-    return this.projectDelivery(run, secrets);
+    return this.projectEpic(this.projectDelivery(run, secrets), secrets);
   }
 
   /** Shared compact public projection for roster (`workflow-active`) entries. */
@@ -641,7 +681,12 @@ export class WorkflowReader {
     return { kind: "workflow-transcript", runId: id, stepId, turn };
   }
 
-  detail(id: string, stepId: string): WorkbenchResult {
+  detail(
+    id: string,
+    stepId: string,
+    page?: number,
+    pageSize?: number,
+  ): WorkbenchResult {
     const view = this.o.resolveView ? this.o.resolveView(id) : this.view(id);
     if (
       view.kind !== "workflow" ||
@@ -654,13 +699,35 @@ export class WorkflowReader {
       RECORD_BYTES,
     );
     if (!file) throw new ContractError("unavailable");
+    const detail = workflowResultDetail(
+      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      this.o.secrets(),
+    );
+    if (page === undefined && pageSize === undefined) {
+      return {
+        kind: "file",
+        path: `workflow/${id}/${stepId}`,
+        ...detail,
+      };
+    }
+    const size = integer(pageSize ?? 8192, 256, 65536);
+    const requested = integer(page ?? 1, 1, 10_000);
+    const pages: string[] = [];
+    let offset = 0;
+    while (offset < detail.text.length) {
+      const slice = clipUnits(detail.text.slice(offset), size);
+      pages.push(slice);
+      offset += slice.length;
+    }
+    const totalPages = Math.max(1, pages.length);
+    if (requested > totalPages) throw new ContractError("unavailable");
     return {
       kind: "file",
       path: `workflow/${id}/${stepId}`,
-      ...workflowResultDetail(
-        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-        this.o.secrets(),
-      ),
+      text: pages[requested - 1] ?? "",
+      limited: detail.limited || requested < totalPages,
+      page: requested,
+      totalPages,
     };
   }
 

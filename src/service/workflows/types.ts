@@ -8,11 +8,13 @@ import {
 import { sanitizeData } from "../../worker-redaction.ts";
 import type { CheckoutGate, CheckoutPermit } from "../checkout-gate.ts";
 import { ContractError, parseWireJson } from "../contracts/core.ts";
+import type { CircuitBreakerDecision, EpicLedger } from "../contracts/epic.ts";
 import type { ExecutionContext } from "../contracts/models.ts";
 import {
   type AcceptanceRecord,
   type WorkflowBuild,
   type WorkflowCheck,
+  type WorkflowCheckTier,
   type WorkflowProposal,
   type WorkflowRun,
   type WorkflowStep,
@@ -191,6 +193,20 @@ export function describeError(error: unknown): string {
         : "Workflow failed";
 }
 
+/** Options passed to `HostCapacity.run` for exclusive barriers and named FIFO resource locks. */
+export interface HostCapacityRunOptions {
+  exclusive?: boolean;
+  resourceLock?: string;
+}
+
+/** Pending circuit-breaker resolution signal for an in-place paused rolling-wave run. */
+export interface EpicBreakerResolution {
+  breakerId: string;
+  decision: CircuitBreakerDecision;
+  note?: string;
+  commandId: string;
+}
+
 export interface WorkflowOptions {
   roleConfig?: string;
   agentDir?: string;
@@ -204,6 +220,8 @@ export interface WorkflowOptions {
   checkEnvironment?: Readonly<NodeJS.ProcessEnv>;
   /** Admission of shell steps by what the host can take; defaults to its own. */
   hostCapacity?: HostCapacity;
+  /** Optional parallel assignment cap (overrides default when configured via .cadence/config.json). */
+  maxParallel?: number;
   /** Optional dirty notification fired after workflow state, report, or live
    * transcript updates. */
   onWorkflowChanged?(change?: {
@@ -248,7 +266,7 @@ export interface StepProcess {
   purpose: "shell" | "baseline" | "acceptance";
   revision: number | null;
   candidate: string | null;
-  tier?: "fast" | "heavy";
+  tier?: WorkflowCheckTier;
   /** Owner execution and fixed-input identity, independent of step labels. */
   binding?: string;
   skipped?: {
@@ -340,6 +358,14 @@ export interface Live {
   barrier?: CheckoutPermit;
   /** Created only for admitted delivery, never mode entry/planning/research. */
   environment?: RunEnvironment;
+  /** Live rolling-wave Epic ledger when the run executes under the Epic orchestrator. */
+  epic?: EpicLedger;
+  /** In-memory waiter resolved by `workflow-resume` when the run is paused at a circuit breaker. */
+  epicPause?: {
+    breakerId: string;
+    resolve(decision: EpicBreakerResolution): void;
+    reject(error: Error): void;
+  };
   readonly routing: RoutingState;
   readonly verification: VerificationState;
   readonly knowledge: KnowledgeState;

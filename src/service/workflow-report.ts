@@ -4,15 +4,40 @@ import { sanitizeText } from "../worker-redaction.ts";
 import {
   canonicalJson,
   closed,
+  integer,
   list,
+  oneOf,
   parseWireJson,
   text,
 } from "./contracts/core.ts";
+import {
+  SPEC_DISPUTE_KINDS,
+  type SpecDisputeKind,
+  VERIFIER_SEVERITIES,
+  VERIFIER_VERDICTS,
+  type VerifierFinding,
+  type VerifierVerdictSubmission,
+} from "./contracts/epic.ts";
 import type { ChatTurn } from "./contracts/workbench.ts";
 import { TurnCapture } from "./turn-capture.ts";
 
 export const TRANSCRIPT_PAGE_BYTES = 192 * 1024;
 export const TRANSCRIPT_ARCHIVES = 8;
+
+export interface AssignmentReportDispute {
+  kind: SpecDisputeKind;
+  protectedPath?: string;
+  expected: string;
+  observed: string;
+  proposal: string;
+}
+
+export interface AssignmentReport {
+  status: "completed" | "blocked" | "spec_dispute";
+  summary: string;
+  tests?: string[];
+  dispute?: AssignmentReportDispute;
+}
 
 /** A task report is separate from native worker closure and from verification.
  * Accept one complete JSON object, never infer completion
@@ -20,11 +45,7 @@ export const TRANSCRIPT_ARCHIVES = 8;
 export function implementationReport(
   reply: string,
   secrets: readonly string[] = [],
-): {
-  status: "completed" | "blocked";
-  summary: string;
-  tests?: string[];
-} | null {
+): AssignmentReport | null {
   try {
     return decodeAssignmentReport(parseWireJson(reply, 16384), secrets);
   } catch {
@@ -37,22 +58,27 @@ export function implementationReport(
 export function decodeAssignmentReport(
   raw: unknown,
   secrets: readonly string[] = [],
-) {
+): AssignmentReport {
   let fields: Record<string, unknown>;
   try {
     fields = closed(raw, [
       "status",
       "summary",
       ...(Object.hasOwn(raw ?? {}, "tests") ? ["tests"] : []),
+      ...(Object.hasOwn(raw ?? {}, "dispute") ? ["dispute"] : []),
     ]);
   } catch {
     throw new Error(
-      "Invalid assignment report: provide status, summary and optional tests",
+      "Invalid assignment report: provide status, summary and optional tests or dispute",
     );
   }
   const { status } = fields;
-  if (status !== "completed" && status !== "blocked")
-    throw new Error("status: use completed or blocked");
+  if (
+    status !== "completed" &&
+    status !== "blocked" &&
+    status !== "spec_dispute"
+  )
+    throw new Error("status: use completed, blocked or spec_dispute");
   let summary: string;
   try {
     summary = text(
@@ -62,6 +88,65 @@ export function decodeAssignmentReport(
     );
   } catch {
     throw new Error("summary: provide non-empty text of at most 8192 bytes");
+  }
+  if (fields.dispute !== undefined && status !== "spec_dispute")
+    throw new Error("dispute: only allowed when status is spec_dispute");
+  let dispute: AssignmentReportDispute | undefined;
+  if (status === "spec_dispute") {
+    if (fields.dispute === undefined)
+      throw new Error(
+        "dispute: provide kind, expected, observed and proposal when status is spec_dispute",
+      );
+    let d: Record<string, unknown>;
+    try {
+      d = closed(fields.dispute, [
+        "kind",
+        "expected",
+        "observed",
+        "proposal",
+        ...(Object.hasOwn(fields.dispute ?? {}, "protectedPath")
+          ? ["protectedPath"]
+          : []),
+      ]);
+    } catch {
+      throw new Error(
+        "dispute: provide kind, expected, observed, proposal and optional protectedPath",
+      );
+    }
+    let kind: SpecDisputeKind;
+    try {
+      kind = oneOf(d.kind, SPEC_DISPUTE_KINDS);
+    } catch {
+      throw new Error(`dispute.kind: use ${SPEC_DISPUTE_KINDS.join(", ")}`);
+    }
+    const cleanField = (label: string, value: unknown): string => {
+      try {
+        return text(sanitizeText(text(value, 2048, true), secrets), 2048, true);
+      } catch {
+        throw new Error(
+          `${label}: provide non-empty text of at most 2048 bytes`,
+        );
+      }
+    };
+    let protectedPath: string | undefined;
+    if (d.protectedPath !== undefined) {
+      try {
+        protectedPath = text(d.protectedPath, 1024, true);
+      } catch {
+        throw new Error(
+          "dispute.protectedPath: provide a non-empty path of at most 1024 bytes",
+        );
+      }
+      if (sanitizeText(protectedPath, secrets) !== protectedPath)
+        throw new Error("dispute.protectedPath: cannot include protected text");
+    }
+    dispute = {
+      kind,
+      ...(protectedPath === undefined ? {} : { protectedPath }),
+      expected: cleanField("dispute.expected", d.expected),
+      observed: cleanField("dispute.observed", d.observed),
+      proposal: cleanField("dispute.proposal", d.proposal),
+    };
   }
   let tests: string[] = [];
   if (fields.tests !== undefined) {
@@ -73,18 +158,172 @@ export function decodeAssignmentReport(
       );
     }
   }
-  if (status === "blocked" || !tests.length)
-    return { status, summary } as const;
+  if (status === "spec_dispute") return { status, summary, dispute };
+  if (status === "blocked" || !tests.length) return { status, summary };
   if (new Set(tests).size !== tests.length)
     throw new Error("tests: list each changed test file once");
   if (tests.some((path) => sanitizeText(path, secrets) !== path))
     throw new Error("tests: cannot include protected text");
-  return { status, summary, tests } as const;
+  return { status, summary, tests };
+}
+
+export type DecodedVerifierVerdict = VerifierVerdictSubmission & {
+  reviewedAt?: number;
+  attempt?: number;
+};
+
+/** Decode and sanitize a structured `cadence_verdict` submission from the
+ * readonly independent verifier worker. */
+export function decodeVerifierVerdict(
+  raw: unknown,
+  secrets: readonly string[] = [],
+): DecodedVerifierVerdict {
+  let o: Record<string, unknown>;
+  try {
+    o = closed(raw, [
+      "verdict",
+      "summary",
+      "findings",
+      ...["contractDrift", "checkedCommands", "reviewedAt", "attempt"].filter(
+        (key) => Object.hasOwn(raw ?? {}, key),
+      ),
+    ]);
+  } catch {
+    throw new Error(
+      "Invalid verifier verdict: provide verdict, summary, findings and optional contractDrift or checkedCommands",
+    );
+  }
+  let verdict: (typeof VERIFIER_VERDICTS)[number];
+  try {
+    verdict = oneOf(o.verdict, VERIFIER_VERDICTS);
+  } catch {
+    throw new Error(`verdict: use ${VERIFIER_VERDICTS.join(", ")}`);
+  }
+  let summary: string;
+  try {
+    summary = text(
+      sanitizeText(text(o.summary, 4096, true), secrets),
+      4096,
+      true,
+    );
+  } catch {
+    throw new Error("summary: provide non-empty text of at most 4096 bytes");
+  }
+  let contractDrift: string | undefined;
+  if (o.contractDrift !== undefined) {
+    try {
+      contractDrift = text(
+        sanitizeText(text(o.contractDrift, 2048, true), secrets),
+        2048,
+        true,
+      );
+    } catch {
+      throw new Error(
+        "contractDrift: provide non-empty text of at most 2048 bytes",
+      );
+    }
+  }
+  let findings: VerifierFinding[];
+  try {
+    findings = list(o.findings, 64, (entry) => entry).map((entry, idx) => {
+      const f = closed(entry, [
+        "severity",
+        "detail",
+        ...["path", "acceptanceRef"].filter((k) =>
+          Object.hasOwn(entry ?? {}, k),
+        ),
+      ]);
+      const severity = oneOf(f.severity, VERIFIER_SEVERITIES);
+      const detail = text(
+        sanitizeText(text(f.detail, 2048, true), secrets),
+        2048,
+        true,
+      );
+      let path: string | undefined;
+      if (f.path !== undefined) {
+        path = text(f.path, 1024, true);
+        if (sanitizeText(path, secrets) !== path)
+          throw new Error(
+            `findings[${idx}].path: cannot include protected text`,
+          );
+      }
+      const acceptanceRef =
+        f.acceptanceRef === undefined
+          ? undefined
+          : text(
+              sanitizeText(text(f.acceptanceRef, 256, true), secrets),
+              256,
+              true,
+            );
+      return {
+        severity,
+        ...(path === undefined ? {} : { path }),
+        detail,
+        ...(acceptanceRef === undefined ? {} : { acceptanceRef }),
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("findings["))
+      throw error;
+    throw new Error(
+      "findings: list at most 64 findings with severity, detail and optional path/acceptanceRef",
+    );
+  }
+  if (
+    verdict === "approved" &&
+    findings.some((finding) => finding.severity === "blocker")
+  )
+    throw new Error(
+      "verdict: cannot approve when blocker findings are present",
+    );
+  let checkedCommands: string[] | undefined;
+  if (o.checkedCommands !== undefined) {
+    try {
+      checkedCommands = list(o.checkedCommands, 32, (cmd) =>
+        text(sanitizeText(text(cmd, 1024, true), secrets), 1024, true),
+      );
+    } catch {
+      throw new Error(
+        "checkedCommands: list at most 32 non-empty commands of at most 1024 bytes each",
+      );
+    }
+  }
+  const reviewedAt =
+    o.reviewedAt === undefined
+      ? undefined
+      : integer(o.reviewedAt, 0, 8_640_000_000_000_000);
+  const attempt =
+    o.attempt === undefined ? undefined : integer(o.attempt, 1, 100);
+  return {
+    verdict,
+    summary,
+    ...(contractDrift === undefined ? {} : { contractDrift }),
+    findings,
+    ...(checkedCommands === undefined ? {} : { checkedCommands }),
+    ...(reviewedAt === undefined ? {} : { reviewedAt }),
+    ...(attempt === undefined ? {} : { attempt }),
+  };
+}
+
+/** Parse a retained JSON `cadence_verdict` submission safely. */
+export function verifierVerdictReport(
+  reply: string,
+  secrets: readonly string[] = [],
+): DecodedVerifierVerdict | null {
+  try {
+    return decodeVerifierVerdict(parseWireJson(reply, 32768), secrets);
+  } catch {
+    return null;
+  }
 }
 
 /** The tools through which a worker submits a structured result; its final
  * prose then carries none. One is active per worker; the latest call wins. */
-export const SUBMISSION_TOOLS = ["cadence_report", "cadence_route"] as const;
+export const SUBMISSION_TOOLS = [
+  "cadence_report",
+  "cadence_route",
+  "cadence_verdict",
+] as const;
 /** The retained result wraps the tool's serialized submission in a JSON
  * envelope: escaping quotes and backslashes can double its bytes, and the
  * largest submission is the route plan's 64KiB. The consumers re-bound the

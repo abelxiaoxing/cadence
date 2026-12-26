@@ -518,8 +518,13 @@ export class WorkflowQueries {
     return this.reader.transcript(id, stepId, page);
   }
 
-  detail(id: string, stepId: string): WorkbenchResult {
-    return this.reader.detail(id, stepId);
+  detail(
+    id: string,
+    stepId: string,
+    page?: number,
+    pageSize?: number,
+  ): WorkbenchResult {
+    return this.reader.detail(id, stepId, page, pageSize);
   }
 
   agreement(id: string): WorkbenchResult {
@@ -549,6 +554,15 @@ export class WorkflowQueries {
     options: WorkflowCommandOptions = {},
   ): WorkbenchResult {
     if (r.action === "cancel") return this.cancel(commandId, epoch, r.runId);
+    if (r.action === "resume" || r.action === "rollback-wave") {
+      this.store.o.owner.lease.assert();
+      if (epoch !== this.store.o.owner.lease.registration.epoch)
+        throw new ContractError("stale");
+      throw new WorkflowRefusal(
+        "unavailable",
+        `${r.action} is not active for run ${r.runId}`,
+      );
+    }
     if (!options.definite)
       return this.admit(
         commandId,
@@ -610,7 +624,7 @@ export class WorkflowQueries {
   private admit(
     commandId: string,
     epoch: string,
-    r: Exclude<WorkflowRequest, { action: "cancel" }>,
+    r: Extract<WorkflowRequest, { action: "research" | "deliver" }>,
     effect: () => void,
     consumedDesign?: { id: string; revision: number },
     dismissedDesign?: { id: string; revision: number },

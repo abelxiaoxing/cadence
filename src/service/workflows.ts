@@ -180,8 +180,13 @@ export class Workflows {
     return this.queries.transcript(id, stepId, page);
   }
 
-  detail(id: string, stepId: string): WorkbenchResult {
-    return this.queries.detail(id, stepId);
+  detail(
+    id: string,
+    stepId: string,
+    page?: number,
+    pageSize?: number,
+  ): WorkbenchResult {
+    return this.queries.detail(id, stepId, page, pageSize);
   }
 
   agreement(id: string): WorkbenchResult {

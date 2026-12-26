@@ -16,6 +16,25 @@ import {
 } from "./core.ts";
 import { decodeModelSelector, type ModelSelector } from "./domain.ts";
 import {
+  type AcceptanceSpec,
+  buildGoalContract,
+  CIRCUIT_BREAKER_DECISIONS,
+  type CircuitBreakerDecision,
+  decodeEpicEntityId,
+  decodeEpicLimits,
+  decodeEpicProjection,
+  decodeGoalContract,
+  decodeWorkflowCheckOutputAssertions,
+  type EpicLimits,
+  type EpicProjection,
+  type GoalContract,
+  normalizeEpicLimits,
+  parseSpecMarkdown,
+  type SubmittedDesignSnapshot,
+  type WorkflowCheckOutputAssertions,
+  type WriteScope,
+} from "./epic.ts";
+import {
   type ChoiceVersion,
   decodeChoiceVersion,
   decodeExecutionContext,
@@ -65,13 +84,29 @@ export const WORKFLOW_LIMITS = {
 export function scopeEncodedBytes(paths: readonly string[]): number {
   return Buffer.byteLength(JSON.stringify(paths), "utf8");
 }
-export type WorkflowCheckTier = "fast" | "heavy";
+export {
+  type AcceptanceSpec,
+  type CircuitBreakerDecision,
+  decodeWorkflowCheckOutputAssertions,
+  type EpicLimits,
+  type EpicProjection,
+  type GoalContract,
+  type SubmittedDesignSnapshot,
+  type WorkflowCheckOutputAssertions,
+  type WriteScope,
+};
+export type WorkflowCheckTier = "fast" | "integration" | "heavy";
+export type WorkflowCheckScope = "worktree" | "integration-only";
 export interface WorkflowCheck {
   name: string;
   command: string;
   timeoutMs?: number;
   /** Execution order and host capacity weight. */
   tier?: WorkflowCheckTier;
+  scope?: WorkflowCheckScope;
+  exclusive?: boolean;
+  resourceLock?: string;
+  outputAssertions?: WorkflowCheckOutputAssertions;
 }
 /** An owner-run build step. It may change only what it declares: `outputs`
  * are derived as a whole and rebuilt from the sources, so a merge never
@@ -115,6 +150,12 @@ export interface WorkflowTask {
   instructions: string;
   writes: string[];
   after: string[];
+  /** Optional 3-stage wave phase: 0=contract/skeleton, 1=parallel dev, 2=serial integration. */
+  stage?: 0 | 1 | 2;
+  writeScope?: WriteScope;
+  denyHotspots?: string[];
+  acceptance?: AcceptanceSpec;
+  protectedTestPaths?: string[];
   /** What this assignment reads first. */
 }
 export interface WorkflowPolicy {
@@ -142,6 +183,12 @@ export interface WorkflowPlan {
   build?: WorkflowBuild[];
   /** Omission permits discovery; an empty list disables managed links. */
   links?: WorkflowSetupLink[];
+  /** Slim specification Markdown for rolling-wave Epics. */
+  spec?: string;
+  /** Immutable Goal Contract bound at admission. */
+  contract?: GoalContract;
+  /** Rolling-wave execution limits. */
+  limits?: EpicLimits;
   goal: string;
   /** Agreed results, each with its own execution limits. Not a second plan or
    * an excerpt inferred from design/acceptance prose. Required on design Send. */
@@ -496,12 +543,15 @@ export interface WorkflowRun {
   };
   execution?: ExecutionContext;
   diagnostics?: WorkflowDiagnostics;
+  /** Bounded rolling-wave Epic summary projected from runs/<runId>/epic.json. */
+  epic?: EpicProjection;
   id: string;
   epoch: string;
   goal: string;
   status:
     | "queued"
     | "running"
+    | "paused"
     | "completed"
     | "failed"
     | "canceled"
@@ -593,7 +643,15 @@ export type WorkflowRequest =
       model: ChoiceVersion;
     }
   | { action: "deliver"; plan: ProposalInput; model: ChoiceVersion }
-  | { action: "cancel"; runId: string };
+  | { action: "cancel"; runId: string }
+  | {
+      action: "resume";
+      runId: string;
+      breakerId: string;
+      decision: CircuitBreakerDecision;
+      note?: string;
+    }
+  | { action: "rollback-wave"; runId: string; waveIndex: number };
 /** Historical pre-redesign accepted requests stay strictly readonly for
  * decoding existing `accepted.json` files and are never admitted live. */
 export type HistoricalWorkflowRequest =
@@ -754,6 +812,7 @@ const taskId = (v: unknown, strict = false) => {
 };
 /** The identity a new assignment may take. */
 export const workflowTaskId = (v: unknown) => taskId(v, true);
+const RESOURCE_LOCK_RE = /^[a-zA-Z0-9._:-]{1,64}$/u;
 export function decodeWorkflowCheck(
   v: unknown,
   path: string,
@@ -763,7 +822,16 @@ export function decodeWorkflowCheck(
     path,
     v,
     ["name", "command"],
-    tier ? ["timeoutMs", "tier"] : ["timeoutMs"],
+    tier
+      ? [
+          "timeoutMs",
+          "tier",
+          "scope",
+          "exclusive",
+          "resourceLock",
+          "outputAssertions",
+        ]
+      : ["timeoutMs"],
   );
   return {
     name: words(`${path}.name`, o.name, 128, true),
@@ -786,11 +854,52 @@ export function decodeWorkflowCheck(
       : {
           tier: at(`${path}.tier`, () => {
             try {
-              return oneOf(o.tier, ["fast", "heavy"] as const);
+              return oneOf(o.tier, ["fast", "integration", "heavy"] as const);
             } catch {
-              throw new Error("is fast or heavy");
+              throw new Error("is fast, integration or heavy");
             }
           }),
+        }),
+    ...(o.scope === undefined
+      ? {}
+      : {
+          scope: at(`${path}.scope`, () => {
+            try {
+              return oneOf(o.scope, ["worktree", "integration-only"] as const);
+            } catch {
+              throw new Error("is worktree or integration-only");
+            }
+          }),
+        }),
+    ...(o.exclusive === undefined
+      ? {}
+      : {
+          exclusive: at(`${path}.exclusive`, () => {
+            try {
+              return bool(o.exclusive);
+            } catch {
+              throw new Error("must be true or false");
+            }
+          }),
+        }),
+    ...(o.resourceLock === undefined
+      ? {}
+      : {
+          resourceLock: at(`${path}.resourceLock`, () => {
+            const lock = text(o.resourceLock, 64, true);
+            if (!RESOURCE_LOCK_RE.test(lock))
+              throw new Error(
+                "must match ^[a-zA-Z0-9._:-]{1,64}$ (letters, digits, ., _, :, -)",
+              );
+            return lock;
+          }),
+        }),
+    ...(o.outputAssertions === undefined
+      ? {}
+      : {
+          outputAssertions: at(`${path}.outputAssertions`, () =>
+            decodeWorkflowCheckOutputAssertions(o.outputAssertions),
+          ),
         }),
   };
 }
@@ -1110,6 +1219,9 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
       "runnerInputs",
       "parallel",
       "continueFrom",
+      "spec",
+      "contract",
+      "limits",
     ],
   );
   const documents = entries("documents", o.documents, 16, (value, path) =>
@@ -1303,6 +1415,15 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
       : { runnerInputs: decodeRunnerInputs(o.runnerInputs) }),
     ...(build === undefined ? {} : { build }),
     ...(links === undefined ? {} : { links }),
+    ...(o.spec === undefined
+      ? {}
+      : { spec: words("spec", o.spec, 32768, true) }),
+    ...(o.contract === undefined
+      ? {}
+      : { contract: at("contract", () => decodeGoalContract(o.contract)) }),
+    ...(o.limits === undefined
+      ? {}
+      : { limits: at("limits", () => decodeEpicLimits(o.limits)) }),
     checks,
     setup: entries("setup", o.setup, 4, (value, path): WorkflowSetup => {
       const { placement, ...command } = fields(
@@ -1376,6 +1497,9 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
     ["decisions", result.decisions],
     ["acceptance", result.acceptance],
     ["assumptions", result.assumptions ?? ""],
+    ...(result.spec === undefined
+      ? []
+      : ([["spec", result.spec]] as [string, string][])),
     ...(outcomes ?? []).flatMap((row, i): [string, string][] => [
       [`outcomes[${i}].result`, row.result],
       ...(row.choices ?? []).map((line, j): [string, string] => [
@@ -1505,6 +1629,54 @@ export function readStoredPlan(value: unknown): StoredWorkflowPlan {
   }
   return value as WorkflowPlan;
 }
+function clipUtf8Bytes(value: string, maximum: number): string {
+  if (utf8Bytes(value) <= maximum) return value;
+  return Buffer.from(value, "utf8")
+    .subarray(0, maximum)
+    .toString("utf8")
+    .replace(/\uFFFD+$/u, "");
+}
+function deriveCheckName(
+  command: string,
+  index: number,
+  used: Set<string>,
+): string {
+  const base =
+    command
+      .trim()
+      .replace(/\s+/gu, " ")
+      .slice(0, 48)
+      .replace(/[^a-zA-Z0-9._-]+/gu, "-")
+      .replace(/^-+|-+$/gu, "") || `check-${index + 1}`;
+  let name = base;
+  let suffix = 2;
+  while (used.has(name)) name = `${base}-${suffix++}`;
+  used.add(name);
+  return name;
+}
+function normalizeChecksInput(checks: unknown): unknown {
+  if (!Array.isArray(checks)) return checks;
+  const used = new Set<string>();
+  for (const row of checks) {
+    if (
+      row &&
+      typeof row === "object" &&
+      !Array.isArray(row) &&
+      typeof (row as { name?: unknown }).name === "string" &&
+      (row as { name: string }).name.trim()
+    )
+      used.add((row as { name: string }).name.trim());
+  }
+  return checks.map((entry, i) => {
+    if (typeof entry !== "string") return entry;
+    const command = words(`checks[${i}]`, entry, 4096, true).trim();
+    return {
+      name: deriveCheckName(command, i, used),
+      command,
+      tier: "fast" as const,
+    };
+  });
+}
 /** Complete omitted coordinator fields, then validate the same agreement that
  * will be displayed and bound to the user's approval. */
 export function workflowPlanInput(
@@ -1513,6 +1685,8 @@ export function workflowPlanInput(
     design?: readonly string[];
     current?: readonly string[];
     answers?: ReadonlyMap<string, string>;
+    submittedDesign?: SubmittedDesignSnapshot;
+    targetBranch?: string;
     projectChecks?: (extra: WorkflowCheck[]) => WorkflowCheck[];
   } = {},
 ): WorkflowPlan {
@@ -1544,15 +1718,78 @@ export function workflowPlanInput(
     baselineChecks: [],
   });
   if (plan.continueFrom === "") delete plan.continueFrom;
+  // Support slim `installs` boolean shorthand alongside `policy.installs`.
+  if (Object.hasOwn(plan, "installs")) {
+    if (typeof plan.installs !== "boolean")
+      issue("installs", "must be true or false");
+    if (
+      plan.policy &&
+      typeof plan.policy === "object" &&
+      !Array.isArray(plan.policy)
+    ) {
+      const existing = (plan.policy as Record<string, unknown>).installs;
+      if (
+        existing !== undefined &&
+        existing !== null &&
+        existing !== plan.installs
+      )
+        issue("installs", "conflicts with policy.installs");
+      plan.policy = {
+        ...(plan.policy as Record<string, unknown>),
+        installs: plan.installs,
+      };
+    } else if (plan.policy === undefined) {
+      plan.policy = { installs: plan.installs };
+    }
+    delete plan.installs;
+  }
+  const hasSpec = Object.hasOwn(plan, "spec");
+  if (plan.limits !== undefined) {
+    plan.limits = at("limits", () => normalizeEpicLimits(plan.limits));
+  }
+  if (hasSpec) {
+    const specText = words("spec", plan.spec, 32768, true);
+    const goalText = words("goal", plan.goal, 8192, true);
+    const parsed = parseSpecMarkdown(specText);
+    if (plan.delivery === undefined) plan.delivery = "local-merge";
+    if (!Object.hasOwn(v, "decisions") && parsed.nonGoals.length) {
+      plan.decisions = clipUtf8Bytes(parsed.nonGoals.join("\n"), 4096);
+    }
+    if (plan.acceptance === undefined) {
+      plan.acceptance = clipUtf8Bytes(parsed.acceptance || goalText, 4096);
+    }
+    if (plan.design === undefined) {
+      const overhead =
+        utf8Bytes(goalText) +
+        utf8Bytes(typeof plan.decisions === "string" ? plan.decisions : "") +
+        utf8Bytes(
+          typeof plan.assumptions === "string" ? plan.assumptions : "",
+        ) +
+        utf8Bytes(typeof plan.acceptance === "string" ? plan.acceptance : "") +
+        512;
+      const designBudget = Math.max(1024, WORKFLOW_LIMITS.context - overhead);
+      plan.design = clipUtf8Bytes(parsed.design || specText, designBudget);
+    }
+  }
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.
   const answers = handoff.answers;
-  if (answers && (!Array.isArray(plan.outcomes) || !plan.outcomes.length))
+  const submittedDesign = handoff.submittedDesign;
+  const autoBindDesign = hasSpec || submittedDesign !== undefined;
+  if (
+    answers &&
+    !autoBindDesign &&
+    (!Array.isArray(plan.outcomes) || !plan.outcomes.length)
+  )
     issue(
       "outcomes",
       "provide the selected results and their conditions for this design submission",
     );
-  if (!answers && Array.isArray(plan.outcomes) && !plan.outcomes.length)
+  if (
+    (!answers || autoBindDesign) &&
+    Array.isArray(plan.outcomes) &&
+    !plan.outcomes.length
+  )
     delete plan.outcomes;
   if (Array.isArray(plan.outcomes)) {
     const covered = new Set<string>();
@@ -1599,7 +1836,7 @@ export function workflowPlanInput(
       const outcome = { result, conditions, ...(kind == null ? {} : { kind }) };
       if (!answers) return outcome;
       if (!choices.length) {
-        if ((plan.outcomes as unknown[]).length === 1)
+        if (!autoBindDesign && (plan.outcomes as unknown[]).length === 1)
           issue(
             `${path}.forQuestions`,
             "name the submitted questions for this result",
@@ -1608,14 +1845,16 @@ export function workflowPlanInput(
       }
       return { ...outcome, choices };
     });
-    const missing = [...(answers?.keys() ?? [])].filter(
-      (id) => !covered.has(id),
-    );
-    if (missing.length)
-      issue(
-        "outcomes",
-        `associate each submitted answer with its result; missing: ${missing.join(", ")}`,
+    if (!autoBindDesign) {
+      const missing = [...(answers?.keys() ?? [])].filter(
+        (id) => !covered.has(id),
       );
+      if (missing.length)
+        issue(
+          "outcomes",
+          `associate each submitted answer with its result; missing: ${missing.join(", ")}`,
+        );
+    }
   }
   // Omitted `links` and `build` stay undefined so admission can bind
   // what the repository itself declares; an explicit `[]` declares none.
@@ -1667,6 +1906,8 @@ export function workflowPlanInput(
     }
     plan.areas = deduped;
   }
+  if (plan.checks !== undefined)
+    plan.checks = normalizeChecksInput(plan.checks);
   completeRows(plan, ["checks", "setup", "baselineChecks", "build", "links"]);
   if (
     handoff.projectChecks &&
@@ -1676,6 +1917,37 @@ export function workflowPlanInput(
       decodeWorkflowCheck(check, `checks[${i}]`, true),
     );
     plan.checks = handoff.projectChecks(extra);
+  }
+  if (hasSpec && plan.contract === undefined) {
+    const delivery = at("delivery", () => {
+      try {
+        return oneOf(plan.delivery, ["local-merge", "working-copy"] as const);
+      } catch {
+        throw new Error("is local-merge or working-copy");
+      }
+    });
+    const installs =
+      plan.policy &&
+      typeof plan.policy === "object" &&
+      !Array.isArray(plan.policy) &&
+      typeof (plan.policy as { installs?: unknown }).installs === "boolean"
+        ? (plan.policy as { installs: boolean }).installs
+        : false;
+    plan.contract = at("contract", () =>
+      buildGoalContract({
+        goal: plan.goal as string,
+        spec: plan.spec as string,
+        delivery,
+        installs,
+        ...(handoff.targetBranch === undefined
+          ? {}
+          : { targetBranch: handoff.targetBranch }),
+        ...(plan.limits === undefined
+          ? {}
+          : { limits: plan.limits as Partial<EpicLimits> }),
+        ...(submittedDesign === undefined ? {} : { submittedDesign }),
+      }),
+    );
   }
   return decodeWorkflowPlan(plan);
 }
@@ -2103,7 +2375,8 @@ export function deliveryLabels(
   d: DeliveryObservation,
   status: WorkflowRun["status"],
 ) {
-  const finished = status !== "running" && status !== "queued";
+  const finished =
+    status !== "running" && status !== "queued" && status !== "paused";
   const settled = finished && status !== "unknown";
   const beforeWorkspace =
     settled && d.workspace === null && d.preparation === "pending";
@@ -2336,6 +2609,30 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
       model: decodeChoiceVersion(o.model),
     };
   }
+  if (action === "resume") {
+    const o = closed(v, [
+      "action",
+      "runId",
+      "breakerId",
+      "decision",
+      ...(Object.hasOwn(v ?? {}, "note") ? ["note"] : []),
+    ]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      breakerId: decodeEpicEntityId(o.breakerId),
+      decision: oneOf(o.decision, CIRCUIT_BREAKER_DECISIONS),
+      ...(o.note === undefined ? {} : { note: text(o.note, 2048) }),
+    };
+  }
+  if (action === "rollback-wave") {
+    const o = closed(v, ["action", "runId", "waveIndex"]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      waveIndex: integer(o.waveIndex, 0, 1024),
+    };
+  }
   const o = closed(v, ["action", "runId"]);
   return { action: oneOf(o.action, ["cancel"]), runId: decodeId(o.runId) };
 }
@@ -2406,6 +2703,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     ...(Object.hasOwn(v ?? {}, "diagnostics") ? ["diagnostics"] : []),
     ...(Object.hasOwn(v ?? {}, "execution") ? ["execution"] : []),
     ...(Object.hasOwn(v ?? {}, "delivery") ? ["delivery"] : []),
+    ...(Object.hasOwn(v ?? {}, "epic") ? ["epic"] : []),
   ]);
   const status = (x: unknown) =>
     oneOf(x, [
@@ -2557,10 +2855,16 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     ...(o.diagnostics === undefined
       ? {}
       : { diagnostics: decodeWorkflowDiagnostics(o.diagnostics) }),
+    ...(o.epic === undefined ? {} : { epic: decodeEpicProjection(o.epic) }),
     id: decodeId(o.id),
     epoch: decodeId(o.epoch),
     goal: text(o.goal, 8192),
-    status: o.status === "queued" ? "queued" : status(o.status),
+    status:
+      o.status === "queued"
+        ? "queued"
+        : o.status === "paused"
+          ? "paused"
+          : status(o.status),
     phase: oneOf(o.phase, [
       "research",
       "planning",
@@ -2732,8 +3036,14 @@ export function decodeWorkflowResponse(v: unknown): WorkflowResponse {
   const o = closed(v, ["type", "run"]);
   return { type: oneOf(o.type, ["run"]), run: decodeWorkflowRun(o.run) };
 }
-const readableCheck = (c: WorkflowCheck, tier = false) =>
-  `${c.name}${tier ? ` [${c.tier ?? "fast"}]` : ""}: ${c.command} (${c.timeoutMs === undefined ? "no timeout" : `${c.timeoutMs}ms`})`;
+const readableCheck = (c: WorkflowCheck, tier = false) => {
+  const tags: string[] = [];
+  if (tier) tags.push(c.tier ?? "fast");
+  if (c.scope) tags.push(c.scope);
+  if (c.exclusive) tags.push("exclusive");
+  if (c.resourceLock) tags.push(`lock:${c.resourceLock}`);
+  return `${c.name}${tags.length ? ` [${tags.join(", ")}]` : ""}: ${c.command} (${c.timeoutMs === undefined ? "no timeout" : `${c.timeoutMs}ms`})`;
+};
 const readableBuild = (b: WorkflowBuild) =>
   `${b.name}: ${b.command} (${b.timeoutMs === undefined ? "no timeout" : `${b.timeoutMs}ms`})${b.outputs.length ? ` -> outputs: ${b.outputs.join(", ")}` : ""}${b.refreshes?.length ? ` -> refreshes: ${b.refreshes.join(", ")}` : ""}`;
 const readableLink = (l: WorkflowSetupLink) =>

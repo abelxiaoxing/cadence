@@ -30,7 +30,10 @@ import {
   workflowCovers,
 } from "./service/contracts/workflow.ts";
 import { decodeRoutePlan } from "./service/workflow-controller.ts";
-import { decodeAssignmentReport } from "./service/workflow-report.ts";
+import {
+  decodeAssignmentReport,
+  decodeVerifierVerdict,
+} from "./service/workflow-report.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
 import { canonicalJson, type Purpose } from "./worker-public.ts";
@@ -80,7 +83,7 @@ export function createWorkerToolkit(
 ): WorkerToolkit {
   const { purpose, coordinator = false } = options;
   if (
-    !["edit", "research", "plan"].includes(purpose) ||
+    !["edit", "research", "plan", "verify"].includes(purpose) ||
     (coordinator && purpose !== "research")
   )
     throw new Error("Invalid worker capability selection");
@@ -150,6 +153,9 @@ export function createWorkerToolkit(
     if (purpose === "plan") {
       customTools.push(createRouteTool(options.secrets, options.checkRoute));
       names.push("cadence_route");
+    } else if (purpose === "verify") {
+      customTools.push(createVerdictTool(options.secrets, options.checkRoute));
+      names.push("cadence_verdict");
     }
   } else {
     for (const name of names.filter((toolName) =>
@@ -294,8 +300,8 @@ export function createWorkerToolkit(
                 ctx,
               );
               if (
-                purpose === "plan" &&
-                tool.name === "cadence_route" &&
+                ((purpose === "plan" && tool.name === "cadence_route") ||
+                  (purpose === "verify" && tool.name === "cadence_verdict")) &&
                 result.terminate
               )
                 settled = true;
@@ -341,58 +347,94 @@ export function createWorkerToolkit(
 
 export const REPORT_PARAMETERS = Type.Object(
   {
-    status: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]),
-    tests: Type.Optional(
-      Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
-        maxItems: 32,
-        description: "Changed executable test paths on completion.",
+    status: Type.Enum(["completed", "blocked", "spec_dispute"]),
+    tests: Type.Optional(Type.Array(Type.String())),
+    summary: Type.String(),
+    dispute: Type.Optional(
+      Type.Object({
+        kind: Type.String(),
+        protectedPath: Type.Optional(Type.String()),
+        expected: Type.String(),
+        observed: Type.String(),
+        proposal: Type.String(),
       }),
     ),
-    summary: Type.String({ minLength: 1, maxLength: 8192 }),
   },
   { additionalProperties: false },
 );
 
 export function prepareReportArguments(input: unknown): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const report = { ...input } as Record<string, unknown>;
   if (
-    input &&
-    typeof input === "object" &&
-    "tests" in input &&
-    (input.tests == null || (Array.isArray(input.tests) && !input.tests.length))
+    "tests" in report &&
+    (report.tests == null ||
+      (Array.isArray(report.tests) && !report.tests.length))
   ) {
-    const { tests, ...rest } = input;
-    return rest;
+    delete report.tests;
   }
-  return input;
+  if ("dispute" in report && report.dispute == null) {
+    delete report.dispute;
+  } else if (
+    report.dispute &&
+    typeof report.dispute === "object" &&
+    !Array.isArray(report.dispute) &&
+    (report.dispute as { protectedPath?: unknown }).protectedPath == null
+  ) {
+    const { protectedPath: _omitted, ...rest } = report.dispute as Record<
+      string,
+      unknown
+    >;
+    report.dispute = rest;
+  }
+  return report;
 }
 const id = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
+const paths = Type.Array(Type.String());
 export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
-    action: Type.Optional(
-      Type.Union([Type.Literal("plan"), Type.Literal("blocked")]),
-    ),
-    reason: Type.Optional(
-      Type.String({
-        maxLength: 4096,
-        description: "Required for blocked. Omit for a plan.",
-      }),
-    ),
+    action: Type.Optional(Type.Enum(["plan", "blocked"])),
+    reason: Type.Optional(Type.String()),
+    waveIndex: Type.Optional(Type.Integer()),
+    milestones: Type.Optional(paths),
+    hotspots: Type.Optional(paths),
+    protectedTestPaths: Type.Optional(paths),
     tasks: Type.Optional(
       Type.Array(
         Type.Object(
           {
             id,
-            title: Type.String({ minLength: 1, maxLength: 256 }),
-            instructions: Type.String({ minLength: 1, maxLength: 8192 }),
-            writes: Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
-              minItems: 1,
-              maxItems: 128,
-            }),
-            after: Type.Optional(Type.Array(id, { maxItems: 16 })),
+            title: Type.String(),
+            instructions: Type.String(),
+            writes: paths,
+            after: Type.Optional(Type.Array(id)),
+            stage: Type.Optional(Type.Enum([0, 1, 2])),
+            writeScope: Type.Optional(
+              Type.Object(
+                { allow: paths, denyHotspots: Type.Optional(paths) },
+                { additionalProperties: false },
+              ),
+            ),
+            denyHotspots: Type.Optional(paths),
+            acceptance: Type.Optional(
+              Type.Object({
+                redBaseline: Type.Optional(
+                  Type.Object({
+                    description: Type.String(),
+                    command: Type.Optional(Type.String()),
+                  }),
+                ),
+                greenCriteria: Type.Object({
+                  description: Type.String(),
+                  command: Type.Optional(Type.String()),
+                }),
+                protectedTestPaths: Type.Optional(paths),
+              }),
+            ),
+            protectedTestPaths: Type.Optional(paths),
           },
           { additionalProperties: false },
         ),
-        { maxItems: 16 },
       ),
     ),
   },
@@ -404,6 +446,14 @@ export function prepareRouteArguments(input: unknown) {
   const plan = { ...input } as Record<string, unknown>;
   if (plan.reason == null || plan.reason === "") delete plan.reason;
   if (plan.action == null) delete plan.action;
+  for (const key of [
+    "waveIndex",
+    "milestones",
+    "hotspots",
+    "protectedTestPaths",
+  ]) {
+    if (plan[key] == null) delete plan[key];
+  }
   if (
     plan.tasks == null ||
     (plan.action === "blocked" &&
@@ -412,9 +462,21 @@ export function prepareRouteArguments(input: unknown) {
   )
     delete plan.tasks;
   if (Array.isArray(plan.tasks))
-    plan.tasks = plan.tasks.map((t) =>
-      t?.after === null ? { ...t, after: [] } : t,
-    );
+    plan.tasks = plan.tasks.map((t) => {
+      if (!t || typeof t !== "object" || Array.isArray(t)) return t;
+      const task = { ...t } as Record<string, unknown>;
+      if (task.after === null) task.after = [];
+      for (const key of [
+        "stage",
+        "writeScope",
+        "denyHotspots",
+        "acceptance",
+        "protectedTestPaths",
+      ]) {
+        if (task[key] == null) delete task[key];
+      }
+      return task;
+    });
   return plan;
 }
 export function createRouteTool(
@@ -443,6 +505,81 @@ export function createRouteTool(
       return {
         ...(check ? { terminate: true } : {}),
         content: [{ type: "text", text: "Route plan submitted." }],
+        details: JSON.parse(clean),
+      };
+    },
+  } as ToolDefinition;
+}
+
+const VERDICT_INPUT_BYTES = 32768;
+
+export const VERDICT_PARAMETERS = Type.Object(
+  {
+    verdict: Type.Enum(["approved", "changes_requested", "escalate"]),
+    summary: Type.String(),
+    contractDrift: Type.Optional(Type.String()),
+    findings: Type.Array(
+      Type.Object(
+        {
+          severity: Type.Enum(["blocker", "major", "minor"]),
+          path: Type.Optional(Type.String()),
+          detail: Type.String(),
+          acceptanceRef: Type.Optional(Type.String()),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    checkedCommands: Type.Optional(Type.Array(Type.String())),
+  },
+  { additionalProperties: false },
+);
+
+export function prepareVerdictArguments(input: unknown): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const verdict = { ...input } as Record<string, unknown>;
+  if (verdict.contractDrift == null || verdict.contractDrift === "")
+    delete verdict.contractDrift;
+  if (verdict.checkedCommands == null) delete verdict.checkedCommands;
+  if (verdict.findings == null) verdict.findings = [];
+  if (Array.isArray(verdict.findings)) {
+    verdict.findings = verdict.findings.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        return entry;
+      const f = { ...entry } as Record<string, unknown>;
+      if (f.path == null || f.path === "") delete f.path;
+      if (f.acceptanceRef == null || f.acceptanceRef === "")
+        delete f.acceptanceRef;
+      return f;
+    });
+  }
+  return verdict;
+}
+
+export function createVerdictTool(
+  secrets: readonly string[] = [],
+  check?: WorkerToolkitOptions["checkRoute"],
+): ToolDefinition {
+  return {
+    name: "cadence_verdict",
+    label: "Submit independent verification verdict",
+    description:
+      "Call alone. Submit approved, changes_requested, or escalate with concrete findings.",
+    parameters: VERDICT_PARAMETERS,
+    prepareArguments: prepareVerdictArguments,
+    async execute(_id, input, signal) {
+      const prepared = prepareVerdictArguments(input);
+      const rawText = canonicalJson(prepared);
+      if (Buffer.byteLength(rawText) > VERDICT_INPUT_BYTES)
+        throw new Error("Verdict exceeds 32 KiB");
+      const decoded = decodeVerifierVerdict(prepared, secrets);
+      const clean = sanitizeData(decoded, secrets);
+      if (Buffer.byteLength(clean) > VERDICT_INPUT_BYTES)
+        throw new Error("Sanitized verdict exceeds 32 KiB");
+      if (await check?.(clean, signal))
+        throw new Error("Unexpected assignment for verifier");
+      return {
+        ...(check ? { terminate: true } : {}),
+        content: [{ type: "text", text: "Verifier verdict submitted." }],
         details: JSON.parse(clean),
       };
     },

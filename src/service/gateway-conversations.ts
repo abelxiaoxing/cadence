@@ -262,7 +262,12 @@ export class GatewayConversations {
         result = view.workflows.view(request.id, request.before);
         break;
       case "workflow-detail":
-        result = view.workflows.detail(request.id, request.stepId);
+        result = view.workflows.detail(
+          request.id,
+          request.stepId,
+          request.page,
+          request.pageSize,
+        );
         break;
       case "workflow-agreement":
         result = view.workflows.agreement(request.id);

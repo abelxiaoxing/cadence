@@ -248,7 +248,12 @@ export class Workbench implements WorkbenchPort {
           request.page,
         );
       case "workflow-detail":
-        return this.workflows.detail(request.id, request.stepId);
+        return this.workflows.detail(
+          request.id,
+          request.stepId,
+          request.page,
+          request.pageSize,
+        );
       case "workflow-agreement":
         return this.workflows.agreement(request.id);
       case "workflow":
@@ -622,6 +627,32 @@ export class Workbench implements WorkbenchPort {
       const result = this.workflows.command(request.commandId, request.epoch, {
         action: "cancel",
         runId: request.runId,
+      });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
+    if (request.kind === "workflow-resume") {
+      if (!caller) throw new ContractError("forbidden");
+      this.o.owner.lease.assert();
+      const epoch = request.epoch ?? this.o.owner.lease.registration.epoch;
+      const result = this.workflows.command(request.commandId, epoch, {
+        action: "resume",
+        runId: request.runId,
+        breakerId: request.breakerId,
+        decision: request.decision,
+        ...(request.note === undefined ? {} : { note: request.note }),
+      });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
+    if (request.kind === "workflow-rollback") {
+      if (!caller) throw new ContractError("forbidden");
+      this.o.owner.lease.assert();
+      const epoch = request.epoch ?? this.o.owner.lease.registration.epoch;
+      const result = this.workflows.command(request.commandId, epoch, {
+        action: "rollback-wave",
+        runId: request.runId,
+        waveIndex: request.waveIndex,
       });
       this.stream?.emitDirty(["workflow-active", "cadence"]);
       return result;

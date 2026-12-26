@@ -5,12 +5,18 @@ import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
   closed,
+  integer,
   list,
   oneOf,
   parseWireJson,
   text,
   utf8Bytes,
 } from "./contracts/core.ts";
+import {
+  decodeAcceptanceSpec,
+  decodeMilestoneId,
+  decodeWriteScope,
+} from "./contracts/epic.ts";
 import {
   WORKFLOW_LIMITS,
   WorkflowInputError,
@@ -30,6 +36,10 @@ export interface RoutePlan {
   action: "plan" | "blocked";
   tasks: WorkflowTask[];
   reason: string;
+  waveIndex?: number;
+  milestones?: string[];
+  hotspots?: string[];
+  protectedTestPaths?: string[];
 }
 
 export function decodeRoutePlan(
@@ -91,11 +101,87 @@ export function decodeRoutePlan(
       };
     }
     if (!has("tasks")) refuse("tasks: provide the assignments for this plan");
-    const o = closed(raw, ["tasks", ...["action", "reason"].filter(has)]);
+    const o = closed(raw, [
+      "tasks",
+      ...[
+        "action",
+        "reason",
+        "waveIndex",
+        "milestones",
+        "hotspots",
+        "protectedTestPaths",
+      ].filter(has),
+    ]);
     // A planner can explain a DAG. Only a blocked route owns a reason.
     if (has("reason") && o.reason !== "") clean("reason", o.reason, 4096);
+    const checkedPath = (p: unknown, label: string): string => {
+      let normalized: string;
+      try {
+        normalized = workflowPath(p, true);
+      } catch (error) {
+        refuse(
+          `${label}: ${error instanceof Error ? error.message : "invalid path"}`,
+        );
+      }
+      if (!workflowBoundary(normalized))
+        refuse(
+          `${label} (${normalized}) cannot target credentials, keys, .env, .git or paths outside the repository`,
+        );
+      if (normalized === ".cadence" || normalized.startsWith(".cadence/"))
+        refuse(
+          `${label} (${normalized}) is managed automatically under .cadence/ and must not be listed in task writes`,
+        );
+      if (sanitizeText(normalized, secrets) !== normalized)
+        refuse(`${label} names protected text`);
+      return normalized;
+    };
+    const checkedPathList = (
+      rawList: unknown,
+      label: string,
+      max: number,
+    ): string[] => {
+      const items = list(rawList, max, (p) => p).map((p, j) =>
+        checkedPath(p, `${label}[${j}]`),
+      );
+      if (new Set(items).size !== items.length)
+        refuse(`${label} lists a path twice`);
+      return items;
+    };
+    const waveIndex =
+      o.waveIndex === undefined
+        ? undefined
+        : (() => {
+            try {
+              return integer(o.waveIndex, 0, 1024);
+            } catch {
+              refuse("waveIndex must be a non-negative integer");
+            }
+          })();
+    const milestones =
+      o.milestones === undefined
+        ? undefined
+        : (() => {
+            const items = list(o.milestones, 32, (m) => m).map((m, j) => {
+              try {
+                return decodeMilestoneId(m);
+              } catch {
+                return refuse(`milestones[${j}] is not a valid milestone id`);
+              }
+            });
+            if (new Set(items).size !== items.length)
+              refuse("milestones lists an id twice");
+            return items;
+          })();
+    const hotspots =
+      o.hotspots === undefined
+        ? undefined
+        : checkedPathList(o.hotspots, "hotspots", 64);
+    const protectedTestPaths =
+      o.protectedTestPaths === undefined
+        ? undefined
+        : checkedPathList(o.protectedTestPaths, "protectedTestPaths", 64);
     const tasks = list(o.tasks, WORKFLOW_LIMITS.tasks, (entry) => entry).map(
-      (entry, index) => {
+      (entry, index): WorkflowTask => {
         const prefix = `tasks[${index}]`;
         const hasField = (key: string) =>
           Object.hasOwn((entry ?? {}) as object, key);
@@ -104,7 +190,14 @@ export function decodeRoutePlan(
           "title",
           "instructions",
           "writes",
-          ...(hasField("after") ? ["after"] : []),
+          ...[
+            "after",
+            "stage",
+            "writeScope",
+            "denyHotspots",
+            "acceptance",
+            "protectedTestPaths",
+          ].filter(hasField),
         ]);
         let id = "";
         try {
@@ -114,33 +207,11 @@ export function decodeRoutePlan(
             `${prefix}.id must be lowercase letters, digits and hyphens, starting with a letter, at most 48 characters`,
           );
         }
-        const writes = list(t.writes, 128, (p) => p).map((p, j) => {
-          let normalized: string;
-          try {
-            normalized = workflowPath(p, true);
-          } catch (error) {
-            refuse(
-              `${prefix}.writes[${j}]: ${error instanceof Error ? error.message : "invalid path"}`,
-            );
-          }
-          if (!workflowBoundary(normalized))
-            refuse(
-              `${prefix}.writes[${j}] (${normalized}) cannot target credentials, keys, .env, .git or paths outside the repository`,
-            );
-          if (normalized === ".cadence" || normalized.startsWith(".cadence/"))
-            refuse(
-              `${prefix}.writes[${j}] (${normalized}) is managed automatically under .cadence/ and must not be listed in task writes`,
-            );
-          if (sanitizeText(normalized, secrets) !== normalized)
-            refuse(`${prefix}.writes[${j}] names protected text`);
-          return normalized;
-        });
+        const writes = checkedPathList(t.writes, `${prefix}.writes`, 128);
         if (!writes.length)
           refuse(
             `${prefix}.writes needs at least one repository-relative path`,
           );
-        if (new Set(writes).size !== writes.length)
-          refuse(`${prefix}.writes lists a path twice`);
         const after = hasField("after")
           ? list(t.after, WORKFLOW_LIMITS.tasks, (dep) => dep).map((dep, j) => {
               try {
@@ -154,12 +225,133 @@ export function decodeRoutePlan(
           : [];
         if (new Set(after).size !== after.length)
           refuse(`${prefix}.after lists an assignment twice`);
+        const stage: 0 | 1 | 2 | undefined =
+          t.stage === undefined
+            ? undefined
+            : (() => {
+                try {
+                  return integer(t.stage, 0, 2) as 0 | 1 | 2;
+                } catch {
+                  refuse(`${prefix}.stage must be 0, 1 or 2`);
+                }
+              })();
+        const writeScope =
+          t.writeScope === undefined
+            ? undefined
+            : (() => {
+                let decoded: ReturnType<typeof decodeWriteScope>;
+                try {
+                  decoded = decodeWriteScope(t.writeScope);
+                } catch {
+                  refuse(
+                    `${prefix}.writeScope must provide allow paths and optional denyHotspots`,
+                  );
+                }
+                const allow = decoded.allow.map((p, j) =>
+                  checkedPath(p, `${prefix}.writeScope.allow[${j}]`),
+                );
+                const deny = decoded.denyHotspots?.map((p, j) =>
+                  checkedPath(p, `${prefix}.writeScope.denyHotspots[${j}]`),
+                );
+                return {
+                  allow,
+                  ...(deny ? { denyHotspots: deny } : {}),
+                };
+              })();
+        const denyHotspots =
+          t.denyHotspots === undefined
+            ? undefined
+            : checkedPathList(t.denyHotspots, `${prefix}.denyHotspots`, 64);
+        const taskProtectedTestPaths =
+          t.protectedTestPaths === undefined
+            ? undefined
+            : checkedPathList(
+                t.protectedTestPaths,
+                `${prefix}.protectedTestPaths`,
+                64,
+              );
+        const acceptance =
+          t.acceptance === undefined
+            ? undefined
+            : (() => {
+                let decoded: ReturnType<typeof decodeAcceptanceSpec>;
+                try {
+                  decoded = decodeAcceptanceSpec(t.acceptance);
+                } catch {
+                  refuse(
+                    `${prefix}.acceptance must provide greenCriteria and optional redBaseline/protectedTestPaths`,
+                  );
+                }
+                const greenDescription = clean(
+                  `${prefix}.acceptance.greenCriteria.description`,
+                  decoded.greenCriteria.description,
+                  2048,
+                );
+                const greenCommand =
+                  decoded.greenCriteria.command === undefined
+                    ? undefined
+                    : clean(
+                        `${prefix}.acceptance.greenCriteria.command`,
+                        decoded.greenCriteria.command,
+                        4096,
+                      );
+                const redBaseline = decoded.redBaseline
+                  ? {
+                      description: clean(
+                        `${prefix}.acceptance.redBaseline.description`,
+                        decoded.redBaseline.description,
+                        2048,
+                      ),
+                      ...(decoded.redBaseline.command === undefined
+                        ? {}
+                        : {
+                            command: clean(
+                              `${prefix}.acceptance.redBaseline.command`,
+                              decoded.redBaseline.command,
+                              4096,
+                            ),
+                          }),
+                      ...(decoded.redBaseline.observed === undefined
+                        ? {}
+                        : { observed: decoded.redBaseline.observed }),
+                    }
+                  : undefined;
+                const accProtected = decoded.protectedTestPaths?.map((p, j) =>
+                  checkedPath(
+                    p,
+                    `${prefix}.acceptance.protectedTestPaths[${j}]`,
+                  ),
+                );
+                return {
+                  ...(redBaseline ? { redBaseline } : {}),
+                  greenCriteria: {
+                    description: greenDescription,
+                    ...(greenCommand === undefined
+                      ? {}
+                      : { command: greenCommand }),
+                    ...(decoded.greenCriteria.outputAssertions === undefined
+                      ? {}
+                      : {
+                          outputAssertions:
+                            decoded.greenCriteria.outputAssertions,
+                        }),
+                  },
+                  ...(accProtected ? { protectedTestPaths: accProtected } : {}),
+                };
+              })();
         return {
           id,
           title: clean(`${prefix}.title`, t.title, 256),
           instructions: clean(`${prefix}.instructions`, t.instructions, 8192),
           writes,
           after,
+          ...(stage === undefined ? {} : { stage }),
+          ...(writeScope === undefined ? {} : { writeScope }),
+          ...(denyHotspots === undefined ? {} : { denyHotspots }),
+          ...(acceptance === undefined ? {} : { acceptance }),
+          ...(taskProtectedTestPaths === undefined
+            ? {}
+            : { protectedTestPaths: taskProtectedTestPaths }),
         };
       },
     );
@@ -195,7 +387,15 @@ export function decodeRoutePlan(
       refuse(
         `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
       );
-    return { action: "plan", tasks, reason: "" };
+    return {
+      action: "plan",
+      tasks,
+      reason: "",
+      ...(waveIndex === undefined ? {} : { waveIndex }),
+      ...(milestones === undefined ? {} : { milestones }),
+      ...(hotspots === undefined ? {} : { hotspots }),
+      ...(protectedTestPaths === undefined ? {} : { protectedTestPaths }),
+    };
   } catch (error) {
     if (error instanceof InvalidRoute) throw error;
     if (error instanceof WorkflowInputError)
