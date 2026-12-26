@@ -22,11 +22,10 @@ Anchors: `src/service/coordination.ts#waitForRegistry`, `src/service/self-heal.t
 
 ### The checkout is held only while its working files are written; landing order is per branch
 
-`CheckoutGate` is one FIFO holder per checkout directory with uncounted waiters: a working-copy delivery for its whole run, a local-merge delivery only for a target-placement setup command and for the fast-forward of the worktree that has its branch checked out.
-Research and isolated work hold nothing; deliveries to one branch finish in `MergeQueue` ticket order, and a run that steps aside re-enters first with its own ticket.
-`HostCapacity` admits shell steps of all runs from live core count and available memory and queues the rest; cancellation removes waiters only, never an unsettled holder.
+`CheckoutGate` is one FIFO holder per checkout directory with uncounted waiters: working-copy holds the whole run, local-merge only target-placement setup and branch fast-forward; `MergeQueue` orders per-branch landings.
+`HostCapacity` admits shell steps (`fast`/`integration`/`heavy`) by CPU/RAM with `exclusive` drain barriers and named FIFO `resourceLock` mutexes; cancellation drops waiters only.
 
-Anchors: `src/service/checkout-gate.ts#CheckoutGate`, `src/service/merge-queue.ts#MergeQueue`, `src/service/host-capacity.ts#HostCapacity`, `test/checkout-gate.test.ts`, `test/merge-queue.test.ts`, `test/host-capacity.test.ts`
+Anchors: `src/service/checkout-gate.ts#CheckoutGate`, `src/service/merge-queue.ts#MergeQueue`, `src/service/host-capacity.ts#HostCapacity`, `test/host-capacity.test.ts`, `test/scheduler-resource-locks.test.ts`
 
 ### Repository Git leases wait in arrival order and only for a provably running holder
 
@@ -53,14 +52,13 @@ WebUI restart/upgrade proves its service (`systemd` `InvocationID` or Windows `w
 
 Anchors: `src/service/maintenance.ts#insideUnit`, `src/service/maintenance.ts#jobRunningAsync`, `src/service/maintenance.ts#waitForProcessExit`, `src/service/installation.ts#resolvePackageCommand`, `test/service-maintenance.test.ts`
 
-### Startup self-healing uses exact identity, scoped grants and conflict checks
+### Startup self-healing uses exact identity, scoped grants and wave recovery
 
-`inspect*` (`InspectOutcome`) is split from `heal*` (`HealExecutionOutcome`) so `reclaimable` never substitutes for real recovery.
-`inspectProjectEpoch` runs unconditionally across all entries, surfacing `state-conflict` on active contradictions while preserving stopped-registration windows and legacy missing marks.
-`ScopedGrant` + `AuthorityGuard` replace boolean takeovers (`collectScopedGrants` groups by scope/root/action/machine; `recoverDeliveryResources` checks exact resource snapshots).
-`ProcessLedger.inspect` checks `absent`/`ok`/`corrupt`, `LiveLedger` write faults quarantine, and `stopProcessGroup` re-checks `ProcessMark` before signaling.
+`inspect*` is split from `heal*`; `inspectProjectEpoch` surfaces `state-conflict` across all entries while preserving stopped-registration windows.
+`ScopedGrant` + `AuthorityGuard` replace boolean takeovers; `ProcessLedger.inspect` checks `absent`/`ok`/`corrupt`, `LiveLedger` write faults quarantine, and `stopProcessGroup` re-checks `ProcessMark` before signaling.
+`healOrphanWaveWorktrees` cleans dead-owner mid-wave orphan worktrees and settles interrupted Epics to a resumable `paused` breaker at the latest wave checkpoint without touching user-retained continuation worktrees.
 
-Anchors: `src/service/self-heal.ts#ScopedGrant`, `src/service/process-ledger.ts#ProcessLedger`, `src/service/liveness.ts#stopProcessGroup`, `test/lifecycle-recovery-hardening.test.ts`
+Anchors: `src/service/self-heal.ts#ScopedGrant`, `src/service/self-heal.ts#healOrphanWaveWorktrees`, `src/service/process-ledger.ts#ProcessLedger`, `test/lifecycle-recovery-hardening.test.ts`, `test/epic-crash-recovery-rollback.test.ts`
 
 ### Per-project Stop settlement and service admission fail closed
 

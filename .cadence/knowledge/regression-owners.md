@@ -18,6 +18,13 @@ Use the contract and admission suites for the separation of saved records from e
 
 Anchors: `test/engineer-session.test.ts`, `test/workflow-delivery.test.ts`, `test/workflow-assignments.test.ts`, `test/workflow-delivery-runtime.test.ts`, `test/workflow-runtime.test.ts`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
 
+### Thin protocol, rolling-wave Epics, guards and scheduler locks
+
+Protocol normalization, unified status/step pagination and `CoordinatorGuard` transparency live in `test/protocol-slim-regressions.test.ts`.
+Epic contracts, pure `PolicyEvaluator`, rolling-wave resume, crash recovery/rollback and multi-wave E2E own Phase A; `write-scope-guard`, `protected-tests-verifier` and `scheduler-resource-locks` own Phase B and Phase C execution invariants.
+
+Anchors: `test/protocol-slim-regressions.test.ts`, `test/epic-contracts.test.ts`, `test/epic-policy-evaluator.test.ts`, `test/epic-rolling-wave-resume.test.ts`, `test/epic-crash-recovery-rollback.test.ts`, `test/epic-multi-wave-e2e.test.ts`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`, `test/scheduler-resource-locks.test.ts`
+
 ### Gateway, owner lifetimes, self-heal and maintenance
 
 Multi-project gateway preparation, concurrent Send queueing, owner overlap protection, startup self-heal of provably dead holders, checkout, landing-queue and host-capacity ordering and OS service maintenance (`install`/`restart`/`stop`/`uninstall`/`upgrade`) are covered by the gateway, owner and maintenance suites.

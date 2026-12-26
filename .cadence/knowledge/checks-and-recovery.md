@@ -45,15 +45,22 @@ Anchors: `src/service/workflows/batch.ts#validateWitness`, `src/service/workflow
 ### Control the candidate, not the model's verdict
 
 The Engineer reviews and documents work before reporting completion.
-Seal the candidate before tests, knowledge lint and all fast and heavy gates.
+Seal the candidate before tests, knowledge lint and all fast, integration and heavy gates (evaluating `outputAssertions` `mustMatch`/`mustNotMatch`; child worktrees skip `scope: "integration-only"` checks while Phase 2 runs all gates).
 Only live receipts for that candidate count.
 After the original worker closes, Finalize confirms tip, inputs, scope and revision without editing or rerunning checks.
 Report unexpected paths; never ignore or delete them automatically.
 Only attributable, in-scope changes in a controlled workspace allow repair feedback.
-Unknown changes invalidate acceptance.
 On replay or grouped tips, rerun every member's tests and each distinct gate in its directory.
 
-Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workflows/verifier.ts#finalize`, `src/service/workflows/acceptance.ts#assertAcceptanceSteps`, `src/service/workflows/lander.ts#landGroup`, `test/workflow-test-landing.test.ts`
+Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workflows/verifier.ts#finalize`, `src/service/workflows/runner.ts#evaluateOutputAssertions`, `src/service/workflows/lander.ts#landGroup`, `test/workflow-test-landing.test.ts`
+
+### Write-scope guard, protected tests and independent Verifier
+
+`evaluateWriteScope` enforces per-task `writeScope` (`allow`, `denyHotspots?`) against `git diff` before acceptance/cherry-pick; repeated violations escalate (`ScopeViolationEscalation`).
+`lockProtectedTests` fingerprints `protectedTestPaths` against silent deletion/weakening; real conflicts use `spec_dispute` with audited `amend-spec` (`MAX_SPEC_AMENDMENT_ROUNDS`) or `SpecDisputeEscalation`.
+After Phase 2 gates pass, `verifyWithIndependentReviewer` runs a fresh readonly `independent-verifier` (`cadence_verdict`) on Goal Contract, diff and check logs, with bounded repair (`maxVerifierRepairs`).
+
+Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/service/workflows/protected-tests.ts#lockProtectedTests`, `src/service/workflows/independent-verifier.ts#verifyWithIndependentReviewer`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`
 
 ## Correction
 

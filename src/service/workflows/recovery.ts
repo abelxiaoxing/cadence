@@ -529,6 +529,7 @@ export async function runEngineer(
           gates.length &&
           (await runner.checks(live, cwd, plan, false, steps, {
             checks: gates,
+            executionScope: child ? "worktree" : "integration",
             process: {
               purpose: "acceptance",
               binding: receiptBinding(live, fixed),

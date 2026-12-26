@@ -4,12 +4,19 @@
 
 ### One immutable agreement per direct delivery
 
-`workflowPlanInput` resolves explicit choices and fills defaults; `decodeWorkflowPlan` is the only executable schema.
-It takes outcomes, limits, checks and delivery terms, never a version selector, assignments or permission to skip a gate.
-`readStoredPlan` applies that decoder to current records and keeps historical snapshots, including strict test-first agreements, intact for display only.
-`WorkflowQueries.admit` validates and seals the agreement once under deterministic `deliveryRunId` idempotency; saved historical formats and pre-upgrade `archivedProposal` are read-only and never upgraded into execution authority.
+`workflowPlanInput` accepts both slim `{ goal, spec, checks?, delivery?, installs?, limits?, continueFrom? }` (auto-binding submitted `cadence_design` snapshots via `buildGoalContract` and repository checks/builds/links/concurrency) and legacy payloads; `decodeWorkflowPlan` is the sole executable schema.
+`readStoredPlan` keeps historical 18-field and strict test-first records read-only without upgrading execution authority.
+`WorkflowQueries.admit` seals the agreement once under deterministic `deliveryRunId` idempotency.
 
-Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/workflows/queries.ts#admit`, `test/workflow-contract.test.ts`, `test/workflow-admission.test.ts`
+Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/contracts/epic.ts#buildGoalContract`, `src/service/workflows/queries.ts#admit`, `test/workflow-contract.test.ts`, `test/epic-contracts.test.ts`
+
+### Rolling-wave Epic orchestration, PolicyEvaluator and Circuit Breaker
+
+Single-milestone deliveries degenerate to 1 Wave without route-planning overhead; multi-milestone `local-merge` Epics run rolling waves via `RollingWaveOrchestrator`.
+Each wave plans only its own DAG in a fresh context anchored to target-branch HEAD (zero prior wave transcript leakage), persists `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
+Deterministic `PolicyEvaluator` gates wave plans/transitions; any of the 4 red lines pauses the run (`status: "paused"`) for confirmed `resume` or `rollback-wave`.
+
+Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`, `test/epic-multi-wave-e2e.test.ts`
 
 ### Omission differs from an explicit empty list
 
@@ -31,14 +38,11 @@ Anchors: `src/cadence-preferences.ts#preferencesStore`, `src/service/contracts/m
 
 ## Execution
 
-### Start with one Engineer
+### Start with one Engineer or a 3-stage Wave DAG
 
-After setup and preconditions a working copy or ordinary single delivery goes directly to the Engineer.
-Only isolated delivery with `parallel` or an explicitly bound planning role asks a readonly planner for a DAG.
-A retained continuation refuses both; see `checks-and-recovery.md` for owner-only preparation before the Engineer.
-The planner can correct a refused submission in-session; a blocked route dispatches no edits.
-Tasks contain only identity, title, instructions, writes and dependencies.
-Only detached children have a task write allowlist; all Engineers respect protected paths and owner checkpoints.
+After setup and preconditions a working copy or ordinary single-milestone delivery goes directly to one Engineer.
+Parallel local delivery, multi-wave Epics or an explicitly bound planning role asks a readonly planner for a Wave DAG partitioned into Stage 0 (optional serial contract/skeleton), Stage 1 (parallel disjoint `writeScope` detached worktrees bounded by `concurrency.maxWorkers` / `limits.maxParallel`), and Stage 2 (serial integration and hotspots on the integration worktree).
+A retained continuation refuses route planning; a blocked route dispatches no edits.
 
 Anchors: `src/service/workflows.ts#implement`, `src/service/workflows/engineer.ts#EngineerSession`, `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`
 

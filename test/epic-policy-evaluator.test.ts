@@ -423,6 +423,11 @@ describe("PolicyEvaluator", () => {
     // Glob overlap & glob denyHotspots enforcement matching write-scope-guard.
     expect(patternsCanOverlap("src/a/*.ts", "src/a/foo.ts")).toBe(true);
     expect(patternsCanOverlap("src/**/*.ts", "src/a/b/foo.ts")).toBe(true);
+    expect(patternsCanOverlap("src/**/*.ts", "src/a")).toBe(true);
+    expect(patternsCanOverlap("src/a", "src/**/*.ts")).toBe(true);
+    expect(patternsCanOverlap("src/**/*.ts", "src/a/b")).toBe(true);
+    expect(patternsCanOverlap("src/**/*.ts", "src/a/foo.md")).toBe(false);
+    expect(patternsCanOverlap("src/a/*.ts", "src/a/sub")).toBe(false);
     expect(patternsCanOverlap("src/a/*.ts", "src/a/b*.ts")).toBe(true);
     expect(patternsCanOverlap("src/a/*.ts", "src/a")).toBe(true);
     expect(patternsCanOverlap("src/a/*.ts", "src/b/*.ts")).toBe(false);

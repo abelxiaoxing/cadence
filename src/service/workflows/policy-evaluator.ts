@@ -291,6 +291,34 @@ export function patternMatchesPath(pattern: string, path: string): boolean {
   return globToRegExp(pattern).test(path);
 }
 
+/** True when `glob` can match at least one path strictly inside concrete directory `dir`. */
+function globCanMatchInsideDirectory(glob: string, dir: string): boolean {
+  const extGlob = literalExtension(glob);
+  const extDir = literalExtension(dir);
+  // Concrete file path with a different literal extension (e.g. `src/a/foo.md`
+  // vs `src/**/*.ts`) is treated as a file rather than a parent directory.
+  if (extGlob && extDir && extGlob !== extDir) return false;
+  const globSegs = glob.split("/");
+  const dirSegs = dir.split("/");
+  const memo = new Map<string, boolean>();
+  const match = (gi: number, di: number): boolean => {
+    if (di === dirSegs.length) return gi < globSegs.length;
+    if (gi === globSegs.length) return false;
+    const key = `${gi}:${di}`;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    if (globSegs[gi] === "**") {
+      ok = match(gi + 1, di) || match(gi, di + 1);
+    } else if (globToRegExp(globSegs[gi]).test(dirSegs[di])) {
+      ok = match(gi + 1, di + 1);
+    }
+    memo.set(key, ok);
+    return ok;
+  };
+  return match(0, 0);
+}
+
 /** Conservative overlap check supporting exact paths, directory prefixes, and
  * `*`/`**`/`?` globs so parallel stage-1 tasks cannot collide on shared files. */
 export function patternsCanOverlap(a: string, b: string): boolean {
@@ -303,9 +331,10 @@ export function patternsCanOverlap(a: string, b: string): boolean {
   if (globA && !globB) {
     if (patternMatchesPath(a, b)) return true;
     const prefixA = staticPrefix(a);
-    // A concrete directory `b` overlaps `a` if `a`'s matches can live under `b`.
-    if (!prefixA) return true;
-    return workflowCovers([b], prefixA);
+    // A concrete directory `b` overlaps `a` if `a`'s static prefix lives under
+    // `b`, or if `a` (e.g. `src/**/*.ts`) can match files inside `b` (`src/a`).
+    if (prefixA && workflowCovers([b], prefixA)) return true;
+    return globCanMatchInsideDirectory(a, b);
   }
   if (!globA && globB) {
     return patternsCanOverlap(b, a);

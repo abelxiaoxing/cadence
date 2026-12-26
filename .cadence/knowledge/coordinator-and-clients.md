@@ -13,15 +13,13 @@ Both coordinators can use `read`/`grep`/`find`/`ls` subject to explicit `default
 
 Anchors: `src/service/conversation-workflow.ts#setMode`, `src/cadence-mode.ts#syncFromOwner`, `src/cadence-mode.ts#acknowledgeWrite`, `test/shared-conversation-control.test.ts`
 
-### Direct delivery with deterministic per-send idempotency
+### Slim coordinator protocol and per-send delivery idempotency
 
-`cadence_deliver` starts implementation without a PlanCard; `next:"discuss"` bars delivery on the submission turn.
-`deriveDeliveryRunId(sendId)` maps one real Send to one `runs/<runId>/accepted.json` receipt before new admission.
-Queued recommendations submit on delivery, not enqueue; only admitted delivery consumes the matching design, never Research.
-Drafts anchor to a Pi entry: `cadence-conversation(leaf)`, `cadence-design-edit(head)` and steers (`user ?? c.head`) isolate sibling branches via `designOnBranch`.
-Completed `discuss` batches clear via exact `cadence-design-clear` (or `dismissedDesign` on delivery) without starting stopped owners.
+`cadence_deliver` exposes 6 core fields (`goal`, `spec`, `checks?`, `delivery?`, `installs?`, `limits?`) plus conditional `continueFrom?`, absorbs placeholders via `normalizeDeliverArguments`, auto-binds submitted `cadence_design` choices, and starts directly (`next:"discuss"` bars delivery).
+`cadence_status({ runId? })` unifies CLI/WebUI (inlining continuation and Epic progress); `cadence_step({ runId, stepId, page?, transcript? })` reads 1-based pages; `cadence_knowledge({ investigation })` rechecks investigations while `buildCoordinatorContext` injects Git/dep state.
+`deriveDeliveryRunId(sendId)` maps one Send to one `accepted.json`; branches isolate via `designOnBranch`.
 
-Anchors: `src/service/private-files.ts#deriveDeliveryRunId`, `src/service/conversation-workflow.ts#assertNativeDelivery`, `src/service/conversation-workflow.ts#designOnBranch`, `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`
+Anchors: `src/coordinator-tools.ts#deliverParameters`, `src/coordinator-deliver-normalize.ts#normalizeDeliverArguments`, `src/coordinator-status.ts#stepToolInput`, `src/service/conversation-workflow.ts#designOnBranch`, `test/protocol-slim-regressions.test.ts`
 
 ### A new Pi session is identified at the writer, not the first read
 

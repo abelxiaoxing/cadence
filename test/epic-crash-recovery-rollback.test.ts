@@ -529,6 +529,16 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
           kind,
           randomUUID(),
         );
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified cleanly`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          restarted.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
         if (ro && kind === "planning") {
           const reply = JSON.stringify({
             action: "plan",

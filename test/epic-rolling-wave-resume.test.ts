@@ -318,7 +318,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         cwd,
         name,
         _prompt,
-        _ro,
+        ro,
         _version,
         _roots,
         kind,
@@ -326,6 +326,16 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         submit,
       ) => {
         const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: "single-wave diff verified",
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
         writeFileSync(join(cwd, "single.txt"), "single wave done\n");
         const report = {
           status: "completed" as const,
@@ -416,6 +426,17 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       ) => {
         const waveIndex = live.epic?.currentWave ?? 0;
         const step = f.workflows.runner.step(live, name, kind, randomUUID());
+
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified cleanly`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
 
         if (ro && kind === "planning") {
           plannedWaves.push(waveIndex);
@@ -638,6 +659,16 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       ) => {
         const waveIndex = live.epic?.currentWave ?? 0;
         const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified cleanly`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
         if (ro && kind === "planning") {
           const reply = JSON.stringify({
             action: "plan",
@@ -753,6 +784,16 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       ) => {
         const waveIndex = live.epic?.currentWave ?? 0;
         const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified cleanly`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
         if (ro && kind === "planning") {
           const reply = JSON.stringify({
             action: "plan",
@@ -874,6 +915,16 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       ) => {
         const waveIndex = live.epic?.currentWave ?? 0;
         const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified cleanly`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
         if (ro && kind === "planning") {
           const reply = JSON.stringify({
             action: "plan",

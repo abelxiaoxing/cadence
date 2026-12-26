@@ -102,6 +102,8 @@
   "package/src/service/self-heal.ts",
   "package/src/service/workflow-derived.ts",
   "package/src/service/workflow-git.ts",
+  "package/src/service/workflow-landing.ts",
+  "package/src/service/workflow-links.ts",
   "package/src/service/workbench-files.ts",
   "package/src/service/workspace-git.ts",
   "package/src/session-auto-title.ts",

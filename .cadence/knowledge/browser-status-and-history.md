@@ -18,13 +18,13 @@ The first eligible Send may ask notification permission once; only hidden authen
 
 Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-legacy-task-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
 
-### Inline workflow telemetry and subagent views
+### Inline workflow telemetry, Epic panels and subagent views
 
-`WorkflowLine` is the sole conversation workflow surface: live runs and the latest delivery expand by default with numbered `--deck-fill` chips/rows, inline peek and step details in `RunTimeline`.
-`WorkflowRecord` discloses config, role models, delivery, agreement and diagnostics without duplicating steps.
-Only subagent steps open `WorkflowAgentView`; `ReadOnlyAgentComposer` shows the subagent's context meter.
+`WorkflowLine` is the sole conversation workflow surface: live, paused and latest deliveries expand with `--deck-fill` chips, peek and `RunTimeline`.
+Epic runs add `EpicWavePanel` (milestones, Phase 0/1/2 DAG, verifier) and `CircuitBreakerPanel` (confirmed `workflow-resume`/`workflow-rollback`), keeping `paused` actionable in `workflowLive`.
+`WorkflowRecord` discloses config/diagnostics; subagents open `WorkflowAgentView`.
 
-Anchors: `web/src/components/workspace/workflow/WorkflowLine.tsx#WorkflowLine`, `web/src/components/workspace/workflow/RunTimeline.tsx#RunTimeline`, `web/src/components/workspace/WorkflowAgentView.tsx#AgentView`, `web/src/components/workspace/ReadOnlyAgentComposer.tsx#ReadOnlyAgentComposer`
+Anchors: `web/src/components/workspace/workflow/WorkflowLine.tsx#WorkflowLine`, `web/src/components/workspace/workflow/EpicWavePanel.tsx#EpicWavePanel`, `web/src/components/workspace/workflow/CircuitBreakerPanel.tsx#CircuitBreakerPanel`, `test/web/workflow.test.tsx`
 
 ### An unauthenticated refusal returns to the password page once; a fresh return or forbidden one keeps the button
 
