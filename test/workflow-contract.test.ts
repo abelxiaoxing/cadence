@@ -6,6 +6,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import { CadencePreferences } from "../src/cadence-preferences.ts";
 import {
+  deliverParameters,
   PLAN_PARAMETERS,
   RESEARCH_PARAMETERS,
 } from "../src/coordinator-tools.ts";
@@ -94,10 +95,33 @@ it("keeps selected results with their own conditions in worker context and the c
 
 it("binds Pi plan outcome references without making ordinary plans omit an empty list", () => {
   const tool = {
-    name: "cadence_plan",
+    name: "cadence_deliver",
     description: "",
     parameters: PLAN_PARAMETERS,
   };
+  const slim = validateToolArguments(tool, {
+    type: "toolCall",
+    id: "slim-plan",
+    name: tool.name,
+    arguments: {
+      goal: "Improve the choice panel",
+      spec: "Keep it inline.\n\n## Acceptance\n- Chat stays readable.",
+      checks: [{ name: "check", command: "bun run check" }],
+      delivery: "local-merge",
+    },
+  });
+  const submittedDesign = {
+    id: randomUUID(),
+    revision: 1,
+    choices: { surface: "Custom: inline only" },
+  };
+  const boundSlim = workflowPlanInput(slim, {
+    answers: new Map([["surface", "Custom: inline only"]]),
+    submittedDesign,
+  });
+  expect(boundSlim.contract?.submittedDesign).toEqual(submittedDesign);
+  expect(boundSlim.outcomes).toBeUndefined();
+
   const row = { result: "选择面板不再遮挡聊天", conditions: ["保留键盘焦点"] };
   const draft = {
     goal: "Improve the choice panel",
@@ -106,16 +130,10 @@ it("binds Pi plan outcome references without making ordinary plans omit an empty
     checks: [{ name: "check", command: "bun run check" }],
     delivery: "local-merge",
   };
-  const parse = (forQuestions?: string[]) =>
-    validateToolArguments(tool, {
-      type: "toolCall",
-      id: "plan",
-      name: tool.name,
-      arguments: {
-        ...draft,
-        outcomes: [{ ...row, ...(forQuestions && { forQuestions }) }],
-      },
-    });
+  const parse = (forQuestions?: string[]) => ({
+    ...draft,
+    outcomes: [{ ...row, ...(forQuestions && { forQuestions }) }],
+  });
   const ordinary = workflowPlanInput(parse());
   expect(ordinary.outcomes).toEqual([row]);
   expect(workflowPlanInput(parse([]))).toStrictEqual(ordinary);
@@ -499,21 +517,39 @@ it("a research run carries as many independent questions as the plan needs, with
 });
 
 it("the tool schemas state no count, so only the service's named refusal turns a call down", () => {
-  const bounds = JSON.stringify([RESEARCH_PARAMETERS, PLAN_PARAMETERS]).match(
-    /"(?:maxItems|minItems|maxLength|minLength|maximum|minimum)"/gu,
-  );
+  const bounds = JSON.stringify([
+    RESEARCH_PARAMETERS,
+    PLAN_PARAMETERS,
+    deliverParameters({ continuable: true }),
+  ]).match(/"(?:maxItems|minItems|maxLength|minLength|maximum|minimum)"/gu);
   expect(bounds).toBeNull();
   const planProps = (PLAN_PARAMETERS as { properties: Record<string, unknown> })
     .properties;
-  expect(planProps).not.toHaveProperty("tasks");
-  expect(planProps).not.toHaveProperty("verificationMode");
-  expect(planProps).not.toHaveProperty("amendment");
-  expect(planProps).not.toHaveProperty("reviewReads");
-  expect(planProps).not.toHaveProperty("investigations");
-  expect(planProps).toHaveProperty("areas");
-  expect(
-    (planProps.baselineChecks as { description?: string }).description,
-  ).toMatch(/Omit \(or pass \[\]\) unless/u);
+  expect(Object.keys(planProps).sort()).toEqual([
+    "checks",
+    "delivery",
+    "goal",
+    "installs",
+    "limits",
+    "spec",
+  ]);
+  for (const retired of [
+    "tasks",
+    "verificationMode",
+    "amendment",
+    "reviewReads",
+    "investigations",
+    "areas",
+    "baselineChecks",
+    "build",
+    "links",
+    "outcomes",
+    "continueFrom",
+  ])
+    expect(planProps).not.toHaveProperty(retired);
+  expect((planProps.spec as { description?: string }).description).toMatch(
+    /milestones|acceptance/iu,
+  );
   expect((planProps.checks as { description?: string }).description).toMatch(
     /package\.json.*bunx\/npx/u,
   );
@@ -946,32 +982,41 @@ it("plans express build outputs, check tiers and managed links without extra for
 
 it("offers an explicit null for owner-discovered builds and links without changing the meaning of []", () => {
   const tool = {
-    name: "cadence_plan",
+    name: "cadence_deliver",
     description: "",
     parameters: PLAN_PARAMETERS,
   };
   const { goal, design, acceptance, delivery } = plan();
+  // Slim model-facing schema omits build and links so the owner auto-discovers them.
+  for (const key of ["build", "links"] as const)
+    expect(tool.parameters.properties).not.toHaveProperty(key);
+  const slim = workflowPlanInput(
+    validateToolArguments(tool, {
+      type: "toolCall",
+      name: tool.name,
+      id: "plan",
+      arguments: {
+        goal,
+        spec: `${design}\n\n## Acceptance\n- ${acceptance}`,
+        delivery,
+        checks: [{ name: "test", command: "bun test" }],
+      },
+    }),
+  );
+  expect(slim).not.toHaveProperty("build");
+  expect(slim).not.toHaveProperty("links");
+  // Service-side plan input still distinguishes explicit null (owner-discovered) from [].
   const parse = (value: null | []) =>
-    workflowPlanInput(
-      validateToolArguments(tool, {
-        type: "toolCall",
-        name: tool.name,
-        id: "plan",
-        arguments: {
-          goal,
-          design,
-          acceptance,
-          delivery,
-          checks: [{ name: "test", command: "bun test" }],
-          build: value,
-          links: value,
-        },
-      }),
-    );
-  for (const key of ["build", "links"] as const) {
-    expect(tool.parameters.properties[key]).toMatchObject({
-      anyOf: expect.arrayContaining([{ type: "null" }]),
+    workflowPlanInput({
+      goal,
+      design,
+      acceptance,
+      delivery,
+      checks: [{ name: "test", command: "bun test" }],
+      build: value,
+      links: value,
     });
+  for (const key of ["build", "links"] as const) {
     expect(parse(null)).not.toHaveProperty(key);
     expect(parse([])[key]).toEqual([]);
   }

@@ -18,8 +18,10 @@ import {
 import {
   browserStatusToolInput,
   nativeStatusToolInput,
+  stepToolInput,
 } from "../src/coordinator-status.ts";
 import {
+  deliverParameters,
   PLAN_PARAMETERS,
   preparePlanArguments,
 } from "../src/coordinator-tools.ts";
@@ -415,8 +417,13 @@ it("accepts compact continuations through Pi and rejects changes to inherited te
     configRev: 1,
     catalogId: randomUUID(),
   };
+  expect(PLAN_PARAMETERS.properties).not.toHaveProperty("continueFrom");
   const decoded = validateToolArguments(
-    { name: "cadence_deliver", parameters: PLAN_PARAMETERS, description: "" },
+    {
+      name: "cadence_deliver",
+      parameters: deliverParameters({ continuable: true }),
+      description: "",
+    },
     {
       type: "toolCall",
       id: "continue",
@@ -450,7 +457,7 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
       validateToolArguments(
         {
           name: "cadence_deliver",
-          parameters: PLAN_PARAMETERS,
+          parameters: deliverParameters({ continuable: true }),
           description: "",
         },
         {
@@ -489,19 +496,28 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
   ).toThrow("timeoutMs");
 });
 it("keeps continuation diagnostics separate from result pages and other views", () => {
-  const request = { runId: randomUUID(), continuation: true };
+  const runId = randomUUID();
   for (const parse of [browserStatusToolInput, nativeStatusToolInput]) {
-    expect(parse(request)).toEqual(request);
+    expect(parse({ runId })).toEqual({ runId });
     for (const bad of [
+      { runId, continuation: true },
       { continuation: true },
-      { ...request, stepId: "s" },
-      { ...request, proposal: true },
-      { ...request, continuation: 1 },
+      { runId, stepId: "s" },
+      { runId, proposal: true },
+      { runId, continuation: 1 },
+      { runId, offset: 12 },
+      { runId, before: 1 },
     ])
       expect(() => parse(bad)).toThrow();
   }
-  expect(() => browserStatusToolInput({ ...request, offset: 12 })).toThrow();
-  expect(() => nativeStatusToolInput({ ...request, before: 1 })).toThrow();
+  expect(stepToolInput({ runId, stepId: "s", page: 1 })).toEqual({
+    runId,
+    stepId: "s",
+    page: 1,
+  });
+  expect(() => stepToolInput({ runId, stepId: "s", offset: 12 })).toThrow(
+    /offset/u,
+  );
 });
 it("refuses an index deletion even when the worktree restores the original bytes", async () => {
   const f = deliveryFixture();

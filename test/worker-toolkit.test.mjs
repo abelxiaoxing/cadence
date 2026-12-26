@@ -163,6 +163,7 @@ it("coordinators expose readonly observation tools and their owner bridge withou
     "cadence_research",
     "cadence_deliver",
     "cadence_status",
+    "cadence_step",
   ]);
   expect(kit.sessionOptions.tools).not.toContain("bash");
   expect(kit.sessionOptions.tools).not.toContain("edit");
@@ -190,6 +191,7 @@ it("coordinators expose readonly observation tools and their owner bridge withou
     "cadence_research",
     "cadence_deliver",
     "cadence_status",
+    "cadence_step",
   ]);
   await restricted.close();
   expect(() => toolkit("edit", resolve("."), { coordinator: true })).toThrow(
