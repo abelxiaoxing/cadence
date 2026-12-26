@@ -13,19 +13,18 @@ Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`,
 
 `AppStatusBar` shows connection, usage, replies and runs in the desktop topbar (cache share informational) or mobile sheet; history keeps disclosure, filter, count and archive on one row.
 Desktop `ChatComposer` adds folder, Git and cost; `ConversationTitle` projects the visible header into the topbar (inert on preview).
-Mobile uses shell folder picking and inline workflow controls without the deck or Git polling; timed workflows replace the displayed clock, not `replyClock`, and explanations stop at history tooltips, Send prep and `historyPlaceholder`.
+Mobile uses shell folder picking without Git polling; timed single workflows replace the displayed reply clock, and explanations stop at history tooltips, Send prep and `historyPlaceholder`.
 The first eligible Send may ask notification permission once; only hidden authenticated pages notify on design choices or busy-to-idle transitions.
 
 Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-legacy-task-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
 
-### ExecutionDeck and subagent views
+### Inline workflow telemetry and subagent views
 
-`ExecutionDeck` numbers agents in recorded order and follows the selected context.
-Titles expand `WorkflowRecord` steps and diagnostics without reading child transcripts.
-Step rows show assignment and status, revealing model details on expansion; live reads refresh automatically and only failed reads offer retry.
-Only steps open `WorkflowAgentView`; Back returns to the originating chat or task.
+`WorkflowLine` is the sole conversation workflow surface: live runs and the latest delivery expand by default with numbered `--deck-fill` chips/rows, inline peek and step details in `RunTimeline`.
+`WorkflowRecord` discloses config, role models, delivery, agreement and diagnostics without duplicating steps.
+Only subagent steps open `WorkflowAgentView`; `ReadOnlyAgentComposer` shows the subagent's context meter.
 
-Anchors: `web/src/components/workspace/ExecutionDeck.tsx#ExecutionDeck`, `web/src/components/workspace/WorkflowAgentView.tsx#AgentView`
+Anchors: `web/src/components/workspace/workflow/WorkflowLine.tsx#WorkflowLine`, `web/src/components/workspace/workflow/RunTimeline.tsx#RunTimeline`, `web/src/components/workspace/WorkflowAgentView.tsx#AgentView`, `web/src/components/workspace/ReadOnlyAgentComposer.tsx#ReadOnlyAgentComposer`
 
 ### An unauthenticated refusal returns to the password page once; a fresh return or forbidden one keeps the button
 

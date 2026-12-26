@@ -2981,16 +2981,24 @@ it("the project roster stays global but the dock follows only the open Pi sessio
       return result;
     },
   );
-  const deck = (html: string) =>
-    html.match(/<section class="execution-deck"[^>]*>(.*?)<\/section>/s)?.[1] ??
-    "";
+  const workflowLinesHtml = (html: string) =>
+    [
+      ...html.matchAll(
+        /<article class="workflow-line [^>]*>[\s\S]*?<\/article>/g,
+      ),
+    ]
+      .map((m) => m[0])
+      .join("");
   const first = await f.settle();
   expect(sidebar.workflows).toEqual([a, b, unbound]);
   expect(details).not.toContain(b.id); // never read another chat's project-only live ID
   expect(details).toContain(past.id);
   expect(first.html).not.toContain('class="agent-dock');
-  expect(deck(first.html)).toContain("only-A");
-  expect(deck(first.html)).not.toMatch(/only-B|copied-from-B|no-session/);
+  expect(first.html).not.toContain('class="execution-deck');
+  expect(workflowLinesHtml(first.html)).toContain("only-A");
+  expect(workflowLinesHtml(first.html)).not.toMatch(
+    /only-B|copied-from-B|no-session/,
+  );
   delay = true;
   await vi.advanceTimersByTimeAsync(1000);
   expect(release).toBeDefined();
@@ -3002,21 +3010,25 @@ it("the project roster stays global but the dock follows only the open Pi sessio
   ).toHaveLength(2);
   sidebar.onConversation?.(other);
   const switched = f.draw(); // even before B's first observation
-  expect(deck(switched.html)).not.toMatch(/only-A|retained-A/);
+  expect(workflowLinesHtml(switched.html)).not.toMatch(/only-A|retained-A/);
   release?.();
   const second = await f.settle();
   expect(lateSignal?.aborted).toBe(true);
   expect(second.html).not.toContain('class="agent-dock');
-  expect(deck(second.html)).toContain("only-B");
-  expect(deck(second.html)).not.toMatch(/only-A|retained-A|no-session/);
+  expect(workflowLinesHtml(second.html)).toContain("only-B");
+  expect(workflowLinesHtml(second.html)).not.toMatch(
+    /only-A|retained-A|no-session/,
+  );
   sidebar.onNewConversation?.();
-  expect(deck((await f.settle()).html)).not.toMatch(/only-A|only-B/);
+  expect(workflowLinesHtml((await f.settle()).html)).not.toMatch(
+    /only-A|only-B/,
+  );
   expect(prepare).not.toHaveBeenCalled();
 });
 it("retrying an unreadable live workflow retains its line until a new observation replaces it", async () => {
   workflow = activeWorkflow();
   const f = openedChat(true);
-  const line = 'class="workflow-line running"';
+  const line = 'class="workflow-line running expanded"';
   expect((await f.settle()).html).toContain(line);
   f.failures.add("workflow");
   await vi.advanceTimersByTimeAsync(1000);

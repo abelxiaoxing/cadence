@@ -389,12 +389,14 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
   });
 
   it("keeps agent labels, models and high usage readable across the context fill and hover", () => {
-    const base = ".execution-deck [data-tone]";
+    const base = ".workflow-line [data-tone]";
     const hover = `${base}:is(:hover, :focus-within, [aria-current])`;
     const canvas = color("--bg", scheme);
-    const shell = over(ruleColor(".deck-shell", "background", scheme), canvas);
-    // The popover floats over the transcript, not inside the shell's paint.
-    const menu = ruleColor(".deck-details", "background", scheme);
+    const card = over(
+      ruleColor(".workflow-line:not(.design-line)", "background", scheme),
+      canvas,
+    );
+    const standalone = ruleColor(".workflow-card", "background", scheme);
     const gradient = declaration(`${base}::before`, "background-image");
     const stops = Array.from(
       gradient.matchAll(
@@ -431,16 +433,16 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     const name = ruleColor(".deck-row-name strong", "color", scheme);
     for (const state of ["idle", "active", "success", "error", "warning"]) {
       const selector =
-        state === "idle" ? base : `.execution-deck [data-tone=${state}]`;
+        state === "idle" ? base : `.workflow-line [data-tone=${state}]`;
       const tone = ruleColor(selector, "--tone", scheme);
       const [r, g, b] = tone;
       const wash =
         declarations.get(`${selector} { --wash }`) ??
         declaration(base, "--wash");
       for (const [surface, label] of [
-        [shell, ".deck-percent"],
-        [over(menu, canvas), ".deck-row-open"],
-        [over(menu, color("--text", scheme)), ".deck-row-open"],
+        [card, ".deck-percent"],
+        [card, ".deck-row-open"],
+        [standalone, ".deck-row-open"],
       ] as const) {
         const unfilled = over(
           [r, g, b, Number.parseFloat(wash) / 100],
@@ -484,7 +486,10 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
       ruleColor(".composer-dock::before", "background", scheme),
       canvas,
     );
-    const shell = over(ruleColor(".deck-shell", "background", scheme), canvas);
+    const shell = over(
+      ruleColor(".readonly-composer-shell", "background", scheme),
+      canvas,
+    );
     const agent = over(
       ruleColor(".readonly-composer-box", "background", scheme),
       shell,

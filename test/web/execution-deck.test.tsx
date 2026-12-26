@@ -1,14 +1,10 @@
 // Zern WebUI upgrade: ExecutionDeck, read-only agent composer, transcript enhancements.
 import { randomUUID } from "node:crypto";
-import { act, isValidElement, type ReactElement, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  ChatStep,
-  WorkbenchRead,
-  WorkbenchResult,
-} from "../../src/service/contracts/workbench.ts";
+import type { ChatStep } from "../../src/service/contracts/workbench.ts";
 import type {
   WorkflowRun,
   WorkflowStep,
@@ -17,12 +13,10 @@ import { ServiceClient } from "../../src/service-client.ts";
 import type { TurnSource } from "../../web/src/client/conversation-reader";
 import { ThinkingStep } from "../../web/src/components/workspace/ChatSteps";
 import { ChatTurnView } from "../../web/src/components/workspace/ChatTurnView";
-import {
-  ExecutionDeck,
-  ReadOnlyAgentComposer,
-} from "../../web/src/components/workspace/ExecutionDeck";
 import { registerFilePreviewLink } from "../../web/src/components/workspace/file-preview-context";
+import { ReadOnlyAgentComposer } from "../../web/src/components/workspace/ReadOnlyAgentComposer";
 import { WorkflowLine } from "../../web/src/components/workspace/workflow/WorkflowLine";
+import { workflowProgress } from "../../web/src/components/workspace/workflow/workflow-telemetry";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { transport } from "./fixtures";
 
@@ -106,17 +100,7 @@ function makeRun(over: Partial<WorkflowRun> = {}): WorkflowRun {
   };
 }
 
-const dummyClient = {
-  workbenchRead: vi.fn(async (_request: WorkbenchRead) => ({
-    kind: "ok" as const,
-    value: {
-      kind: "workflow-transcript" as const,
-      runId: "r",
-      stepId: "s",
-      turn: null,
-    } satisfies WorkbenchResult,
-  })),
-};
+const dummyClient = new ServiceClient(transport());
 
 function chatStep(id: string, over: Partial<ChatStep> = {}): ChatStep {
   return {
@@ -160,15 +144,8 @@ function turnSource(
   };
 }
 
-describe("ExecutionDeck", () => {
-  it("keeps context percentages visible without opening workflow details", () => {
-    const idle = renderToStaticMarkup(
-      <LocaleProvider initial="zh">
-        <ExecutionDeck client={dummyClient} runs={[]} />
-      </LocaleProvider>,
-    );
-    expect(idle).toBe("");
-
+describe("Inline workflow telemetry", () => {
+  it("keeps context percentages visible on WorkflowLine header shortcuts without opening details", () => {
     const run = makeRun({
       steps: [
         makeStep("worker-1"),
@@ -179,19 +156,10 @@ describe("ExecutionDeck", () => {
     });
     const active = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck
-          client={dummyClient}
-          runs={[run]}
-          context={{
-            tokens: 30_000,
-            window: 1_000_000,
-            provider: "fixture",
-            model: "main",
-          }}
-        />
+        <WorkflowLine client={dummyClient} run={run} onOpenStep={() => {}} />
       </LocaleProvider>,
     );
-    expect(active).toContain('class="execution-deck"');
+    expect(active).toContain('class="workflow-line running"');
     expect(active).toContain(run.goal);
     expect(active).toContain('aria-expanded="false"');
     expect(active.match(/class="deck-shortcut running"/g)).toHaveLength(4);
@@ -203,9 +171,8 @@ describe("ExecutionDeck", () => {
     expect(visible.match(/11%/g)).toHaveLength(4);
     expect(visible).toContain("实施中");
     expect(active).toContain("cadence-pulse working");
-    expect(visible).toContain("3%");
-    expect(active).toMatch(/<meter [^>]*max="1000000"[^>]*value="30000"/);
-    expect(active).not.toContain("deck-details");
+    expect(active).toContain("workflow-progress-bar");
+    expect(active).not.toContain("workflow-line-body");
   });
 
   it("distinguishes unknown, zero and over-window context without fabricating percentages", () => {
@@ -220,26 +187,35 @@ describe("ExecutionDeck", () => {
         }),
       ],
     });
-    const render = (tokens: number | null) =>
-      renderToStaticMarkup(
-        <ExecutionDeck
-          client={dummyClient}
-          runs={[run]}
-          context={{ tokens, window: 100, provider: "fixture", model: "main" }}
-        />,
-      );
-    const unknown = render(null);
-    expect(unknown).not.toContain("<meter");
-    expect(unknown.match(/--deck-fill:\d+%/g)).toEqual([
+    const html = renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <WorkflowLine client={dummyClient} run={run} onOpenStep={() => {}} />
+      </LocaleProvider>,
+    );
+    expect(html.match(/--deck-fill:\d+%/g)).toEqual([
       "--deck-fill:0%",
       "--deck-fill:100%",
     ]);
-    expect(unknown.match(/class="deck-percent">[^<]+/g)).toEqual([
+    expect(html.match(/class="deck-percent">[^<]+/g)).toEqual([
       'class="deck-percent">0%',
       'class="deck-percent">120%',
     ]);
-    expect(render(0)).toContain("<span>0%</span><meter");
-    expect(render(120)).toMatch(/<span>120%<\/span><meter [^>]*value="100"/);
+    expect(html).toContain('data-high-usage="true"');
+
+    const renderMeter = (tokens: number | null) =>
+      renderToStaticMarkup(
+        <LocaleProvider initial="zh">
+          <ReadOnlyAgentComposer
+            label="worker-a"
+            context={{ tokens, window: 100 }}
+          />
+        </LocaleProvider>,
+      );
+    expect(renderMeter(null)).not.toContain("<meter");
+    expect(renderMeter(0)).toContain("<span>0%</span><meter");
+    expect(renderMeter(120)).toMatch(
+      /<span>120%<\/span><meter [^>]*value="100"/,
+    );
   });
 
   it("marks a re-asked question without changing the original failure or unrelated research", () => {
@@ -255,33 +231,30 @@ describe("ExecutionDeck", () => {
     });
     const html = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck client={dummyClient} runs={[run]} />
+        <WorkflowLine
+          client={dummyClient}
+          run={run}
+          defaultExpanded
+          onOpenStep={() => {}}
+        />
       </LocaleProvider>,
     );
-    expect(html.match(/data-tone="\w+"/g)).toEqual([
-      'data-tone="error"',
-      'data-tone="warning"',
-      'data-tone="active"',
-    ]);
+    const shortcutTones = [
+      ...html.matchAll(/class="deck-shortcut [^"]*"[^>]*data-tone="(\w+)"/g),
+    ].map((m) => m[1]);
+    expect(shortcutTones).toEqual(["error", "warning", "active"]);
     expect(html).toContain("重试中");
   });
 
-  it("shows the selected agent's own context strip and read-only composer", () => {
-    const run = makeRun();
+  it("shows the selected agent's own context strip inside read-only composer", () => {
     const html = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck
-          client={dummyClient}
-          runs={[run]}
-          viewingAgent={{ runId: run.id, stepId: "worker-b" }}
-          onBackToMain={() => {}}
-          onOpenAgent={() => {}}
-        />
         <ReadOnlyAgentComposer
           label="worker-b"
           model="claude-sonnet-4 · high"
           folderName="cadence"
           folderTitle="/work/cadence"
+          context={{ tokens: 240_000, window: 1_000_000 }}
           git={{
             client: dummyClient,
             location: { id: randomUUID(), cwd: "/work/cadence" },
@@ -306,11 +279,8 @@ describe("ExecutionDeck", () => {
         />
       </LocaleProvider>,
     );
-    expect(html).toContain('class="deck-main-tab"');
-    expect(html).toContain("主会话");
-    expect(html).toMatch(
-      /<button[^>]*title="worker-b · web\/src\/App.tsx · [^"]*24%[^>]*aria-current="true"/,
-    );
+    expect(html).not.toContain("execution-deck");
+    expect(html).toContain('class="readonly-composer"');
     expect(html).toMatch(/<span>24%<\/span><meter [^>]*value="240000"/);
     expect(html).toContain("正在查看 worker-b（只读）");
     expect(html).toContain("cadence");
@@ -337,7 +307,7 @@ describe("ExecutionDeck", () => {
     expect(html).not.toContain("composer-cost");
   });
 
-  it("uses settled duration rather than wall clock when viewing a historical run", () => {
+  it("uses settled duration rather than wall clock on historical workflow cards", () => {
     const startedAt = Date.now() - 3_600_000;
     const settledAt = startedAt + 12_000;
     const historical = makeRun({
@@ -374,190 +344,60 @@ describe("ExecutionDeck", () => {
     });
     const html = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck
-          client={dummyClient}
-          runs={[historical]}
-          viewingAgent={{ runId: historical.id, stepId: "worker-a" }}
-        />
+        <WorkflowLine client={dummyClient} run={historical} defaultExpanded />
       </LocaleProvider>,
     );
-    expect(html).toContain(">0:12</span>");
-    expect(html).not.toContain("60m");
+    expect(html).toContain("12 秒");
+    expect(html).not.toContain("60 分");
   });
 
-  it("ignores outside pointer/focus and Escape events while a modal dialog (such as ReadingButton) is open", async () => {
-    const run = makeRun();
-    let openDialog: { closest: (sel: string) => unknown } | null = null;
-    const doc = Object.assign(new EventTarget(), {
-      documentElement: {},
-      title: "",
-      querySelector: (selector: string) =>
-        selector === "dialog[open]" ? openDialog : null,
+  it("derives hairline workflow progress truthfully from stages, DAG tasks and steps", () => {
+    const prepare = workflowProgress(
+      makeRun({
+        stage: "Prepare",
+        execution: {
+          cwd: "/work",
+          checkoutRoot: "/work",
+          model: null,
+          version: {
+            epoch: "e",
+            accessGeneration: 0,
+            configRev: 0,
+            catalogId: "c",
+          },
+        },
+      }),
+    );
+    expect(prepare).toEqual({
+      percent: 14,
+      tone: "active",
+      completed: 0,
+      total: 4,
     });
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("window", {
-      location: new URL("http://localhost/app"),
-      HTMLIFrameElement: class {},
+    const completed = workflowProgress(
+      makeRun({
+        status: "completed",
+        phase: "finished",
+        stage: "Deliver",
+        execution: {
+          cwd: "/work",
+          checkoutRoot: "/work",
+          model: null,
+          version: {
+            epoch: "e",
+            accessGeneration: 0,
+            configRev: 0,
+            catalogId: "c",
+          },
+        },
+      }),
+    );
+    expect(completed).toEqual({
+      percent: 100,
+      tone: "success",
+      completed: 4,
+      total: 4,
     });
-    vi.stubGlobal("document", doc);
-    class FakeElement {
-      constructor(private readonly inDialog: boolean) {}
-      closest(selector: string) {
-        return selector === "dialog[open]" && this.inDialog ? this : null;
-      }
-    }
-    vi.stubGlobal("Element", FakeElement);
-
-    const container = Object.assign(new EventTarget(), {
-      nodeType: 1,
-      tagName: "DIV",
-      ownerDocument: doc,
-    });
-    const root = createRoot(container as unknown as HTMLElement);
-    let tree!: ReactElement;
-    function Probe() {
-      const deck = ExecutionDeck({ client: dummyClient, runs: [run] });
-      if (!deck) return null;
-      const Bar = deck.type as (props: unknown) => ReactElement;
-      tree = Bar(deck.props);
-      return null;
-    }
-    const findAll = (
-      node: ReactNode,
-      pred: (el: ReactElement<Record<string, unknown>>) => boolean,
-    ): ReactElement<Record<string, unknown>>[] => {
-      if (Array.isArray(node)) return node.flatMap((c) => findAll(c, pred));
-      if (!isValidElement<Record<string, unknown>>(node)) return [];
-      return [
-        ...(pred(node) ? [node] : []),
-        ...findAll(node.props.children as ReactNode, pred),
-      ];
-    };
-
-    try {
-      await act(async () => {
-        root.render(
-          <LocaleProvider initial="en">
-            <Probe />
-          </LocaleProvider>,
-        );
-      });
-      const [shellEl] = findAll(
-        tree,
-        (el) => el.type === "div" && el.props.className === "deck-shell",
-      );
-      const insideNode = new FakeElement(false);
-      const outsideNode = new FakeElement(false);
-      const dialogChild = new FakeElement(true);
-      (
-        shellEl.props.ref as {
-          current: { contains: (node: unknown) => boolean } | null;
-        }
-      ).current = { contains: (node) => node === insideNode };
-
-      const [toggleBtn] = findAll(
-        tree,
-        (el) =>
-          el.type === "button" && el.props.className === "ghost deck-toggle",
-      );
-      const triggerFocus = vi.fn();
-      await act(async () => {
-        (
-          toggleBtn.props.onClick as (event: {
-            currentTarget: { focus: () => void };
-          }) => void
-        )({ currentTarget: { focus: triggerFocus } });
-      });
-      expect(
-        findAll(
-          tree,
-          (el) =>
-            el.type === "button" && el.props.className === "ghost deck-toggle",
-        )[0].props["aria-expanded"],
-      ).toBe(true);
-
-      // Portaled ActionDialog opens: focusin/pointerdown outside shell and Escape must not collapse the deck.
-      openDialog = dialogChild;
-      const fireOutside = (type: string, target: unknown) => {
-        const ev = new Event(type, { cancelable: true });
-        Object.defineProperty(ev, "target", { value: target });
-        return doc.dispatchEvent(ev);
-      };
-      await act(async () => {
-        fireOutside("focusin", dialogChild);
-        fireOutside("pointerdown", dialogChild);
-      });
-      const escWithDialog = Object.assign(
-        new Event("keydown", { cancelable: true }),
-        { key: "Escape", isComposing: false },
-      );
-      Object.defineProperty(escWithDialog, "target", { value: dialogChild });
-      let escAllowed = true;
-      await act(async () => {
-        escAllowed = doc.dispatchEvent(escWithDialog);
-      });
-      expect(escAllowed).toBe(true);
-      expect(
-        findAll(
-          tree,
-          (el) =>
-            el.type === "button" && el.props.className === "ghost deck-toggle",
-        )[0].props["aria-expanded"],
-      ).toBe(true);
-
-      // Even when querySelector returns null, a target inside dialog[open] is still ignored.
-      openDialog = null;
-      await act(async () => {
-        fireOutside("focusin", dialogChild);
-      });
-      expect(
-        findAll(
-          tree,
-          (el) =>
-            el.type === "button" && el.props.className === "ghost deck-toggle",
-        )[0].props["aria-expanded"],
-      ).toBe(true);
-
-      // Once no dialog is open, Escape collapses the deck and returns focus to the trigger.
-      const escNoDialog = Object.assign(
-        new Event("keydown", { cancelable: true }),
-        { key: "Escape", isComposing: false },
-      );
-      Object.defineProperty(escNoDialog, "target", { value: outsideNode });
-      await act(async () => {
-        escAllowed = doc.dispatchEvent(escNoDialog);
-      });
-      expect(escAllowed).toBe(false);
-      expect(triggerFocus).toHaveBeenCalledWith({ preventScroll: true });
-      expect(
-        findAll(
-          tree,
-          (el) =>
-            el.type === "button" && el.props.className === "ghost deck-toggle",
-        )[0].props["aria-expanded"],
-      ).toBe(false);
-
-      // Re-open and verify outside pointerdown collapses once no dialog is open.
-      await act(async () => {
-        (
-          toggleBtn.props.onClick as (event: {
-            currentTarget: { focus: () => void };
-          }) => void
-        )({ currentTarget: { focus: triggerFocus } });
-      });
-      await act(async () => {
-        fireOutside("pointerdown", outsideNode);
-      });
-      expect(
-        findAll(
-          tree,
-          (el) =>
-            el.type === "button" && el.props.className === "ghost deck-toggle",
-        )[0].props["aria-expanded"],
-      ).toBe(false);
-    } finally {
-      await act(async () => root.unmount());
-    }
   });
 });
 
@@ -643,7 +483,7 @@ describe("Zern transcript presentation", () => {
     expect(html).toContain("已完成 4 步 · 展开过程");
   });
 
-  it("renders inline parallel subagent matrix inside WorkflowLine", () => {
+  it("renders context-filled subagent rows directly inside the unified WorkflowLine timeline", () => {
     const client = new ServiceClient(transport());
     const run = makeRun();
     const html = renderToStaticMarkup(
@@ -656,14 +496,19 @@ describe("Zern transcript presentation", () => {
         />
       </LocaleProvider>,
     );
-    expect(html).toContain('class="workflow-parallel-matrix"');
+    expect(html).not.toContain('class="workflow-parallel-matrix"');
+    expect(html).not.toContain("当前进行");
     expect(html).not.toContain("等待并行子代理完成");
+    expect(html).toContain('class="deck-row"');
+    expect(html).toContain("--deck-fill:11%");
+    expect(html).toContain("--deck-fill:24%");
     expect(html).toContain("worker-a");
     expect(html).toContain("worker-b");
     expect(html).toContain("工具 7");
     expect(html).toContain("src/index.ts");
     expect(html).toContain("web/src/App.tsx");
     expect(html).toContain("执行时间线");
+    expect(html).toContain("预览子代理动态");
   });
 
   it("loads live thinking preview asynchronously via useStepDetail without exposing it in SSR", async () => {

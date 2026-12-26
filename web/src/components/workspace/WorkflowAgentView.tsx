@@ -24,14 +24,16 @@ import {
 import { Markdown } from "../rich/Markdown";
 import type { WorkflowAgent } from "./AgentDock";
 import { ChatTurnView } from "./ChatTurnView";
-import { ExecutionDeck, ReadOnlyAgentComposer } from "./ExecutionDeck";
+import { ReadOnlyAgentComposer } from "./ReadOnlyAgentComposer";
 import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
+import { MemberIcon } from "./workflow/SubagentTelemetry";
 import {
   type CanCancelWorkflow,
   useWorkflowStop,
   workflowLive,
 } from "./workflow/workflow-helpers";
+import { memberSurface, subagentMembers } from "./workflow/workflow-telemetry";
 
 // One lazy entry keeps both record readers inside the audited overlays chunk.
 export { WorkflowCard } from "./workflow/WorkflowCard";
@@ -84,7 +86,6 @@ export function WorkflowAgentView(props: AgentViewProps) {
 function AgentView({
   client,
   reader = client,
-  viewer,
   workbenchStream,
   mobile,
   agent,
@@ -94,7 +95,8 @@ function AgentView({
   canCancelWorkflow,
   restoreFocusStep,
 }: AgentViewProps & { restoreFocusStep: RefObject<string | null> }) {
-  const { t, tx } = useT();
+  const translator = useT();
+  const { t, tx } = translator;
   const streamConnected = !!workbenchStream?.connected;
 
   const page = useWorkbench(
@@ -111,6 +113,13 @@ function AgentView({
     () => (run?.steps ?? []).filter((s) => Boolean(s.childRunId)),
     [run?.steps],
   );
+  const siblingMembers = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof subagentMembers>[number]>();
+    if (!run) return map;
+    for (const member of subagentMembers([run], translator))
+      map.set(member.step.id, member);
+    return map;
+  }, [run, translator]);
   const siblingsNavRef = useRef<HTMLElement>(null);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
@@ -352,6 +361,7 @@ function AgentView({
                 {siblingSteps.map((sibling) => {
                   const label = workflowAgentLabel(sibling.id);
                   const currentSibling = sibling.id === agent.stepId;
+                  const member = siblingMembers.get(sibling.id);
                   return (
                     <button
                       type="button"
@@ -359,6 +369,20 @@ function AgentView({
                       data-sibling-step={sibling.id}
                       className={`ghost workflow-agent-sibling${currentSibling ? " active" : ""}`}
                       aria-current={currentSibling ? "page" : undefined}
+                      title={
+                        member
+                          ? [
+                              member.label,
+                              member.activity,
+                              member.model,
+                              member.context &&
+                                `${member.context} · ${member.percent}%`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : undefined
+                      }
+                      {...(member ? memberSurface(member) : {})}
                       onClick={() => {
                         if (currentSibling) return;
                         restoreFocusStep.current = sibling.id;
@@ -369,11 +393,18 @@ function AgentView({
                         });
                       }}
                     >
-                      <span
-                        className={`agent-dot ${sibling.status}`}
-                        aria-hidden="true"
-                      />
+                      {member ? (
+                        <MemberIcon member={member} />
+                      ) : (
+                        <span
+                          className={`agent-dot ${sibling.status}`}
+                          aria-hidden="true"
+                        />
+                      )}
                       <span>{`${tx(sibling.kind)} · ${label}`}</span>
+                      {member?.percent !== undefined && (
+                        <span className="deck-percent">{member.percent}%</span>
+                      )}
                     </button>
                   );
                 })}
@@ -515,33 +546,25 @@ function AgentView({
         </button>
       )}
       {!mobile && (
-        <>
-          <ExecutionDeck
-            client={reader}
-            runs={run ? [run] : []}
-            viewingAgent={agent}
-            record={{
-              client,
-              reader,
-              viewer,
-              workbenchStream,
-              canCancelWorkflow,
-            }}
-            onOpenAgent={onOpenAgent}
-            onBackToMain={onBack}
-          />
-          <ReadOnlyAgentComposer
-            label={agent.label}
-            model={step?.model ? modelLabel(step.model) : undefined}
-            folderName={
-              run?.execution?.cwd ? lastSegment(run.execution.cwd) : undefined
-            }
-            folderTitle={run?.execution?.cwd}
-            git={git}
-            costUsd={step?.live?.costUsd}
-            stop={stopControl}
-          />
-        </>
+        <ReadOnlyAgentComposer
+          label={agent.label}
+          model={step?.model ? modelLabel(step.model) : undefined}
+          folderName={
+            run?.execution?.cwd ? lastSegment(run.execution.cwd) : undefined
+          }
+          folderTitle={run?.execution?.cwd}
+          git={git}
+          costUsd={step?.live?.costUsd}
+          context={
+            step?.live
+              ? {
+                  tokens: step.live.contextTokens,
+                  window: step.live.contextWindow,
+                }
+              : undefined
+          }
+          stop={stopControl}
+        />
       )}
     </section>
   );

@@ -645,8 +645,12 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
   };
   // Centre column & overlay drawer stacking context.
   expect(z(".qn-rail")).toBeLessThan(z(".chat-jump-status"));
-  expect(z(".chat-jump-status")).toBeLessThan(z(".execution-deck"));
-  expect(z(".execution-deck")).toBeLessThan(z(".file-preview-layer"));
+  expect(z(".chat-jump-status")).toBeLessThan(
+    z(".composer-dock:has(.mention-menu, .model-popover)"),
+  );
+  expect(z(".composer-dock:has(.mention-menu, .model-popover)")).toBeLessThan(
+    z(".file-preview-layer"),
+  );
   expect(z(".file-preview-layer")).toBeLessThan(
     z("@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on"),
   );
@@ -825,7 +829,7 @@ it("gives touch Send and Stop a larger target than secondary toolbar actions", (
   }
   for (const button of [
     ".deck-shortcut",
-    ".deck-toggle",
+    ".workflow-step-expand",
     ".chat-composer .mode-toggle",
     ".chat-composer .composer-toolbar .model-trigger",
     ".page-controls > button",

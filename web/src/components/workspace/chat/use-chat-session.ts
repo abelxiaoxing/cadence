@@ -2,7 +2,7 @@
  * from the visible branch before starting any interaction controllers. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { draftKey as selectDraftKey } from "../../../client/conversation-send";
-import { conversationDeckRuns, deckStartedAt } from "../execution-deck-helpers";
+import { liveWorkflowRuns, runStartedAt } from "../workflow/workflow-telemetry";
 import type { SendEcho } from "./send-lifecycle";
 import {
   type ChatActs,
@@ -46,7 +46,6 @@ export function useChatSession({
   observe = 0,
   activeWorkflowIds = NO_ACTIVE_RUNS,
   onAgents,
-  mobile = false,
 }: ChatWorkspaceProps) {
   const alive = useRef(true);
   // Each render's handlers, for callers that keep one callback across renders:
@@ -217,9 +216,9 @@ export function useChatSession({
     onAgents,
   });
 
-  const deckRuns = useMemo(
-    () => (mobile ? undefined : conversationDeckRuns(wf.flows.runs.values())),
-    [mobile, wf.flows.runs],
+  const liveRuns = useMemo(
+    () => liveWorkflowRuns(wf.flows.runs.values()),
+    [wf.flows.runs],
   );
   const presence = useChatPresence({
     id,
@@ -235,7 +234,7 @@ export function useChatSession({
     activeWorkflowIds,
     runs: wf.runs,
     liveWorkflow: wf.liveWorkflow,
-    workflowClock: deckRuns?.length === 1 && deckStartedAt(deckRuns[0]) != null,
+    workflowClock: liveRuns.length === 1 && runStartedAt(liveRuns[0]) != null,
     flowsError: wf.flows.error,
     flowsRefresh: wf.flows.refresh,
     canPrepareOnly,
@@ -254,7 +253,6 @@ export function useChatSession({
     readers,
     capabilities,
     wf,
-    deckRuns,
     presence,
     branch,
     received,

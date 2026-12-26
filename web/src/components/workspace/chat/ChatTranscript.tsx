@@ -46,7 +46,7 @@ import {
   WorkflowRecord,
   type WorkflowRecordAccess,
 } from "../workflow/WorkflowRecord";
-import { placeWorkflows } from "../workflow/workflow-helpers";
+import { placeWorkflows, workflowLive } from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { Target } from "./types";
 
@@ -58,9 +58,7 @@ interface TranscriptRowsProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   runs: ReadonlyMap<string, WorkflowRun>;
   turns: readonly LoadedTurn[];
-  mobile: boolean;
   earlier: boolean;
-  dockedRun?: WorkflowRun;
   latestSettledDeliveryId?: string;
   onOpenAgent?(agent: WorkflowAgent): void;
   onDiscuss(text: string): void;
@@ -181,9 +179,7 @@ function useTranscriptRows({
   scrollRef,
   runs,
   turns,
-  mobile,
   earlier,
-  dockedRun,
   latestSettledDeliveryId,
   onOpenAgent,
   onDiscuss,
@@ -203,43 +199,40 @@ function useTranscriptRows({
   anchored,
 }: TranscriptRowsProps) {
   const placed = useMemo(
-    () => placeWorkflows(turns, runs.values(), earlier, mobile),
-    [turns, runs, earlier, mobile],
+    () => placeWorkflows(turns, runs.values(), earlier, true),
+    [turns, runs, earlier],
   );
   return useMemo(() => {
-    const workflowLine = (run: WorkflowRun) => {
-      if (run === dockedRun) return null;
-      return (
-        <SectionBoundary
-          key={run.id}
-          area="workflow"
-          resetKey={`${run.epoch}:${run.status}`}
-        >
-          <WorkflowLine
-            client={record.client}
-            run={run}
-            defaultExpanded={run.id === latestSettledDeliveryId}
-            canCancelWorkflow={record.canCancelWorkflow}
-            record={
-              <WorkflowRecord
-                {...record}
-                id={run.id}
-                onOpenAgent={onOpenAgent}
-              />
-            }
-            onOpenStep={(step) =>
-              onOpenAgent?.({
-                runId: run.id,
-                stepId: step.id,
-                label: workflowAgentLabel(step.id),
-              })
-            }
-            onDiscuss={onDiscuss}
-            onChanged={record.onChanged}
-          />
-        </SectionBoundary>
-      );
-    };
+    const workflowLine = (run: WorkflowRun) => (
+      <SectionBoundary
+        key={run.id}
+        area="workflow"
+        resetKey={`${run.epoch}:${run.status}`}
+      >
+        <WorkflowLine
+          client={record.client}
+          reader={record.reader}
+          workbenchStream={record.workbenchStream}
+          run={run}
+          defaultExpanded={
+            workflowLive(run) || run.id === latestSettledDeliveryId
+          }
+          canCancelWorkflow={record.canCancelWorkflow}
+          record={
+            <WorkflowRecord {...record} id={run.id} onOpenAgent={onOpenAgent} />
+          }
+          onOpenStep={(step) =>
+            onOpenAgent?.({
+              runId: run.id,
+              stepId: step.id,
+              label: workflowAgentLabel(step.id),
+            })
+          }
+          onDiscuss={onDiscuss}
+          onChanged={record.onChanged}
+        />
+      </SectionBoundary>
+    );
 
     return {
       start: placed.start.map(workflowLine),
@@ -316,7 +309,6 @@ function useTranscriptRows({
     register,
     scrollRef,
     placed,
-    dockedRun,
     latestSettledDeliveryId,
     onOpenAgent,
     onDiscuss,

@@ -17,7 +17,7 @@ Keep `renderId` stable across capture to Pi JSONL handoff; `readId` tracks the b
 `segmentStream` parses Markdown to preserve keys and source slices for containers, fences and references through settlement.
 Follow user scroll intent.
 The same editor stays mounted across welcome, floating and compact states.
-Only the transcript tail clears the measured island (including decisions and the workflow deck); its height does not shrink the scrollport.
+Only the transcript tail clears the measured island (including decisions); its height does not shrink the scrollport.
 Reading mode follows the existing away state, never a timer.
 Preserve drafts, attachments, composition and Stop, and never resume following merely because the island resized.
 
@@ -29,8 +29,7 @@ Fold for display only; store, approve and send full text.
 Count Unicode characters once per paste body, not per marker move.
 Fixed height uses native overflow; only an auto-sized textarea above its minimum resets to measure shrinkage.
 Keep ordered run IDs stable across body updates so workflow watches, agent reports, history and file rows react only to relevant changes.
-An expanded execution deck retains only run IDs and epochs during the roster-to-history handoff.
-Reopen only on matching observations within the same conversation branch.
+Inline workflow cards (`WorkflowLine`) expand live runs and the latest settled delivery by default, merging subagent telemetry, `--deck-fill` context bars, inline peek and interactive step inspection into one timeline without a separate bottom deck.
 
 Anchors: `web/src/composer/pasted-text.ts#pasteBody`, `web/src/components/workspace/ChatComposer.tsx`, `web/src/client/conversation-reader.ts`, `test/web/chat-interaction-work.test.tsx`
 

@@ -1,0 +1,307 @@
+/** Pure projections for inline workflow telemetry, subagent context fills,
+ * and stage progress bars. */
+import type { CSSProperties } from "react";
+import {
+  deliveryStages,
+  stepDisplayState,
+  type WorkflowRun,
+  type WorkflowStep,
+} from "../../../../../src/service/contracts/workflow.ts";
+import { contextPercent, formatTokens } from "../../../client/context-usage";
+import type { Translator } from "../../../i18n/locale";
+import {
+  researchLabel,
+  workflowAgentLabel,
+} from "../../../navigation/workflow-assignments";
+import { workflowLive, workflowStartedAt } from "./workflow-helpers";
+
+export type SurfaceTone = "idle" | "active" | "success" | "error" | "warning";
+
+export interface SubagentMember {
+  key: string;
+  run: WorkflowRun;
+  step: WorkflowStep;
+  number: number;
+  label: string;
+  activity: string;
+  model?: string;
+  percent?: number;
+  context?: string;
+  issue: boolean;
+  retrying: boolean;
+}
+
+export interface WorkflowProgressBar {
+  percent: number;
+  tone: SurfaceTone;
+  indeterminate?: boolean;
+  completed: number;
+  total: number;
+}
+
+export function liveWorkflowRuns(runs: Iterable<WorkflowRun>): WorkflowRun[] {
+  const active: WorkflowRun[] = [];
+  for (const run of runs) {
+    if (
+      workflowLive(run) ||
+      run.steps.some((step) => step.status === "running")
+    )
+      active.push(run);
+  }
+  return active;
+}
+
+/** Number in recorded order, not by current activity: a sibling finishing
+ * must not change the target under a pointer or keyboard focus. */
+export function subagentMembers(
+  runs: readonly WorkflowRun[],
+  { t, tx }: Translator,
+): SubagentMember[] {
+  const members: SubagentMember[] = [];
+  for (const run of runs) {
+    let failedQuestions: Set<string> | undefined;
+    for (const step of run.steps) {
+      if (
+        !step.childRunId &&
+        (step.status !== "running" ||
+          ["check", "checkpoint", "git"].includes(step.kind))
+      )
+        continue;
+      const assignment = workflowAgentLabel(step.id);
+      const question = researchLabel(assignment, t);
+      const label =
+        run.tasks?.find((task) => task.id === assignment)?.title ||
+        question ||
+        assignment;
+      const { live, model } = step;
+      const state = stepDisplayState(step);
+      // A fresh worker can re-ask a failed numbered research question in this run.
+      if (question && step.kind === "research" && state === "failed") {
+        failedQuestions ??= new Set();
+        failedQuestions.add(assignment);
+      }
+      const retrying =
+        state === "running" &&
+        step.kind === "research" &&
+        !!failedQuestions?.has(assignment);
+      const used = live?.contextTokens;
+      const window = live?.contextWindow;
+      const percent =
+        state === "running" && used !== undefined && window
+          ? contextPercent(used, window)
+          : undefined;
+      members.push({
+        key: `${run.id}:${step.id}`,
+        run,
+        step,
+        number: members.length + 1,
+        label,
+        retrying,
+        issue: [
+          "failed",
+          "timeout",
+          "canceled",
+          "unknown",
+          "blocked",
+          "partial",
+          "rejected",
+        ].includes(state),
+        activity:
+          step.status !== "running"
+            ? tx(state)
+            : retrying
+              ? t("Retrying")
+              : live?.currentTarget ||
+                (live?.currentTool
+                  ? t("Running {tool}", { tool: live.currentTool })
+                  : step.kind === "research"
+                    ? t("Researching")
+                    : t("Thinking")),
+        model:
+          model &&
+          (model.thinking && model.thinking !== "off"
+            ? `${model.model} · ${model.thinking}`
+            : model.model),
+        percent,
+        context:
+          percent !== undefined && used !== undefined && window
+            ? t("Context {used} / {window}", {
+                used: formatTokens(used),
+                window: formatTokens(window),
+              })
+            : undefined,
+      });
+    }
+  }
+  return members;
+}
+
+export function memberTone({
+  step,
+  issue,
+  retrying,
+}: Pick<SubagentMember, "step" | "issue" | "retrying">): SurfaceTone {
+  return step.status === "canceled"
+    ? "idle"
+    : retrying || step.status === "partial" || step.status === "blocked"
+      ? "warning"
+      : issue
+        ? "error"
+        : step.status === "completed"
+          ? "success"
+          : step.status === "running"
+            ? "active"
+            : "idle";
+}
+
+export function memberSurface(member: SubagentMember) {
+  const tone = memberTone(member);
+  const { percent } = member;
+  return {
+    "data-tone": tone,
+    "data-high-usage": (percent !== undefined && percent >= 90) || undefined,
+    style:
+      percent === undefined
+        ? undefined
+        : ({ "--deck-fill": `${Math.min(percent, 100)}%` } as CSSProperties),
+  };
+}
+
+export function peekTarget(args: string | undefined, fallback: string): string {
+  if (!args) return fallback;
+  try {
+    const parsed = JSON.parse(args);
+    const value =
+      parsed?.path ?? parsed?.pattern ?? parsed?.command ?? parsed?.query ?? "";
+    return typeof value === "string" && value ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function runStartedAt(run: WorkflowRun) {
+  return (
+    workflowStartedAt(run) ??
+    run.steps.find((s) => s.timing?.startedAt)?.timing?.startedAt
+  );
+}
+
+export function runElapsedMs(
+  run: WorkflowRun,
+  now: number,
+): number | undefined {
+  const start = runStartedAt(run);
+  if (start == null) return;
+  if (workflowLive(run)) return Math.max(0, now - start);
+  let end = run.diagnostics?.settledAt ?? start;
+  for (const step of run.steps)
+    end = Math.max(end, step.timing?.settledAt ?? start);
+  return Math.max(0, end - start);
+}
+
+/** Truthful progress fill for a workflow card's hairline bar, derived from
+ * owner-recorded delivery stages, DAG tasks, or recorded steps. */
+export function workflowProgress(run: WorkflowRun): WorkflowProgressBar | null {
+  const unmerged = run.delivery?.integration.status === "branch";
+  const hasDeviations = !!run.deviations?.length;
+  if (run.stage && (run.delivery || run.execution)) {
+    const stageIndex = deliveryStages.slice(-4).indexOf(run.stage);
+    if (run.status === "completed") {
+      return {
+        percent: 100,
+        tone: unmerged || hasDeviations ? "warning" : "success",
+        completed: 4,
+        total: 4,
+      };
+    }
+    if (run.status === "queued") {
+      return {
+        percent: 6,
+        tone: "idle",
+        indeterminate: true,
+        completed: 0,
+        total: 4,
+      };
+    }
+    const done = Math.max(0, stageIndex);
+    if (!workflowLive(run)) {
+      const stops = [14, 38, 64, 88];
+      return {
+        percent: stops[Math.min(done, stops.length - 1)],
+        tone:
+          run.status === "unknown" || run.status === "canceled"
+            ? "warning"
+            : "error",
+        completed: done,
+        total: 4,
+      };
+    }
+    if (stageIndex === 1 && run.tasks?.length) {
+      const activeTasks = run.tasks.filter(
+        (task) => task.state !== "superseded",
+      );
+      const doneTasks = activeTasks.filter(
+        (task) => task.state === "completed",
+      ).length;
+      const taskShare = activeTasks.length
+        ? Math.round((doneTasks / activeTasks.length) * 44)
+        : 0;
+      return {
+        percent: Math.max(30, 26 + taskShare),
+        tone: "active",
+        completed: done,
+        total: 4,
+      };
+    }
+    const liveStops = [14, 42, 74, 92];
+    return {
+      percent: stageIndex < 0 ? 8 : liveStops[Math.min(stageIndex, 3)],
+      tone: "active",
+      completed: done,
+      total: 4,
+    };
+  }
+  const total = run.steps.length;
+  if (total > 0) {
+    const completed = run.steps.filter((s) => s.status === "completed").length;
+    if (run.status === "completed") {
+      return {
+        percent: 100,
+        tone: hasDeviations ? "warning" : "success",
+        completed: total,
+        total,
+      };
+    }
+    if (workflowLive(run)) {
+      return {
+        percent:
+          completed > 0
+            ? Math.max(12, Math.round((completed / total) * 100))
+            : 14,
+        tone: run.status === "queued" ? "idle" : "active",
+        indeterminate: completed === 0,
+        completed,
+        total,
+      };
+    }
+    return {
+      percent: Math.max(12, Math.round((completed / total) * 100)),
+      tone:
+        run.status === "unknown" || run.status === "canceled"
+          ? "warning"
+          : "error",
+      completed,
+      total,
+    };
+  }
+  if (workflowLive(run)) {
+    return {
+      percent: 10,
+      tone: run.status === "queued" ? "idle" : "active",
+      indeterminate: true,
+      completed: 0,
+      total: 1,
+    };
+  }
+  return null;
+}

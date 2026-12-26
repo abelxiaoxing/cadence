@@ -149,7 +149,7 @@ export default defineConfig({
               name: "overlays",
               priority: 20,
               includeDependenciesRecursively: false,
-              test: /web[\\/]src[\\/](?:client[\\/]maintenance-observation\.ts|components[\\/]workspace[\\/](?:ProjectPicker|RetainedStepResult|ServiceDialog|WorkflowAgentView)\.tsx|components[\\/]workspace[\\/]files[\\/](?:FilePreviewLayer|FilePreview|FilePreviewText)\.tsx|components[\\/]workspace[\\/]workflow[\\/]WorkflowCard\.tsx)$/,
+              test: /web[\\/]src[\\/](?:client[\\/]maintenance-observation\.ts|components[\\/]workspace[\\/](?:ProjectPicker|ReadOnlyAgentComposer|ServiceDialog|WorkflowAgentView)\.tsx|components[\\/]workspace[\\/]files[\\/](?:FilePreviewLayer|FilePreview|FilePreviewText)\.tsx|components[\\/]workspace[\\/]workflow[\\/]WorkflowCard\.tsx)$/,
             },
             {
               name: "vis-timeline",

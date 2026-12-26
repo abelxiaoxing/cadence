@@ -835,7 +835,7 @@
     height: 44px;
     min-height: 44px;
   }
-  .deck-telemetry .workflow-line-stop {
+  .workflow-line-stop {
     min-width: 44px;
   }
   .composer-split > button,
@@ -872,7 +872,7 @@
   .chat-composer .mode-chat,
   .chat-composer .island-latest,
   .deck-shortcut,
-  .deck-toggle,
+  .workflow-step-expand,
   .deck-peek-toggle,
   .lp-filter-clear {
     min-width: 36px;

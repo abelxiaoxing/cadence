@@ -27,9 +27,6 @@
   display: flex;
   flex-direction: column;
 }
-.composer-island > .execution-deck {
-  margin-inline: 0;
-}
 .composer-island > .composer-dock {
   margin: 0;
 }
@@ -1461,4 +1458,296 @@
   padding: 10px 16px 0;
   color: var(--workspace-meta-fg);
   font-size: var(--workspace-meta-size);
+}
+
+/* Composer workspace chips (folder, git status, session cost). */
+.chat-composer .composer-folder,
+.composer-git {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  max-width: 220px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+.chat-composer button.composer-folder:not(:disabled) {
+  cursor: pointer;
+}
+.chat-composer button.composer-folder:not(:disabled):hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+.chat-composer .composer-folder-prefix {
+  color: var(--text-faint);
+}
+.chat-composer .composer-git > .composer-git-branch ~ span ~ span {
+  display: none;
+}
+button.composer-git {
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+button.composer-git:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--agent-active);
+  border-color: var(--agent-active);
+  background: color-mix(in srgb, var(--agent-active) 8%, transparent);
+}
+.git-tip {
+  --tip-width: min(256px, 100vw - 16px);
+  position: fixed;
+  z-index: var(--z-tooltip);
+  pointer-events: none;
+  width: var(--tip-width);
+  padding: 12px 15px;
+  background: var(--tooltip-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px var(--shadow-2);
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  overflow-wrap: anywhere;
+}
+.git-tip-action,
+.git-tip dl > div,
+.git-ref,
+.git-ref button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.git-tip strong {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--workspace-item-size);
+}
+.git-tip dl {
+  display: block;
+  font-size: inherit;
+  margin: 9px 0;
+  padding: 6px 0;
+  border-block: 1px solid var(--border-soft);
+  line-height: 1.9;
+}
+.git-tip b {
+  display: inline-block;
+  width: 22px;
+  text-align: center;
+  margin-inline-end: 4px;
+}
+.git-tip dd {
+  margin-inline-start: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.git-tip strong svg {
+  display: inline-block;
+  margin-inline-end: 7px;
+  vertical-align: middle;
+}
+.git-tip > span:not(.git-tip-action) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-tip-action {
+  justify-content: space-between;
+  color: var(--agent-active);
+}
+.git-changes {
+  margin-bottom: 16px;
+  font-size: var(--workspace-item-size);
+  overflow-wrap: anywhere;
+}
+.git-ref {
+  padding-block: 4px 12px;
+  flex-wrap: wrap;
+}
+.git-ref > span,
+.git-file small,
+.git-file bdi span {
+  color: var(--text-secondary);
+}
+.git-ref button {
+  margin-inline-start: auto;
+}
+.git-file {
+  border-top: 1px solid var(--border-soft);
+}
+.git-file > button {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 9px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px;
+  align-items: center;
+  text-align: start;
+  background: transparent;
+  border-color: transparent;
+  scroll-margin-top: 72px;
+}
+.git-file > button:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-elev3);
+}
+.git-file bdi {
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.git-change-kind,
+.git-file small,
+.git-patch h3 {
+  font-size: var(--workspace-meta-size);
+}
+.git-change-kind {
+  min-width: 5.5em;
+  color: var(--amber-text);
+}
+.git-change-kind:is([data-status="??"], [data-status^="A"]) {
+  color: var(--green);
+}
+.git-change-kind:is(
+  [data-status*="D"],
+  [data-status*="U"],
+  [data-status="AA"]
+) {
+  color: var(--red-text);
+}
+.git-patch {
+  padding-block: 4px 12px;
+}
+.git-patch h3 {
+  margin: 8px;
+  color: var(--text-secondary);
+}
+.git-patch .scm-diff-pre {
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  max-height: 42dvh;
+  padding-block: 8px;
+  text-align: left;
+}
+.git-changes [role="alert"] {
+  color: var(--err-text);
+}
+.composer-git-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+}
+.composer-git-dirty {
+  flex: none;
+  color: var(--amber);
+}
+.composer-git-untracked {
+  flex: none;
+  color: var(--text-faint);
+}
+.composer-git-ahead {
+  flex: none;
+  color: var(--green);
+}
+.composer-git-behind {
+  flex: none;
+  color: var(--amber);
+}
+.composer-cost {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Read-only composer shown while viewing a subagent transcript. */
+.readonly-composer {
+  --accent: var(--agent-active);
+  --accent-text: var(--agent-active);
+  --focus: var(--agent-active);
+  flex: none;
+  margin: 0 max(8px, calc(var(--chat-inset, 16px) - 16px)) 8px;
+  min-width: 0;
+}
+.readonly-composer-shell {
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--glass-surface);
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+.readonly-composer-shell > .deck-hairline {
+  padding: 7px 14px 4px;
+  margin-top: 0;
+}
+.readonly-composer-box {
+  margin: 0;
+  padding: 10px 14px 8px;
+  border-radius: inherit;
+  background: var(--glass-surface);
+}
+.readonly-composer-target {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--workspace-prose-size);
+  line-height: var(--reading-leading);
+}
+.readonly-composer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.readonly-composer-model,
+.readonly-composer-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  max-width: 220px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.readonly-composer-spacer {
+  flex: 1;
+}
+.readonly-composer-stop {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-height: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+}
+@media (max-width: 900px) {
+  .readonly-composer {
+    margin-inline: 8px;
+  }
 }

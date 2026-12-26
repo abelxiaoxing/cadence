@@ -32,10 +32,7 @@ import { useChatInteraction } from "./chat/use-chat-interaction";
 import { useChatSession } from "./chat/use-chat-session";
 import { useImageDrop } from "./chat/use-image-drop";
 import { deriveWorkspaceEntryAttribute } from "./chat/workspace-capabilities";
-import { ExecutionDeck } from "./ExecutionDeck";
-import { dockedResearch } from "./execution-deck-helpers";
 import { useConversationTitle } from "./sidebar/conversation-title";
-import { WorkflowStop } from "./workflow/WorkflowLine";
 
 export type { ChatSummary };
 export {
@@ -79,7 +76,6 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     draftState,
     sendState,
     wf,
-    deckRuns,
     presence,
     received,
     display,
@@ -172,7 +168,6 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     scrollState.setJump,
   ]);
 
-  const dockedRun = deckRuns && dockedResearch(deckRuns);
   const record = useMemo(
     () => ({
       client,
@@ -200,9 +195,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     scrollRef: scrollState.scroll,
     runs: wf.flows.runs,
     turns: conversation.turns,
-    mobile,
     earlier: conversation.earlier,
-    dockedRun,
     latestSettledDeliveryId: mobile ? undefined : wf.latestSettledDeliveryId,
     onOpenAgent,
     designSlot: wf.designSlot,
@@ -356,38 +349,6 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         />
       </SectionBoundary>
       <ChatComposerDock
-        deck={
-          deckRuns && (
-            <SectionBoundary
-              area="workflow"
-              resetKey={branching.traceBranch}
-              hidden={hidden}
-            >
-              <ExecutionDeck
-                key={branching.traceBranch}
-                client={runReader ?? client}
-                runs={deckRuns}
-                observedRuns={wf.flows.runs}
-                unreadableRuns={wf.flows.unreadable}
-                onDisclose={wf.setDisclosed}
-                observationUnavailable={!available || !!conversation.error}
-                context={readers.usage}
-                record={record}
-                onOpenAgent={onOpenAgent}
-                stop={
-                  dockedRun && (
-                    <WorkflowStop
-                      client={client}
-                      run={dockedRun}
-                      canCancelWorkflow={canCancelWorkflow}
-                      onChanged={onWorkflowChanged}
-                    />
-                  )
-                }
-              />
-            </SectionBoundary>
-          )
-        }
         t={t}
         centerEntry={presence.centerEntry}
         mobile={mobile}

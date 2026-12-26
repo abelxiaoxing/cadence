@@ -4,6 +4,7 @@ import { FiFolder } from "react-icons/fi";
 import type { WorkspaceGit } from "../../client/use-workspace-git";
 import { useT } from "../../i18n/locale";
 import { WorkspaceGitChip } from "./WorkspaceGitChip";
+import { SubagentContextStrip } from "./workflow/SubagentTelemetry";
 
 export function ReadOnlyAgentComposer({
   label,
@@ -12,6 +13,7 @@ export function ReadOnlyAgentComposer({
   folderTitle,
   git,
   costUsd,
+  context,
   stop,
 }: {
   label: string;
@@ -20,15 +22,20 @@ export function ReadOnlyAgentComposer({
   folderTitle?: string;
   git?: WorkspaceGit;
   costUsd?: number;
+  context?: { tokens?: number | null; window?: number | null };
   stop?: ReactNode;
 }) {
   const { t } = useT();
   return (
     <section
-      className="execution-deck readonly-composer"
+      className="readonly-composer"
       aria-label={t("Subagent read-only view")}
     >
-      <div className="deck-shell">
+      <div className="readonly-composer-shell">
+        <SubagentContextStrip
+          tokens={context?.tokens}
+          window={context?.window}
+        />
         <div className="readonly-composer-box">
           <p className="readonly-composer-target">
             {t("Viewing {name} (read-only)", { name: label })}

@@ -33,7 +33,6 @@ export interface ChatComposerDockProps {
   pending: string;
   onJumpToAnchor?(): void;
   onReleaseAnchor(): void;
-  deck?: ReactNode;
   designCard?: ReactNode;
   git?: WorkspaceGit;
   costUsd?: number;
@@ -59,7 +58,6 @@ export function ChatComposerDock({
   pending,
   onJumpToAnchor,
   onReleaseAnchor,
-  deck,
   designCard,
   git,
   costUsd,
@@ -147,7 +145,6 @@ export function ChatComposerDock({
         </ChatWelcome>
       )}
       <div className="composer-island" ref={dockRef}>
-        {deck}
         <div className="composer-dock">
           {designCard}
           <ChatComposer

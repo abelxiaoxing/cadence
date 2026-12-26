@@ -1,5 +1,5 @@
-/** Inline conversation workflow summary row, live elapsed timer, stages,
- * current activity, and settled outcome summary. */
+/** Inline conversation workflow summary card, live elapsed timer, stages,
+ * subagent telemetry shortcuts, hairline progress bar, and settled outcome. */
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import {
   FiAlertTriangle,
@@ -15,11 +15,12 @@ import {
   type WorkflowStep,
 } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
+import type { WorkbenchStreamClient } from "../../../client/observer";
+import type { RunReader } from "../../../client/workflow-observation";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import { CopyButton } from "../../rich/CopyButton";
 import { HalfRingSpinner } from "../ChatSteps";
-import { subagentMembers } from "../execution-deck-helpers";
 import {
   AssignmentBoard,
   acceptanceLabel,
@@ -33,6 +34,7 @@ import {
   recordedPatch,
 } from "./RecordedPatch";
 import { RunTimeline } from "./RunTimeline";
+import { SubagentShortcuts } from "./SubagentTelemetry";
 import {
   branchName,
   branchWarning,
@@ -45,6 +47,7 @@ import {
   workflowDuration,
   workflowLive,
 } from "./workflow-helpers";
+import { subagentMembers, workflowProgress } from "./workflow-telemetry";
 
 /** Only elapsed labels subscribe to the clock. No step list on this path. */
 function ElapsedClock({
@@ -149,101 +152,6 @@ export function WorkflowStages({ run }: { run: WorkflowRun }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-/** What the run is doing right now: each running step with how long it has
- * been going. No running step is said plainly, not as a stalled spinner. */
-function CurrentSteps({ run, now }: { run: WorkflowRun; now?: number }) {
-  const { t, tx } = useT();
-  const running = run.steps.filter((step) => step.status === "running");
-  return (
-    <section className="workflow-line-now" aria-label={t("Current activity")}>
-      <h4 className="workflow-line-heading">{t("Current activity")}</h4>
-      {running.length ? (
-        <ul>
-          {running.map((step) => {
-            const at = step.timing?.startedAt;
-            return (
-              <li key={step.id}>
-                <HalfRingSpinner />
-                <span>{`${tx(step.kind)} · ${workflowAgentLabel(step.id)}`}</span>
-                {at ? <ElapsedClock at={at} now={now} /> : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="inspector-note">{t("No step is running right now.")}</p>
-      )}
-    </section>
-  );
-}
-
-function ParallelAgents({
-  run,
-  onOpenStep,
-}: {
-  run: WorkflowRun;
-  onOpenStep?(step: WorkflowStep): void;
-}) {
-  const translator = useT();
-  const { t, tx } = translator;
-  const members = subagentMembers([run], translator);
-  if (members.length < 2) return null;
-  return (
-    <section
-      className="workflow-parallel-matrix"
-      aria-label={t("Subagents in this run")}
-    >
-      <h4 className="workflow-line-heading">{t("Subagents in this run")}</h4>
-      <div className="workflow-parallel-grid">
-        {members.map(({ step, label, activity, key }) => {
-          const started = step.timing?.startedAt;
-          const settled = step.timing?.settledAt;
-          const active = step.status === "running";
-          const body = (
-            <>
-              <span className={`agent-dot ${step.status}`} aria-hidden="true" />
-              <span className="workflow-parallel-name">{label}</span>
-              <span className="workflow-parallel-meta">
-                {tx(step.kind)} · {tx(step.status)}
-                {active && started != null ? (
-                  <>
-                    {" "}
-                    · <ElapsedClock at={started} />
-                  </>
-                ) : started != null && settled != null && settled >= started ? (
-                  ` · ${formatElapsed(Math.round((settled - started) / 1000), t)}`
-                ) : null}
-                {active &&
-                  step.live &&
-                  ` · ${t("Tools")} ${step.live.toolCount}`}
-              </span>
-              {active && (
-                <span className="workflow-parallel-target">{activity}</span>
-              )}
-            </>
-          );
-          const className = `workflow-parallel-card ${step.status}`;
-          return step.childRunId && onOpenStep ? (
-            <button
-              type="button"
-              key={key}
-              className={className}
-              title={`${t("Open subagent context")} · ${label}`}
-              onClick={() => onOpenStep(step)}
-            >
-              {body}
-            </button>
-          ) : (
-            <div key={key} className={className}>
-              {body}
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 
@@ -591,6 +499,8 @@ export function WorkflowStop({
 
 export function WorkflowLine({
   client,
+  reader,
+  workbenchStream,
   run,
   defaultExpanded = false,
   canCancelWorkflow,
@@ -599,19 +509,30 @@ export function WorkflowLine({
   onDiscuss,
   onChanged,
 }: WorkflowStopProps & {
+  reader?: RunReader;
+  workbenchStream?: WorkbenchStreamClient;
   defaultExpanded?: boolean;
   record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
 }) {
-  const { t, tx } = useT();
+  const translator = useT();
+  const { t, tx } = translator;
   const goal = useId();
   const bodyId = useId();
-  // Preserve explicit user collapse/expand across live polls while allowing a
-  // running delivery that settles into the latest outcome to auto-expand once.
+  // Preserve explicit user collapse/expand across live polls while allowing
+  // live runs and the latest settled delivery to default expanded.
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const expanded = userToggled ?? defaultExpanded;
   const live = workflowLive(run);
+  const members = useMemo(
+    () => (live ? subagentMembers([run], translator) : []),
+    [live, run, translator],
+  );
+  const progress = useMemo(
+    () => (live ? workflowProgress(run) : null),
+    [live, run],
+  );
   // A completed delivery that departed from its agreement says so here.
   const deviations =
     run.status === "completed" ? (run.deviations?.length ?? 0) : 0;
@@ -650,8 +571,8 @@ export function WorkflowLine({
       data-unmerged={!!unmerged || undefined}
       aria-labelledby={goal}
     >
-      {/* display:contents keeps the open and Stop buttons on the line's flex
-          row; the progress body takes a full row below them. */}
+      {/* display:contents keeps open, subagent shortcuts and Stop on the line's
+          flex row; the progress bar and body take full rows below them. */}
       <div className="workflow-line-head">
         <button
           type="button"
@@ -690,6 +611,9 @@ export function WorkflowLine({
           )}
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
+        {live && members.length > 0 && (
+          <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
+        )}
         {live && (
           <WorkflowStop
             client={client}
@@ -699,6 +623,22 @@ export function WorkflowLine({
           />
         )}
       </div>
+      {live && progress && (
+        <div
+          className="workflow-progress-bar"
+          data-tone={progress.tone}
+          data-indeterminate={progress.indeterminate || undefined}
+          title={t("{count} / {total} completed", {
+            count: progress.completed,
+            total: progress.total,
+          })}
+        >
+          <span
+            className="workflow-progress-fill"
+            style={{ width: `${progress.percent}%` }}
+          />
+        </div>
+      )}
       {!expanded && reason && (
         <p className="workflow-line-reason" title={reason}>
           {tx(reason)}
@@ -708,6 +648,8 @@ export function WorkflowLine({
         <WorkflowLineProgress
           id={bodyId}
           run={run}
+          reader={reader ?? client}
+          workbenchStream={workbenchStream}
           onDiscuss={onDiscuss}
           record={record}
           onOpenStep={onOpenStep}
@@ -717,10 +659,12 @@ export function WorkflowLine({
   );
 }
 
-/** The line's expanded progress: where the run stands, what it is doing now,
- * and, once settled, its outcome. Full records open beneath the summary. */
+/** The line's expanded progress: stages, settled outcome, DAG tasks, unified
+ * interactive timeline with context-filled subagent rows, and lazy metadata. */
 export function WorkflowLineProgress({
   run,
+  reader,
+  workbenchStream,
   now,
   id,
   record,
@@ -728,6 +672,8 @@ export function WorkflowLineProgress({
   onDiscuss,
 }: {
   run: WorkflowRun;
+  reader?: RunReader;
+  workbenchStream?: WorkbenchStreamClient;
   now?: number;
   id?: string;
   record?: ReactNode;
@@ -742,17 +688,20 @@ export function WorkflowLineProgress({
       {live && run.notice && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
-      {live && <CurrentSteps run={run} now={now} />}
-
       {!!run.deviations?.length && <Deviations run={run} />}
       {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
-      <ParallelAgents run={run} onOpenStep={onOpenStep} />
-      <RunTimeline run={run} />
       <AssignmentBoard
         run={run}
         steps={run.steps}
         partial={(run.stepsBefore ?? 0) > 0}
         onOpen={onOpenStep}
+      />
+      <RunTimeline
+        run={run}
+        reader={reader}
+        workbenchStream={workbenchStream}
+        now={now}
+        onOpenStep={onOpenStep}
       />
       {record}
     </div>

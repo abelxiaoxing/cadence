@@ -10,7 +10,8 @@ export type WorkflowRecordAccess = Omit<
   "id" | "embedded" | "onOpenAgent"
 >;
 
-/** Keep archive reads and the full step list out of the progress summary. */
+/** Lazy disclosure for runtime configuration, role models, Git delivery
+ * metadata, agreement text, and timing diagnostics without repeating steps. */
 export function WorkflowRecord(props: Omit<WorkflowCardProps, "embedded">) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -25,7 +26,7 @@ export function WorkflowRecord(props: Omit<WorkflowCardProps, "embedded">) {
         onClick={() => setOpen(!open)}
       >
         <FiChevronDown aria-hidden="true" />
-        {t("Steps and checks")}
+        {t("Runtime, models and agreement")}
       </button>
       {open && (
         <div id={panel}>

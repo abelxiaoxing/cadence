@@ -93,7 +93,8 @@ it.each([
     expect(html).not.toContain(
       locale === "en" ? "Open workflow details" : "查看执行详情",
     );
-    expect(html).toContain('class="ghost deck-goal"');
+    expect(html).not.toContain("execution-deck");
+    expect(html).toContain('class="readonly-composer"');
     expect(run.steps[0].exitCode).toBe(0);
   },
 );
@@ -362,8 +363,9 @@ it.each([false, true])(
         /execution-deck|readonly-composer|deck-shortcut/,
       );
     } else {
-      expect(html).toContain('class="execution-deck viewing-agent"');
-      expect(html).toContain('class="execution-deck readonly-composer"');
+      expect(html).not.toContain("execution-deck");
+      expect(html).toContain('class="readonly-composer"');
+      expect(html).toContain('data-tone="active"');
     }
     expect(html).toContain("engineer");
     expect(html).toContain("verifier");

@@ -33,11 +33,11 @@ import type { ConversationAgents } from "../../web/src/components/workspace/Agen
 import { COMPOSER_MIN_HEIGHT } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import * as transcript from "../../web/src/components/workspace/chat/ChatTranscript";
-import * as decks from "../../web/src/components/workspace/ExecutionDeck";
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { WorkflowLine } from "../../web/src/components/workspace/WorkflowPanel";
+import * as workflowLines from "../../web/src/components/workspace/workflow/WorkflowLine";
 import { WorkflowRecord } from "../../web/src/components/workspace/workflow/WorkflowRecord";
 import * as shell from "../../web/src/layout/AppShell";
 import * as calendar from "../../web/src/navigation/time-groups";
@@ -1132,17 +1132,18 @@ function verifyUpdates(f: ReturnType<typeof workspace>, size: number) {
   props.canCancelWorkflow = (current) => current === run;
   f.draw();
   expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
-  f.fire(line.one(".workflow-line-open"), "click");
   expect(line.one(".workflow-line-body").textContent).toContain(
-    "Current activity",
+    "Runtime, models and agreement",
   );
   expect(
     line.one(".workflow-record-toggle").getAttribute("aria-expanded"),
   ).toBe("false");
+  f.fire(line.one(".workflow-line-open"), "click");
+  expect(line.all(".workflow-line-body")).toHaveLength(0);
   expect(props.onOpenAgent).not.toHaveBeenCalled();
 }
 
-it("keeps running research in the deck once, with exact-run actions and a settled history row", async () => {
+it("keeps running research inline once, with context-filled shortcuts, exact-run actions and settled history", async () => {
   const f = workspace(10);
   const run: WorkflowRun = {
     id: crypto.randomUUID(),
@@ -1170,42 +1171,39 @@ it("keeps running research in the deck once, with exact-run actions and a settle
   };
   try {
     show(run);
-    const deck = f.container.one(".execution-deck");
-    expect(f.pane().all(".workflow-line")).toHaveLength(0);
-    expect(deck.one(".deck-goal").textContent).toBe(run.goal);
-    expect(deck.textContent).not.toContain("Waiting for parallel steps");
-    expect(deck.all(".deck-shortcut").map((el) => el.textContent)).toEqual([
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    const line = f.pane().one(".workflow-line");
+    expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
+    expect(line.textContent).not.toContain("Waiting for parallel steps");
+    expect(line.all(".deck-shortcut").map((el) => el.textContent)).toEqual([
       "1",
       "2",
       "3",
       "4",
     ]);
-    expect(deck.all(".deck-details")).toHaveLength(0);
-    const goal = deck.one(".deck-goal");
+    // Live runs default expanded directly inside the message stream.
+    expect(line.all(".workflow-line-body")).toHaveLength(1);
+    expect(line.all(".deck-row-open")).toHaveLength(4);
+    expect(line.one(".workflow-line-open").getAttribute("aria-expanded")).toBe(
+      "true",
+    );
     const originalPane = f.pane();
     f.edit("Keep this draft");
     f.scroll(120);
-    f.fire(goal, "click");
-    const details = deck.one(".deck-details");
-    expect(details.textContent).toContain(run.goal);
-    expect(details.textContent).toContain("researching");
-    expect(details.all(".deck-row-open")).toHaveLength(4);
-    expect(details.all(".workflow-timeline")).toHaveLength(0);
-    expect(goal.getAttribute("aria-controls")).toBe(details.getAttribute("id"));
-    expect(deck.one(".deck-toggle").getAttribute("aria-expanded")).toBe("true");
-    f.fire(goal, "click");
-    expect(deck.all(".deck-details")).toHaveLength(0);
+    // Collapsing keeps shortcuts and scroll position intact without clearing draft.
+    f.fire(line.one(".workflow-line-open"), "click");
+    expect(line.all(".workflow-line-body")).toHaveLength(0);
     expect(f.pane()).toBe(originalPane);
     expect(f.pane().scrollTop).toBe(120);
     expect(f.textarea().value).toBe("Keep this draft");
     expect(f.props.onOpenAgent).not.toHaveBeenCalled();
-    f.fire(deck.all(".deck-shortcut")[1], "click");
+    f.fire(line.all(".deck-shortcut")[1], "click");
     expect(f.props.onOpenAgent).toHaveBeenLastCalledWith({
       runId: run.id,
       stepId: "research-2",
-      label: "Research 02",
+      label: "research-2",
     });
-    expect(deck.one(".workflow-line-stop").attrs.has("disabled")).toBe(true);
+    expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(true);
 
     const failed = {
       ...run.steps[0],
@@ -1214,44 +1212,23 @@ it("keeps running research in the deck once, with exact-run actions and a settle
       text: "Provider unavailable",
     };
     show({ ...run, steps: [...run.steps, failed] });
-    const toggle = deck.one(".deck-toggle");
-    expect(toggle.textContent).toContain("+1");
-    expect(toggle.one(".deck-issues").textContent).toBe("1");
-    expect(deck.textContent).not.toContain(failed.text);
-    f.fire(toggle, "click");
-    expect(deck.one(".deck-details").textContent).toContain(failed.text);
-    expect(deck.all(".deck-row-open")).toHaveLength(5);
-    expect(deck.all(".deck-peek")).toHaveLength(0);
-    expect(deck.all(".deck-row-name")[1].textContent).toBe("Research 02");
-    f.fire(deck.all(".deck-row-open")[4], "click");
+    expect(line.one(".deck-shortcuts-more").textContent).toBe("+1");
+    expect(line.one(".deck-issues").textContent).toBe("1");
+    expect(line.textContent).not.toContain(failed.text);
+    // Expanding shows the latest 4 steps in the unified timeline, including the failed step.
+    f.fire(line.one(".workflow-line-open"), "click");
+    expect(line.one(".workflow-line-body").textContent).toContain(failed.text);
+    expect(line.all(".deck-row-open")).toHaveLength(4);
+    expect(line.all(".deck-peek")).toHaveLength(0);
+    f.fire(line.all(".deck-row-open")[3], "click");
     expect(f.props.onOpenAgent).toHaveBeenLastCalledWith({
       runId: run.id,
       stepId: failed.id,
-      label: "Research 05",
+      label: "research-5",
     });
-    expect(deck.all(".deck-details")).toHaveLength(0);
-    f.fire(toggle, "click");
-    act(() => {
-      f.doc.dispatchEvent(
-        Object.assign(new Event("keydown"), { key: "Escape" }),
-      );
-    });
-    expect(deck.all(".deck-details")).toHaveLength(0);
-    expect(f.doc.activeElement).toBe(toggle);
-    f.fire(toggle, "click");
-    act(() => {
-      f.doc.dispatchEvent(new Event("pointerdown"));
-    });
-    expect(deck.all(".deck-details")).toHaveLength(0);
 
     const other = { ...run, id: crypto.randomUUID(), goal: "Another question" };
     show(run, other);
-    f.fire(deck.one(".deck-goal"), "click");
-    expect(
-      deck.all(".deck-run-header").map((el) => el.one("strong").textContent),
-    ).toEqual([run.goal, other.goal]);
-    f.fire(deck.one(".deck-goal"), "click");
-    expect(f.props.onOpenAgent).toHaveBeenCalledTimes(2);
     expect(
       f
         .pane()
@@ -1268,16 +1245,16 @@ it("keeps running research in the deck once, with exact-run actions and a settle
     };
     f.props.canCancelWorkflow = (target) => target === last;
     show(last);
-    expect(deck.one(".deck-goal").textContent).toBe(last.goal);
-    expect(deck.all(".deck-shortcut")[1].getAttribute("title")).toContain(
+    const activeLine = f.pane().one(".workflow-line");
+    expect(activeLine.all(".deck-shortcut")[1].getAttribute("title")).toContain(
       "Research 02 · completed",
     );
     const command = vi.spyOn(f.client, "workbenchCommand").mockResolvedValue({
       kind: "error",
       error: publicError("conflict"),
     });
-    f.fire(deck.one(".workflow-line-stop"), "click");
-    expect(deck.textContent).toContain("Stopping…");
+    f.fire(activeLine.one(".workflow-line-stop"), "click");
+    expect(activeLine.textContent).toContain("Stopping…");
     await act(async () => {
       await command.mock.results[0].value;
     });
@@ -1287,65 +1264,23 @@ it("keeps running research in the deck once, with exact-run actions and a settle
       epoch: run.epoch,
       commandId: expect.any(String),
     });
-    expect(deck.one(".workflow-line-reason").textContent).toBe(
+    expect(activeLine.one(".workflow-line-reason").textContent).toBe(
       "Another operation is in progress.",
     );
-    expect(deck.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
+    expect(activeLine.one(".workflow-line-stop").attrs.has("disabled")).toBe(
+      false,
+    );
 
-    const settling: WorkflowRun = {
+    const settled: WorkflowRun = {
       ...last,
+      status: "completed",
+      phase: "finished",
       steps: last.steps.map((step) => ({ ...step, status: "completed" })),
     };
-    show(settling);
-    f.fire(deck.one(".deck-goal"), "click");
-    expect(deck.one(".deck-counts").textContent).toContain("4 / 4 completed");
-    expect(deck.one(".deck-heading").textContent).not.toContain(
-      "Workflow completed",
-    );
-    show({ ...settling, status: "completed", phase: "finished" });
-    expect(deck.one(".deck-heading").textContent).toContain(
-      "Workflow completed",
-    );
-    // Roster retirement precedes a fresh conversation observation. Never show
-    // old data during the gap, but recover the explicit disclosure afterwards.
-    const flows = vi.mocked(workflows.useWorkflowRuns);
-    const gap = {
-      ...flows.mock.results.at(-1)?.value,
-      runs: new Map(),
-      incomplete: true,
-    };
-    show();
-    expect(flows.mock.calls.at(-1)?.[2]).toContain(run.id);
-    expect(f.container.all(".execution-deck")).toHaveLength(0);
-    flows.mockReturnValueOnce(gap);
-    f.draw();
-    expect(f.container.all(".execution-deck")).toHaveLength(0);
-    show({ ...settling, status: "completed", phase: "finished" });
-    expect(f.container.one(".deck-heading").textContent).toContain(
-      "Workflow completed",
-    );
-    f.fire(f.container.one(".deck-toggle"), "click");
-    expect(f.container.all(".execution-deck")).toHaveLength(0);
-    show();
-    expect(flows.mock.calls.at(-1)?.[2]).not.toContain(run.id);
-    show({ ...settling, status: "completed", phase: "finished" });
-    expect(f.container.all(".execution-deck")).toHaveLength(0);
-    const line = f.pane().one(".workflow-line.completed");
-    expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
-    f.fire(line.one(".workflow-line-open"), "click");
-    expect(line.all(".workflow-parallel-card")).toHaveLength(4);
-    show(run);
-    f.fire(f.container.one(".deck-toggle"), "click");
-    flows.mockReturnValueOnce(gap);
-    f.draw();
-    show({ ...run, epoch: crypto.randomUUID() });
-    expect(f.container.all(".deck-details")).toHaveLength(0);
-    show(run);
-    f.fire(f.container.one(".deck-toggle"), "click");
-    flows.mockReturnValueOnce({ ...gap, unreadable: new Set([run.id]) });
-    show();
-    show(run);
-    expect(f.container.all(".deck-details")).toHaveLength(0);
+    show(settled);
+    const settledLine = f.pane().one(".workflow-line.completed");
+    expect(settledLine.one(".workflow-line-goal").textContent).toBe(run.goal);
+    expect(settledLine.all(".deck-row-open")).toHaveLength(4);
   } finally {
     f.close();
   }
@@ -1379,19 +1314,22 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
     f.props.canCancelWorkflow = (target) => target === run;
     f.draw();
     f.edit("Keep my draft");
-    f.fire(f.container.one(".deck-goal"), "click");
-    expect(f.container.all(".deck-details")).toHaveLength(1);
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    const desktopLine = f.pane().one(".workflow-line");
+    expect(desktopLine.all(".workflow-line-body")).toHaveLength(1);
+    expect(
+      desktopLine.all(".deck-percent").map((el) => el.textContent),
+    ).toEqual(["32%", "32%"]);
     f.props.mobile = true;
     f.draw();
     expect(f.container.all(".execution-deck")).toHaveLength(0);
     const line = f.pane().one(".workflow-line");
     expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
-    expect(line.all(".workflow-line-body")).toHaveLength(0);
-    expect(line.all(".workflow-parallel-card")).toHaveLength(0);
-    f.fire(line.one(".workflow-line-open"), "click");
-    expect(line.all(".workflow-parallel-card")).toHaveLength(2);
+    expect(line.all(".workflow-line-body")).toHaveLength(1);
+    expect(line.all(".deck-row-open")).toHaveLength(2);
     expect(f.props.onOpenAgent).not.toHaveBeenCalled();
     f.fire(line.one(".workflow-line-open"), "click");
+    expect(line.all(".workflow-line-body")).toHaveLength(0);
     const command = vi
       .spyOn(f.client, "workbenchCommand")
       .mockResolvedValue({ kind: "error", error: publicError("conflict") });
@@ -1410,11 +1348,13 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
     );
     f.props.mobile = false;
     f.draw();
-    expect(f.container.one(".deck-goal").textContent).toBe(run.goal);
     expect(
-      f.container.all(".deck-percent").map((el) => el.textContent),
+      f
+        .pane()
+        .one(".workflow-line")
+        .all(".deck-percent")
+        .map((el) => el.textContent),
     ).toEqual(["32%", "32%"]);
-    expect(f.pane().all(".workflow-line")).toHaveLength(0);
     expect(f.textarea().value).toBe("Keep my draft");
   } finally {
     f.close();
@@ -1433,11 +1373,12 @@ it("recovers transcript and workflow rendering independently without replacing t
     const editor = f.textarea();
     const pane = f.pane();
     let broken = true;
-    const Deck = decks.ExecutionDeck;
-    vi.spyOn(decks, "ExecutionDeck").mockImplementation((props) => {
+    const Line = workflowLines.WorkflowLine;
+    vi.spyOn(workflowLines, "WorkflowLine").mockImplementation((props) => {
       if (broken) throw Error("broken workflow");
-      return <Deck {...props} />;
+      return <Line {...props} />;
     });
+    source.runs = new Map([[run.id, { ...run }]]);
     f.draw();
     expect(f.pane()).toBe(pane);
     expect(f.textarea()).toBe(editor);
@@ -2514,13 +2455,22 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
     const pane = f.pane();
     pane.scrollTop = 121;
     f.fire(pane.one(".workflow-line-open"), "click");
-    expect(pane.all(".workflow-step-toggle")).toHaveLength(0);
+    expect(pane.all(".workflow-step-toggle")).toHaveLength(4);
+    expect(built.markdown).toBe(0);
+    expect(pane.textContent).not.toContain("Body number");
+    const showEarlier = pane
+      .one(".run-timeline")
+      .all("button")
+      .find((btn) => btn.textContent.includes("earlier steps"));
+    if (!showEarlier) throw new Error("missing show earlier steps button");
+    f.fire(showEarlier, "click");
+    expect(pane.all(".workflow-step-toggle")).toHaveLength(128);
+    expect(built.markdown).toBe(0);
     f.fire(pane.one(".workflow-record-toggle"), "click");
     expect(pane.scrollTop).toBe(121);
     expect(reads).toHaveBeenCalledTimes(1);
+    // Embedded WorkflowRecord discloses runtime/agreement without duplicating steps.
     expect(pane.all(".workflow-step-toggle")).toHaveLength(128);
-    expect(built.markdown).toBe(0);
-    expect(pane.textContent).not.toContain("Body number");
     f.fire(pane.all(".workflow-step-toggle")[0], "click");
     expect(built.markdown).toBe(1);
     expect(pane.textContent).toContain("Body number 0");

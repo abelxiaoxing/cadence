@@ -666,8 +666,10 @@ it("the line stays collapsed until its chevron opens the progress body in place"
     const expanded = renderToStaticMarkup(tree);
     expect(expanded).toContain('aria-expanded="true"');
     expect(expanded).toContain("workflow-line-body");
-    expect(expanded).toContain("Current activity");
-    expect(expanded).toContain("implementation · a");
+    expect(expanded).toContain("Execution timeline");
+    expect(expanded).toContain("deck-row");
+    expect(expanded).toContain("<strong>a</strong>");
+    expect(expanded).not.toContain("Current activity");
     expect(expanded).not.toContain("Open workflow details");
     await act(async () => toggle());
     expect(renderToStaticMarkup(tree)).not.toContain("workflow-line-body");
@@ -764,25 +766,23 @@ it("an expanded live workflow shows its stages, current work and recent activity
   expect(html.match(/workflow-stage pending/g)).toHaveLength(2);
   expect(html).toContain(">Implement code<");
   expect(html).toContain(">Local merge<");
-  // The running step says how long it has been going (now - started = 60s).
-  expect(html).toContain("Current activity");
-  expect(html).toContain("implementation · a");
+  // The running subagent row lives directly in the unified timeline with live elapsed time (now - started = 60s).
+  expect(html).not.toContain("Current activity");
   expect(html).toContain("Execution timeline");
   expect(html).toMatch(
-    /implementation · schema<.*>40s<\/time>.*implementation · a</s,
+    /Write schema<.*>40s<\/time>.*Write a<.*>1m 0s<\/time>/s,
   );
-  expect(html).toContain(">1m 0s</time>");
   expect(html).not.toContain("Recent activity");
   expect(html).toContain("Write schema");
-  // A step with a subagent opens its live context from the board.
+  // A step with a subagent opens its live context from the board and timeline.
   expect(html).toContain("Open subagent context");
   const zh = progress(live, now, "zh");
-  expect(zh).toContain("当前进行");
+  expect(zh).not.toContain("当前进行");
   expect(zh).toContain("执行时间线");
   expect(zh).not.toContain("最近动态");
   expect(zh).toContain("本地合并");
 });
-it("a queued or idle run says plainly that no step is running", () => {
+it("a queued or idle run renders pending stages cleanly without an empty timeline", () => {
   const queued = run({
     status: "queued",
     delivery: observed(),
@@ -793,11 +793,9 @@ it("a queued or idle run says plainly that no step is running", () => {
   const html = progress(queued);
   expect(html.match(/workflow-stage done/g) ?? []).toHaveLength(0);
   expect(html.match(/workflow-stage pending/g)).toHaveLength(4);
-  expect(html).toContain("No step is running right now.");
+  expect(html).not.toContain("run-timeline");
   expect(html).not.toContain("Recent activity");
-  expect(progress(queued, 1_120_000, "zh")).toContain(
-    "此刻没有正在运行的步骤。",
-  );
+  expect(progress(queued, 1_120_000, "zh")).toContain("准备环境");
 });
 it("a completed delivery's progress shows its merge evidence and elapsed time", () => {
   const delivery = observed();
@@ -2096,9 +2094,9 @@ it("RunTimeline marks expectedRed baseline failures with the baseline class inst
     </LocaleProvider>,
   );
   expect(html).toContain(
-    '<li class="baseline"><span class="workflow-step-name">check · case</span><span class="workflow-status baseline">Expected baseline failure observed</span></li>',
+    '<li class="baseline"><button type="button" class="workflow-step-toggle" aria-expanded="false"><span class="workflow-step-name">check · case</span><span class="workflow-status baseline">Expected baseline failure observed</span></button></li>',
   );
   expect(html).toContain(
-    '<li class="failed"><span class="workflow-step-name">check · unit</span><span class="workflow-status failed">failed</span></li>',
+    '<li class="failed"><button type="button" class="workflow-step-toggle" aria-expanded="false"><span class="workflow-step-name">check · unit</span><span class="workflow-status failed">failed</span></button></li>',
   );
 });

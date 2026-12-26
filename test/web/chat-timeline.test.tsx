@@ -67,6 +67,7 @@ import {
   WorkflowLine,
 } from "../../web/src/components/workspace/WorkflowPanel";
 import { RoleEditor } from "../../web/src/components/workspace/WorkflowRoleModels";
+import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
 import { translate } from "../../web/src/i18n/locale";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import {
@@ -1149,14 +1150,14 @@ it("the overview offers the selected step's returned file only, not its preview 
   const f = workflowAgentFixture();
   const props = { client: f.props.client, id: f.props.agent.runId };
   const wrapper = WorkflowCard(props);
-  const draw = () => {
+  const drawCard = () => {
     const tree = render(() =>
       (wrapper.type as (p: typeof props) => ReactNode)(props),
     );
     commit();
     return tree;
   };
-  draw();
+  drawCard();
   const reply = f.run();
   if (reply.kind !== "workflow" || reply.response.type !== "run")
     throw Error("run fixture");
@@ -1165,6 +1166,23 @@ it("the overview offers the selected step's returned file only, not its preview 
   steps.push({ ...steps[0], id: "second", text: "Second preview" });
   f.pending("workflow").reply(reply);
   await settle();
+  const draw = () => {
+    const cardTree = drawCard();
+    const timelineEl = elements<ComponentProps<typeof RunTimeline>>(
+      cardTree,
+      RunTimeline,
+    )[0];
+    expect(timelineEl).toBeDefined();
+    return child("timeline", () => {
+      const tree = (
+        RunTimeline as unknown as {
+          type: (p: ComponentProps<typeof RunTimeline>) => ReactNode;
+        }
+      ).type(timelineEl.props);
+      commit();
+      return tree;
+    });
+  };
   const read = (tree: ReactNode, index: number) =>
     elements<{ children: ReactNode; onClick(): void }>(tree, "button")
       .filter((b) => b.props.children === "Read recorded step result")
@@ -1174,7 +1192,9 @@ it("the overview offers the selected step's returned file only, not its preview 
   expect(displayedFiles(closed)).toEqual([]);
   const expand = (tree: ReactNode, index: number) =>
     elements<{ className?: string; onClick(): void }>(tree, "button")
-      .filter((b) => b.props.className === "workflow-step-toggle")
+      .filter((b) =>
+        b.props.className?.split(" ").includes("workflow-step-toggle"),
+      )
       [index].props.onClick();
   expand(closed, 0);
   read(draw(), 0);
