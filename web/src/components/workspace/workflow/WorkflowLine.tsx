@@ -122,7 +122,8 @@ function workflowStages(
     )
       state = "done";
     else if (run.status === "queued" || index > current) state = "pending";
-    else if (run.status === "unknown") state = "unknown";
+    else if (run.status === "unknown" || run.status === "paused")
+      state = "unknown";
     else state = failed ? "failed" : "current";
     return { key, state };
   });
@@ -529,14 +530,16 @@ export function WorkflowLine({
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const live = workflowLive(run);
   const paused = workflowPaused(run);
-  const expanded = userToggled ?? (defaultExpanded || paused);
+  const running = live && !paused;
+  const initialExpanded = defaultExpanded || paused;
+  const expanded = userToggled ?? initialExpanded;
   const members = useMemo(
-    () => (live ? subagentMembers([run], translator) : []),
-    [live, run, translator],
+    () => (running ? subagentMembers([run], translator) : []),
+    [running, run, translator],
   );
   const progress = useMemo(
-    () => (live || paused ? workflowProgress(run) : null),
-    [live, paused, run],
+    () => (live ? workflowProgress(run) : null),
+    [live, run],
   );
   // A completed delivery that departed from its agreement says so here.
   const deviations =
@@ -554,7 +557,7 @@ export function WorkflowLine({
   const epicTag =
     paused && epic?.activeBreaker
       ? tx(epic.activeBreaker.reason)
-      : epic && !live && epic.totalWaves > 0
+      : epic && !running && epic.totalWaves > 0
         ? t("Wave {current} of {total}", {
             current: Math.min(epic.currentWave + 1, epic.totalWaves),
             total: epic.totalWaves,
@@ -598,13 +601,13 @@ export function WorkflowLine({
           title={
             expanded ? t("Hide workflow progress") : t("Show workflow progress")
           }
-          onClick={() => setUserToggled((shown) => !(shown ?? defaultExpanded))}
+          onClick={() => setUserToggled((shown) => !(shown ?? initialExpanded))}
         >
           <CadencePulse run={run} />
           <span className="workflow-line-goal" id={goal}>
             {run.goal}
           </span>
-          {live ? (
+          {running ? (
             <ElapsedClock at={run.diagnostics?.acceptedAt} run={run} />
           ) : (
             <span
@@ -627,7 +630,7 @@ export function WorkflowLine({
           )}
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
-        {live && members.length > 0 && (
+        {running && members.length > 0 && (
           <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
         )}
         {live && (
@@ -639,7 +642,7 @@ export function WorkflowLine({
           />
         )}
       </div>
-      {(live || paused) && progress && (
+      {live && progress && (
         <div
           className="workflow-progress-bar"
           data-tone={progress.tone}
@@ -707,11 +710,10 @@ export function WorkflowLineProgress({
 }) {
   const { t, tx } = useT();
   const live = workflowLive(run);
-  const paused = workflowPaused(run);
   return (
     <div className="workflow-line-body" id={id}>
       {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
-      {(live || paused) && run.notice && !run.epic?.activeBreaker && (
+      {live && run.notice && !run.epic?.activeBreaker && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
       <CircuitBreakerPanel
@@ -728,7 +730,7 @@ export function WorkflowLineProgress({
         onOpenStep={onOpenStep}
       />
       {!!run.deviations?.length && <Deviations run={run} />}
-      {!live && !paused && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
+      {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
       <AssignmentBoard
         run={run}
         steps={run.steps}

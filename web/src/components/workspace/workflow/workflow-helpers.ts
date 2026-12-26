@@ -10,7 +10,7 @@ import type { Translator } from "../../../i18n/locale";
 
 export type CanCancelWorkflow = (run: WorkflowRun) => boolean;
 
-const LIVE = ["queued", "running"];
+const LIVE = ["queued", "running", "paused"];
 export const workflowLive = (run: WorkflowRun) => LIVE.includes(run.status);
 export const workflowPaused = (run: WorkflowRun) => run.status === "paused";
 

@@ -53,6 +53,7 @@ import {
   WorkflowLineProgress,
   WorkflowRunState,
   WorkflowStepSummary,
+  workflowLive,
 } from "../../web/src/components/workspace/WorkflowPanel";
 import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
 import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
@@ -2372,6 +2373,7 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
     phase: "verifying",
     epic: epicFixture(),
   });
+  expect(workflowLive(pausedEpic)).toBe(true);
   const { api, commands } = client(state());
 
   // Direct helper gate check.
@@ -2386,7 +2388,7 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
   expect(await rollbackWave(api, pausedEpic, 0, () => false)).toBe("stale");
   expect(commands).toEqual([]);
 
-  // Stateful React confirmation flow for CircuitBreakerPanel & EpicWavePanel inside WorkflowLine.
+  // Stateful React confirmation flow for CircuitBreakerPanel, EpicWavePanel & WorkflowLine.
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("window", { HTMLIFrameElement: class {} });
   const container = Object.assign(new EventTarget(), {
@@ -2395,26 +2397,54 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
     ownerDocument: new EventTarget(),
   });
   const root = createRoot(container as unknown as HTMLElement);
+  let lineTree!: ReactElement;
   let breakerTree!: ReactElement;
   let waveTree!: ReactElement;
   const changed = vi.fn();
+  const realCanAct = (r: WorkflowRun) =>
+    r.epoch === pausedEpic.epoch && workflowLive(r);
   function Probe() {
+    lineTree = WorkflowLine({
+      client: api,
+      run: pausedEpic,
+      defaultExpanded: false,
+      canCancelWorkflow: realCanAct,
+      onChanged: changed,
+    });
     breakerTree = CircuitBreakerPanel({
       run: pausedEpic,
       client: api,
-      canAct: (r) => r.epoch === pausedEpic.epoch,
+      canAct: realCanAct,
       onChanged: changed,
     }) as ReactElement;
     waveTree = EpicWavePanel({
       run: pausedEpic,
       client: api,
-      canAct: (r) => r.epoch === pausedEpic.epoch,
+      canAct: realCanAct,
       onChanged: changed,
     }) as ReactElement;
     return null;
   }
   try {
     await act(async () => root.render(<Probe />));
+    // Paused WorkflowLine defaults expanded even when defaultExpanded is false,
+    // shows paused breaker status (not a ticking clock), and collapses on first click.
+    const initialLineHtml = renderToStaticMarkup(lineTree);
+    expect(initialLineHtml).toContain('aria-expanded="true"');
+    expect(initialLineHtml).toContain("workflow-line-body");
+    expect(initialLineHtml).toContain("paused · retry-limit");
+    const toggleBtn = hostButtons(lineTree).find(
+      (b) =>
+        (b.props as { className?: string }).className === "workflow-line-open",
+    );
+    if (!toggleBtn) throw new Error("WorkflowLine toggle button missing");
+    await act(async () => (toggleBtn.props as { onClick(): void }).onClick());
+    const collapsedLineHtml = renderToStaticMarkup(lineTree);
+    expect(collapsedLineHtml).toContain('aria-expanded="false"');
+    expect(collapsedLineHtml).not.toContain("workflow-line-body");
+    await act(async () => (toggleBtn.props as { onClick(): void }).onClick());
+    expect(renderToStaticMarkup(lineTree)).toContain('aria-expanded="true"');
+
     // Step 1: click Resume -> opens confirmation (no command dispatched yet).
     const resumeBtn = hostButtons(breakerTree).find(
       (b) =>
@@ -2423,6 +2453,7 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
         ] === "resume",
     );
     if (!resumeBtn) throw new Error("Resume button missing");
+    expect((resumeBtn.props as { disabled?: boolean }).disabled).toBe(false);
     await act(async () => (resumeBtn.props as { onClick(): void }).onClick());
     expect(commands).toHaveLength(0);
     // Step 2: click Confirm decision -> dispatches workflow-resume.
@@ -2449,6 +2480,7 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
       renderToStaticMarkup(b).includes("Rollback to Wave 1"),
     );
     if (!rollbackBtn) throw new Error("Rollback button missing");
+    expect((rollbackBtn.props as { disabled?: boolean }).disabled).toBe(false);
     await act(async () => (rollbackBtn.props as { onClick(): void }).onClick());
     expect(commands).toHaveLength(1);
     // Step 4: click Confirm rollback -> dispatches workflow-rollback.

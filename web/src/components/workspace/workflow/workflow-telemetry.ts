@@ -13,7 +13,11 @@ import {
   researchLabel,
   workflowAgentLabel,
 } from "../../../navigation/workflow-assignments";
-import { workflowLive, workflowStartedAt } from "./workflow-helpers";
+import {
+  workflowLive,
+  workflowPaused,
+  workflowStartedAt,
+} from "./workflow-helpers";
 
 export type SurfaceTone = "idle" | "active" | "success" | "error" | "warning";
 
@@ -43,7 +47,7 @@ export function liveWorkflowRuns(runs: Iterable<WorkflowRun>): WorkflowRun[] {
   const active: WorkflowRun[] = [];
   for (const run of runs) {
     if (
-      workflowLive(run) ||
+      (workflowLive(run) && !workflowPaused(run)) ||
       run.steps.some((step) => step.status === "running")
     )
       active.push(run);
@@ -192,7 +196,8 @@ export function runElapsedMs(
 ): number | undefined {
   const start = runStartedAt(run);
   if (start == null) return;
-  if (workflowLive(run)) return Math.max(0, now - start);
+  if (workflowLive(run) && !workflowPaused(run))
+    return Math.max(0, now - start);
   let end = run.diagnostics?.settledAt ?? start;
   for (const step of run.steps)
     end = Math.max(end, step.timing?.settledAt ?? start);
@@ -268,6 +273,15 @@ export function workflowProgress(run: WorkflowRun): WorkflowProgressBar | null {
       };
     }
     const done = Math.max(0, stageIndex);
+    if (run.status === "paused") {
+      const stops = [14, 38, 64, 88];
+      return {
+        percent: stops[Math.min(done, stops.length - 1)],
+        tone: "warning",
+        completed: done,
+        total: 4,
+      };
+    }
     if (!workflowLive(run)) {
       const stops = [14, 38, 64, 88];
       return {
@@ -322,8 +336,13 @@ export function workflowProgress(run: WorkflowRun): WorkflowProgressBar | null {
           completed > 0
             ? Math.max(12, Math.round((completed / total) * 100))
             : 14,
-        tone: run.status === "queued" ? "idle" : "active",
-        indeterminate: completed === 0,
+        tone:
+          run.status === "paused"
+            ? "warning"
+            : run.status === "queued"
+              ? "idle"
+              : "active",
+        indeterminate: completed === 0 && run.status !== "paused",
         completed,
         total,
       };
@@ -341,8 +360,13 @@ export function workflowProgress(run: WorkflowRun): WorkflowProgressBar | null {
   if (workflowLive(run)) {
     return {
       percent: 10,
-      tone: run.status === "queued" ? "idle" : "active",
-      indeterminate: true,
+      tone:
+        run.status === "paused"
+          ? "warning"
+          : run.status === "queued"
+            ? "idle"
+            : "active",
+      indeterminate: run.status !== "paused",
       completed: 0,
       total: 1,
     };

@@ -155,10 +155,12 @@ function WorkflowCardView({
         />
       )}
       {!embedded && run && <Deviations run={run} />}
-      {!embedded && run && !active && !paused && <WorkflowOutcome run={run} />}
-      {run?.notice && ((!embedded && active) || run.status === "completed") && (
-        <p>{run.notice}</p>
-      )}
+      {!embedded && run && !active && <WorkflowOutcome run={run} />}
+      {run?.notice &&
+        !run.epic?.activeBreaker &&
+        ((!embedded && active) || run.status === "completed") && (
+          <p>{run.notice}</p>
+        )}
       {run?.execution && (
         <details
           onToggle={(event) => showEnvironment(event.currentTarget.open)}
@@ -204,6 +206,7 @@ function WorkflowCardView({
         </details>
       )}
       {active &&
+        !paused &&
         canCancelWorkflow?.(run) &&
         !page.error &&
         (!viewer || viewer.current()) && (
