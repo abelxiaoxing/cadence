@@ -89,6 +89,8 @@ export interface ConversationActivity {
   /** Turns on the branch shown. */
   turns: number;
   replyClock: ReplyClock;
+  /** The workflow bar already shows elapsed time in this conversation. */
+  workflowClock?: boolean;
   /** True while awaiting the initial head read within READING_GRACE_MS. */
   reading?: boolean;
   /** True while this conversation shows the centered new-conversation entry. */

@@ -45,6 +45,7 @@ interface TranscriptRowsProps {
   lazy: ReturnType<typeof useLazyWindow>;
   scrollRef: RefObject<HTMLDivElement | null>;
   placed: ReturnType<typeof placeWorkflows>;
+  dockedRun?: WorkflowRun;
   latestSettledDeliveryId?: string;
   canCancelWorkflow?: CanCancelWorkflow;
   onOpenAgent?(agent: WorkflowAgent): void;
@@ -137,6 +138,7 @@ export function useTranscriptRows({
   lazy: { hidden, placeholder, recordMeasured, register },
   scrollRef,
   placed,
+  dockedRun,
   latestSettledDeliveryId,
   canCancelWorkflow,
   onOpenAgent,
@@ -159,27 +161,30 @@ export function useTranscriptRows({
   searchReveal,
 }: TranscriptRowsProps) {
   return useMemo(() => {
-    const workflowLine = (run: WorkflowRun) => (
-      <WorkflowLine
-        key={run.id}
-        client={client}
-        run={run}
-        defaultExpanded={run.id === latestSettledDeliveryId}
-        canCancelWorkflow={canCancelWorkflow}
-        onOpen={() =>
-          onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
-        }
-        onOpenStep={(step) =>
-          onOpenAgent?.({
-            runId: run.id,
-            stepId: step.id,
-            label: workflowAgentLabel(step.id),
-          })
-        }
-        onDiscuss={onDiscuss}
-        onChanged={onWorkflowChanged}
-      />
-    );
+    const workflowLine = (run: WorkflowRun) => {
+      if (run === dockedRun) return null;
+      return (
+        <WorkflowLine
+          key={run.id}
+          client={client}
+          run={run}
+          defaultExpanded={run.id === latestSettledDeliveryId}
+          canCancelWorkflow={canCancelWorkflow}
+          onOpen={() =>
+            onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
+          }
+          onOpenStep={(step) =>
+            onOpenAgent?.({
+              runId: run.id,
+              stepId: step.id,
+              label: workflowAgentLabel(step.id),
+            })
+          }
+          onDiscuss={onDiscuss}
+          onChanged={onWorkflowChanged}
+        />
+      );
+    };
 
     return {
       start: placed.start.map(workflowLine),
@@ -261,6 +266,7 @@ export function useTranscriptRows({
     register,
     scrollRef,
     placed,
+    dockedRun,
     latestSettledDeliveryId,
     canCancelWorkflow,
     onOpenAgent,

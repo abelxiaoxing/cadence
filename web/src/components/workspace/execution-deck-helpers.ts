@@ -1,18 +1,14 @@
-/** Pure state projections for the bottom ExecutionDeck: member ordering,
- * context percentages, stage/task plan derivation, elapsed clocks, and timeline
- * spans. Kept free of React and DOM dependencies. */
-import type { ModelSelector } from "../../../../src/service/contracts/domain.ts";
-import type {
-  WorkflowRun,
-  WorkflowStep,
-  WorkflowStepLive,
+/** Pure projections for the compact workflow bar and its on-demand list. */
+import {
+  stepDisplayState,
+  type WorkflowRun,
+  type WorkflowStep,
 } from "../../../../src/service/contracts/workflow.ts";
-import { contextPercent } from "../../client/context-usage";
-import type { MessageKey, useT } from "../../i18n/locale";
+import { contextPercent, formatTokens } from "../../client/context-usage";
+import type { MessageKey, Translator } from "../../i18n/locale";
 import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
-  formatElapsed,
-  workflowActivity,
+  research,
   workflowLive,
   workflowStartedAt,
 } from "./workflow/workflow-helpers";
@@ -21,7 +17,12 @@ export interface DeckMember {
   key: string;
   run: WorkflowRun;
   step: WorkflowStep;
+  number: number;
   label: string;
+  activity: string;
+  model?: string;
+  context?: string;
+  issue: boolean;
 }
 
 export interface DeckPlanItem {
@@ -31,66 +32,94 @@ export interface DeckPlanItem {
   state: "done" | "current" | "pending" | "failed";
 }
 
-export function deckMemberKey(runId: string, stepId: string): string {
-  return `${runId}:${stepId}`;
+export function conversationDeckRuns(
+  runs: Iterable<WorkflowRun>,
+): WorkflowRun[] {
+  const active: WorkflowRun[] = [];
+  for (const run of runs) {
+    if (
+      workflowLive(run) ||
+      run.steps.some((step) => step.status === "running")
+    )
+      active.push(run);
+  }
+  return active;
 }
 
-export function compactModelLabel(model: ModelSelector): string {
-  return model.thinking && model.thinking !== "off"
-    ? `${model.model} · ${model.thinking}`
-    : model.model;
+/** A shared deck must not attribute another run's agents to this goal. */
+export function dockedResearch(runs: readonly WorkflowRun[]) {
+  const run = runs[0];
+  if (runs.length !== 1 || run.status !== "running") return;
+  if (research(run) && run.goal.trim()) return run;
 }
 
-export function subagentMembers(runs: readonly WorkflowRun[]): DeckMember[] {
+/** Number in recorded order, not by current activity: a sibling finishing
+ * must not change the target under a pointer or keyboard focus. */
+export function subagentMembers(
+  runs: readonly WorkflowRun[],
+  { t, tx }: Translator,
+): DeckMember[] {
   const members: DeckMember[] = [];
   for (const run of runs) {
     for (const step of run.steps) {
       if (
         !step.childRunId &&
-        !(
-          step.status === "running" &&
-          !["check", "checkpoint", "git"].includes(step.kind)
-        )
+        (step.status !== "running" ||
+          ["check", "checkpoint", "git"].includes(step.kind))
       )
         continue;
+      const assignment = workflowAgentLabel(step.id);
+      const question = /^research-(\d+)$/.exec(assignment);
+      const label =
+        run.tasks?.find((task) => task.id === assignment)?.title ||
+        (question
+          ? t("Research {number}", { number: question[1].padStart(2, "0") })
+          : assignment);
+      const { live, model } = step;
+      const state = stepDisplayState(step);
+      const used = live?.contextTokens;
+      const window = live?.contextWindow;
       members.push({
-        key: deckMemberKey(run.id, step.id),
+        key: `${run.id}:${step.id}`,
         run,
         step,
-        label: workflowAgentLabel(step.id),
+        number: members.length + 1,
+        label,
+        issue: [
+          "failed",
+          "timeout",
+          "canceled",
+          "unknown",
+          "blocked",
+          "partial",
+          "rejected",
+        ].includes(state),
+        activity:
+          step.status !== "running"
+            ? tx(state)
+            : live?.currentTarget ||
+              (live?.currentTool
+                ? t("Running {tool}", { tool: live.currentTool })
+                : step.kind === "research"
+                  ? t("Researching")
+                  : t("Thinking")),
+        model:
+          model &&
+          (model.thinking && model.thinking !== "off"
+            ? `${model.model} · ${model.thinking}`
+            : model.model),
+        context:
+          used !== undefined && window
+            ? t("Context {used} / {window} · {percent}%", {
+                used: formatTokens(used),
+                window: formatTokens(window),
+                percent: contextPercent(used, window),
+              })
+            : undefined,
       });
     }
   }
-  return members.sort((a, b) => {
-    const liveA = a.step.status === "running" ? 0 : 1;
-    const liveB = b.step.status === "running" ? 0 : 1;
-    if (liveA !== liveB) return liveA - liveB;
-    return (
-      (a.step.timing?.startedAt ?? a.step.timing?.createdAt ?? 0) -
-      (b.step.timing?.startedAt ?? b.step.timing?.createdAt ?? 0)
-    );
-  });
-}
-
-export function stepContext(
-  step: WorkflowStep,
-): { used: number; window: number; percent: number } | undefined {
-  const live: WorkflowStepLive | undefined = step.live;
-  if (!live?.contextTokens || !live.contextWindow) return undefined;
-  return {
-    used: live.contextTokens,
-    window: live.contextWindow,
-    percent: contextPercent(live.contextTokens, live.contextWindow),
-  };
-}
-
-export function formatDeckClock(
-  ms: number,
-  t: ReturnType<typeof useT>["t"],
-): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
-  return formatElapsed(s, t);
+  return members;
 }
 
 export function runPlan(run: WorkflowRun): DeckPlanItem[] {
@@ -142,21 +171,6 @@ export function runPlan(run: WorkflowRun): DeckPlanItem[] {
   }));
 }
 
-export function deckActivityLabel(
-  run: WorkflowRun,
-  members: readonly DeckMember[],
-  t: ReturnType<typeof useT>["t"],
-  tx: ReturnType<typeof useT>["tx"],
-): string {
-  const running = members.filter((m) => m.step.status === "running");
-  if (running.length > 1) return t("Waiting for parallel steps to finish");
-  const current = running[0];
-  const currentTool = current?.step.live?.currentTool;
-  if (currentTool) return t("Running {tool}", { tool: currentTool });
-  if (workflowLive(run)) return tx(workflowActivity(run));
-  return tx(run.status);
-}
-
 export function peekTarget(args: string | undefined, fallback: string): string {
   if (!args) return fallback;
   try {
@@ -169,50 +183,22 @@ export function peekTarget(args: string | undefined, fallback: string): string {
   }
 }
 
-export function deckElapsedMs(
-  run: WorkflowRun | undefined,
-  startedAt: number | null | undefined,
-  live: boolean,
-  now: number,
-): number {
-  const start =
-    startedAt ??
-    (run
-      ? (run.steps.find((s) => s.timing?.startedAt)?.timing?.startedAt ??
-        workflowStartedAt(run) ??
-        run.diagnostics?.acceptedAt ??
-        null)
-      : null);
-  if (start === null) return 0;
-  if (live) return Math.max(0, now - start);
-  const settledCandidates = [
-    run?.diagnostics?.settledAt ?? null,
-    ...(run?.steps.map((s) => s.timing?.settledAt ?? null) ?? []),
-  ].filter((ts): ts is number => ts !== null && ts >= start);
-  if (!settledCandidates.length) return 0;
-  return Math.max(0, Math.max(...settledCandidates) - start);
+export function deckStartedAt(run: WorkflowRun) {
+  return (
+    workflowStartedAt(run) ??
+    run.steps.find((s) => s.timing?.startedAt)?.timing?.startedAt
+  );
 }
 
-export function deckTimelineWindow(
-  runs: readonly WorkflowRun[],
-  members: readonly DeckMember[],
-  live: boolean,
+export function deckElapsedMs(
+  run: WorkflowRun,
   now: number,
-): { start: number; span: number } | null {
-  const starts: number[] = [];
-  const ends: number[] = [];
-  for (const run of runs) {
-    const rs = workflowStartedAt(run) ?? run.diagnostics?.acceptedAt;
-    if (rs) starts.push(rs);
-    if (run.diagnostics?.settledAt) ends.push(run.diagnostics.settledAt);
-  }
-  for (const { step } of members) {
-    if (step.timing?.startedAt) starts.push(step.timing.startedAt);
-    if (step.timing?.settledAt) ends.push(step.timing.settledAt);
-    else if (step.status === "running") ends.push(now);
-  }
-  if (!starts.length) return null;
-  const start = Math.min(...starts);
-  const end = live ? Math.max(now, ...ends) : Math.max(start + 1000, ...ends);
-  return { start, span: Math.max(end - start, 1000) };
+): number | undefined {
+  const start = deckStartedAt(run);
+  if (start == null) return;
+  if (workflowLive(run)) return Math.max(0, now - start);
+  let end = run.diagnostics?.settledAt ?? start;
+  for (const step of run.steps)
+    end = Math.max(end, step.timing?.settledAt ?? start);
+  return Math.max(0, end - start);
 }

@@ -744,7 +744,7 @@ button.workflow-parallel-card:hover {
   display: flex;
   align-items: center;
   gap: 4px 12px;
-  padding-block: 6px;
+  padding-block: 2px;
 }
 .chat-workspace > .conversation-header > .conversation-heading {
   flex: 1 1 0;

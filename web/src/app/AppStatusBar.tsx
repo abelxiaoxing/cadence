@@ -126,6 +126,7 @@ export function AppStatusBar({
           states no reply it cannot read. */}
       {chatId &&
         !executionStopped &&
+        !(activity?.workflowClock && typeof activity.replyClock === "number") &&
         !(
           conversationAvailable &&
           (!activity

@@ -179,30 +179,20 @@ describe("ExecutionDeck", () => {
     });
     const active = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck
-          client={dummyClient}
-          runs={[run]}
-          context={{
-            tokens: 110_000,
-            window: 1_000_000,
-            model: "claude",
-            provider: "anthropic",
-          }}
-          running
-          startedAt={Date.now() - 82_000}
-        />
+        <ExecutionDeck client={dummyClient} runs={[run]} />
       </LocaleProvider>,
     );
     expect(active).toContain('class="execution-deck"');
-    expect(active).toContain("等待并行子代理完成");
-    expect(active).toContain("1/4");
-    expect(active).toContain("11%");
-    expect(active).toContain("1M");
-    expect(active).toContain("7⚙");
-    expect(active).toContain("claude-sonnet-4 · high");
-    expect(active).toContain("src/index.ts");
-    expect(active).toContain('class="deck-cards-next"');
-    expect(active).toContain("时间线");
+    expect(active).toContain(run.goal);
+    expect(active).toContain('aria-expanded="false"');
+    expect(active.match(/class="deck-shortcut running"/g)).toHaveLength(4);
+    expect(active).toMatch(
+      /title="worker-1 · src\/index.ts · claude-sonnet-4 · high · [^"]*11% · 工具 7"/,
+    );
+    expect(active.replace(/<[^>]*>/g, "")).not.toMatch(
+      /11%|claude-sonnet|src\/index.ts|时间线/,
+    );
+    expect(active).not.toMatch(/role="meter"|deck-details/);
   });
 
   it("shows vertical main tab, selected amber eye card, subagent context hairline and read-only composer", () => {
@@ -212,12 +202,6 @@ describe("ExecutionDeck", () => {
         <ExecutionDeck
           client={dummyClient}
           runs={[run]}
-          context={{
-            tokens: 50_000,
-            window: 1_000_000,
-            model: "main",
-            provider: "anthropic",
-          }}
           viewingAgent={{ runId: run.id, stepId: "worker-b" }}
           onBackToMain={() => {}}
           onOpenAgent={() => {}}
@@ -248,10 +232,10 @@ describe("ExecutionDeck", () => {
     );
     expect(html).toContain('class="deck-main-tab"');
     expect(html).toContain("主会话");
-    expect(html).toContain('class="deck-card selected running"');
-    expect(html).toContain('class="deck-eye"');
-    // Switched from main context (5%) to worker-b context (24%).
-    expect(html).toContain("24%");
+    expect(html).toMatch(
+      /<button[^>]*title="worker-b · web\/src\/App.tsx · [^"]*24%[^>]*aria-current="true"/,
+    );
+    expect(html).not.toContain('role="meter"');
     expect(html).toContain("正在查看 worker-b（只读）");
     expect(html).toContain("cadence");
     expect(html).toContain("●4");
@@ -316,7 +300,7 @@ describe("ExecutionDeck", () => {
         />
       </LocaleProvider>,
     );
-    expect(html).toContain('<span class="deck-elapsed">12s</span>');
+    expect(html).toContain(">0:12</span>");
     expect(html).not.toContain("60m");
   });
 });
@@ -411,13 +395,14 @@ describe("Zern transcript presentation", () => {
         <WorkflowLine
           client={client}
           run={run}
+          defaultExpanded
           onOpen={() => {}}
           onOpenStep={() => {}}
         />
       </LocaleProvider>,
     );
     expect(html).toContain('class="workflow-parallel-matrix"');
-    expect(html).toContain("等待并行子代理完成");
+    expect(html).not.toContain("等待并行子代理完成");
     expect(html).toContain("worker-a");
     expect(html).toContain("worker-b");
     expect(html).toContain("7⚙");

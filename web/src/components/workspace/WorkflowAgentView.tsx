@@ -535,8 +535,7 @@ function AgentView({
       <ExecutionDeck
         client={reader}
         runs={run ? [run] : []}
-        running={live}
-        viewingAgent={{ runId: agent.runId, stepId: agent.stepId }}
+        viewingAgent={agent}
         onOpenAgent={onOpenAgent}
         onBackToMain={onBack}
       />

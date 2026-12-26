@@ -55,6 +55,12 @@ import {
   resolveModeToggleOutcome,
 } from "./chat/workspace-capabilities";
 import { ExecutionDeck } from "./ExecutionDeck";
+import {
+  conversationDeckRuns,
+  deckStartedAt,
+  dockedResearch,
+} from "./execution-deck-helpers";
+import { WorkflowStop } from "./workflow/WorkflowLine";
 
 export type { ChatSummary };
 export {
@@ -309,6 +315,10 @@ export function ChatWorkspace({
     onAgents,
   });
 
+  const deckRuns = useMemo(
+    () => conversationDeckRuns(wf.flows.runs.values()),
+    [wf.flows.runs],
+  );
   const presence = useChatPresence({
     id,
     available,
@@ -323,6 +333,7 @@ export function ChatWorkspace({
     activeWorkflowIds,
     runs: wf.runs,
     liveWorkflow: wf.liveWorkflow,
+    workflowClock: deckRuns.length === 1 && deckStartedAt(deckRuns[0]) != null,
     flowsError: wf.flows.error,
     flowsRefresh: wf.flows.refresh,
     canPrepareOnly,
@@ -670,6 +681,7 @@ export function ChatWorkspace({
     setJump: scrollState.setJump,
   });
 
+  const dockedRun = dockedResearch(deckRuns);
   const history = useTranscriptRows({
     onDiscuss,
     client,
@@ -678,6 +690,7 @@ export function ChatWorkspace({
     lazy: scrollState.lazy,
     scrollRef: scrollState.scroll,
     placed: wf.placed,
+    dockedRun,
     latestSettledDeliveryId: wf.latestSettledDeliveryId,
     canCancelWorkflow,
     onOpenAgent,
@@ -703,9 +716,6 @@ export function ChatWorkspace({
   const gitLocation =
     available && contextKnown && context ? { id, cwd: context.cwd } : null;
   const git = useWorkspaceGit(client, gitLocation);
-  const deckRuns = useMemo(() => [...wf.flows.runs.values()], [wf.flows.runs]);
-  const deckStartedAt =
-    typeof replyClock === "number" && replyClock > 0 ? replyClock : null;
   const composerProps: Omit<ChatComposerProps, "anchor" | "workspace"> = {
     flow: sendCtrl.flow,
     inputRef: scrollState.textarea,
@@ -958,10 +968,17 @@ export function ChatWorkspace({
       <ExecutionDeck
         client={client}
         runs={deckRuns}
-        context={readers.usage}
-        running={!!running}
-        startedAt={deckStartedAt}
         onOpenAgent={onOpenAgent}
+        stop={
+          dockedRun && (
+            <WorkflowStop
+              client={client}
+              run={dockedRun}
+              canCancelWorkflow={canCancelWorkflow}
+              onChanged={onWorkflowChanged}
+            />
+          )
+        }
       />
       <ChatComposerDock
         t={t}

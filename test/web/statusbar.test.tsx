@@ -348,7 +348,11 @@ it.each(["en", "zh"] as const)(
   "%s: a new conversation on a stopped project has a quiet footer; a running one still states what it cannot read",
   (locale) => {
     const zh = locale === "zh";
-    const render = (executionStopped: boolean) =>
+    const render = (
+      executionStopped: boolean,
+      workflowClock = false,
+      replyClock: number | "unavailable" = "unavailable",
+    ) =>
       renderToStaticMarkup(
         <LocaleProvider initial={locale}>
           <AppStatusBar
@@ -369,7 +373,8 @@ it.each(["en", "zh"] as const)(
             activity={{
               id: "chat",
               turns: 0,
-              replyClock: "unavailable",
+              replyClock,
+              workflowClock,
               context: undefined,
               cache: undefined,
             }}
@@ -399,6 +404,12 @@ it.each(["en", "zh"] as const)(
       zh ? "当前无法读取会话运行状态。" : "Conversation activity unavailable.",
     );
     expect(running).not.toMatch(/status-ctx|status-cache|—/);
+    const start = Date.now() - 5000;
+    expect(render(false, false, start)).toContain("bar-item-duration");
+    expect(render(false, true, start)).not.toContain("bar-item-duration");
+    expect(render(false, true)).toContain(
+      zh ? "当前无法读取会话运行状态。" : "Conversation activity unavailable.",
+    );
   },
 );
 

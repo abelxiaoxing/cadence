@@ -20,6 +20,7 @@ import * as conversations from "../../web/src/client/use-conversation";
 import * as workflows from "../../web/src/client/use-workflow-runs";
 import { createUserFilesClient } from "../../web/src/client/user-files";
 import type { ConversationAgents } from "../../web/src/components/workspace/AgentDock";
+import { COMPOSER_MIN_HEIGHT } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
@@ -352,7 +353,7 @@ class HostNode extends EventTarget {
   readonly clientHeight = 600;
   readonly clientWidth = 780;
   readonly offsetWidth = 800;
-  natural = 64;
+  natural = COMPOSER_MIN_HEIGHT;
   get scrollHeight() {
     if (this.tagName === "TEXTAREA")
       return Math.max(this.natural, parseInt(this.style.height, 10) || 0);
@@ -1092,6 +1093,155 @@ function verifyUpdates(f: ReturnType<typeof workspace>, size: number) {
   });
 }
 
+it("keeps running research in the deck once, with exact-run actions and a settled history row", async () => {
+  const f = workspace(2);
+  const run: WorkflowRun = {
+    id: crypto.randomUUID(),
+    epoch: crypto.randomUUID(),
+    goal: "分析当前 Cadence 项目是否存在 bug 或严重设计问题",
+    phase: "research",
+    status: "running",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    steps: [1, 2, 3, 4].map((n) => ({
+      id: `research-${n}`,
+      childRunId: crypto.randomUUID(),
+      kind: "research",
+      status: "running",
+      text: "",
+      exitCode: null,
+      truncated: false,
+    })),
+  };
+  const show = (...runs: WorkflowRun[]) => {
+    source.runs = new Map(runs.map((r) => [r.id, r]));
+    f.conversation.runs = runs.map((r) => r.id);
+    f.draw();
+  };
+  try {
+    show(run);
+    const deck = f.container.one(".execution-deck");
+    expect(f.pane().all(".workflow-line")).toHaveLength(0);
+    expect(deck.one(".deck-goal").textContent).toBe(run.goal);
+    expect(deck.textContent).not.toContain("Waiting for parallel steps");
+    expect(deck.all(".deck-shortcut").map((el) => el.textContent)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    expect(deck.all(".deck-details")).toHaveLength(0);
+    f.fire(deck.one(".deck-goal"), "click");
+    expect(f.props.onOpenAgent).toHaveBeenCalledWith({
+      runId: run.id,
+      stepId: null,
+      label: run.goal,
+    });
+    f.fire(deck.all(".deck-shortcut")[1], "click");
+    expect(f.props.onOpenAgent).toHaveBeenLastCalledWith({
+      runId: run.id,
+      stepId: "research-2",
+      label: "Research 02",
+    });
+    expect(deck.one(".workflow-line-stop").attrs.has("disabled")).toBe(true);
+
+    const failed = {
+      ...run.steps[0],
+      id: "research-5",
+      status: "failed" as const,
+      text: "Provider unavailable",
+    };
+    show({ ...run, steps: [...run.steps, failed] });
+    const toggle = deck.one(".deck-toggle");
+    expect(toggle.textContent).toContain("+1");
+    expect(toggle.one(".deck-issues").textContent).toBe("1");
+    expect(deck.textContent).not.toContain(failed.text);
+    f.fire(toggle, "click");
+    expect(deck.one(".deck-details").textContent).toContain(failed.text);
+    expect(deck.all(".deck-row-open")).toHaveLength(5);
+    expect(deck.all(".deck-peek")).toHaveLength(0);
+    expect(deck.all(".deck-row-name")[1].textContent).toBe("Research 02");
+    f.fire(deck.all(".deck-row-open")[4], "click");
+    expect(f.props.onOpenAgent).toHaveBeenLastCalledWith({
+      runId: run.id,
+      stepId: failed.id,
+      label: "Research 05",
+    });
+    expect(deck.all(".deck-details")).toHaveLength(0);
+    f.fire(toggle, "click");
+    act(() => {
+      f.doc.dispatchEvent(
+        Object.assign(new Event("keydown"), { key: "Escape" }),
+      );
+    });
+    expect(deck.all(".deck-details")).toHaveLength(0);
+    expect(f.doc.activeElement).toBe(toggle);
+    f.fire(toggle, "click");
+    act(() => {
+      f.doc.dispatchEvent(new Event("pointerdown"));
+    });
+    expect(deck.all(".deck-details")).toHaveLength(0);
+
+    const other = { ...run, id: crypto.randomUUID(), goal: "Another question" };
+    show(run, other);
+    expect(deck.all(".deck-goal")).toHaveLength(0);
+    expect(
+      f
+        .pane()
+        .all(".workflow-line-goal")
+        .map((el) => el.textContent),
+    ).toEqual([run.goal, other.goal]);
+    expect(f.pane().all(".workflow-line-stop")).toHaveLength(2);
+
+    const last: WorkflowRun = {
+      ...run,
+      steps: run.steps.map((step, i) =>
+        i === 0 ? step : { ...step, status: "completed" },
+      ),
+    };
+    f.props.canCancelWorkflow = (target) => target === last;
+    show(last);
+    expect(deck.one(".deck-goal").textContent).toBe(last.goal);
+    expect(deck.all(".deck-shortcut")[1].getAttribute("title")).toContain(
+      "Research 02 · completed",
+    );
+    const command = vi.spyOn(f.client, "workbenchCommand").mockResolvedValue({
+      kind: "error",
+      error: publicError("conflict"),
+    });
+    f.fire(deck.one(".workflow-line-stop"), "click");
+    expect(deck.textContent).toContain("Stopping…");
+    await act(async () => {
+      await command.mock.results[0].value;
+    });
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: "workflow-cancel",
+      runId: run.id,
+      epoch: run.epoch,
+      commandId: expect.any(String),
+    });
+    expect(deck.one(".workflow-line-reason").textContent).toBe(
+      "Another operation is in progress.",
+    );
+    expect(deck.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
+
+    show({
+      ...last,
+      status: "completed",
+      phase: "finished",
+      steps: last.steps.map((step) => ({ ...step, status: "completed" })),
+    });
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    const line = f.pane().one(".workflow-line.completed");
+    expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
+    f.fire(line.one(".workflow-line-open"), "click");
+    expect(line.all(".workflow-parallel-card")).toHaveLength(4);
+  } finally {
+    f.close();
+  }
+});
+
 it("twenty independent draft edits leave ten and five hundred loaded chat projections untouched", () => {
   const deltas = [10, 500].map((size) => {
     const f = workspace(size);
@@ -1177,8 +1327,9 @@ it("twenty edits at fixed and minimum height avoid resets without delaying fit, 
     f.fire(handle, "keydown", { key: "Home" });
     handle.blur();
     f.fire(handle, "focusout");
-    expect(height).toBe("64px");
-    const automatic = burst("c", "64px");
+    const floor = `${COMPOSER_MIN_HEIGHT}px`;
+    expect(height).toBe(floor);
+    const automatic = burst("c", floor);
     field.natural = 93;
     f.edit("c".repeat(21));
     expect(height).toBe("93px");
@@ -1186,9 +1337,9 @@ it("twenty edits at fixed and minimum height avoid resets without delaying fit, 
     f.edit("pasted\ntext", "insertFromPaste");
     expect(height).toBe("320px");
     expect(field.style.overflowY).toBe("auto");
-    field.natural = 64;
+    field.natural = COMPOSER_MIN_HEIGHT;
     f.edit("c", "deleteContentBackward");
-    expect(height).toBe("64px");
+    expect(height).toBe(floor);
     expect(field.style.overflowY).toBe("hidden");
     console.info("textarea layout per twenty edits", { fixed, automatic });
     expect({ fixed, automatic }).toMatchObject({

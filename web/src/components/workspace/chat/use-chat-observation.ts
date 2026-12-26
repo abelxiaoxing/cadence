@@ -441,6 +441,7 @@ export function useChatPresence({
   activeWorkflowIds,
   runs,
   liveWorkflow,
+  workflowClock,
   flowsError,
   flowsRefresh,
   canPrepareOnly,
@@ -463,6 +464,7 @@ export function useChatPresence({
   activeWorkflowIds: readonly string[];
   runs: readonly string[];
   liveWorkflow: boolean;
+  workflowClock: boolean;
   flowsError?: string;
   flowsRefresh(): void;
   canPrepareOnly: boolean;
@@ -639,6 +641,7 @@ export function useChatPresence({
       ...(summaryTitle ? { title: summaryTitle } : {}),
       turns: conversation.count,
       replyClock,
+      ...(workflowClock ? { workflowClock: true } : {}),
       ...(replyReading ? { reading: true } : {}),
       ...(centerEntry ? { centerEntry: true } : {}),
       ...(emptyConversation ? { empty: true } : {}),
@@ -654,6 +657,7 @@ export function useChatPresence({
     current,
     conversation.count,
     replyClock,
+    workflowClock,
     replyReading,
     centerEntry,
     emptyConversation,

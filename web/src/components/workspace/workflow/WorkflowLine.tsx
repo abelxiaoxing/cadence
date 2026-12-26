@@ -341,6 +341,49 @@ export function WorkflowOutcome({
   );
 }
 
+interface WorkflowStopProps {
+  client: ServiceClient;
+  run: WorkflowRun;
+  canCancelWorkflow?: CanCancelWorkflow;
+  onChanged?(): void;
+}
+
+export function WorkflowStop({
+  client,
+  run,
+  canCancelWorkflow,
+  onChanged,
+}: WorkflowStopProps) {
+  const { t } = useT();
+  const { busy, error, stop } = useWorkflowStop(
+    client,
+    run,
+    canCancelWorkflow,
+    onChanged,
+  );
+  return (
+    <>
+      <button
+        type="button"
+        className="ghost workflow-line-stop"
+        aria-label={t("Cancel workflow — request stop")}
+        title={t("Cancel workflow — request stop")}
+        disabled={busy || !canCancelWorkflow?.(run)}
+        onClick={stop}
+      >
+        <FiSquare aria-hidden="true" />
+        <span className="workflow-stop-label">{t("Stop")}</span>
+      </button>
+      {busy && <p role="status">{t("Stopping…")}</p>}
+      {error && (
+        <p className="workflow-line-reason" role="alert">
+          {describeError(t, error)}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function WorkflowLine({
   client,
   run,
@@ -350,15 +393,11 @@ export function WorkflowLine({
   onOpenStep,
   onDiscuss,
   onChanged,
-}: {
-  client: ServiceClient;
-  run: WorkflowRun;
+}: WorkflowStopProps & {
   defaultExpanded?: boolean;
-  canCancelWorkflow?: CanCancelWorkflow;
   onOpen(): void;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
-  onChanged?(): void;
 }) {
   const { t, tx } = useT();
   const goal = useId();
@@ -367,12 +406,6 @@ export function WorkflowLine({
   // running delivery that settles into the latest outcome to auto-expand once.
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const expanded = userToggled ?? defaultExpanded;
-  const { busy, error, stop } = useWorkflowStop(
-    client,
-    run,
-    canCancelWorkflow,
-    onChanged,
-  );
   const live = workflowLive(run);
   // A completed delivery that departed from its agreement says so here.
   const deviations =
@@ -459,42 +492,25 @@ export function WorkflowLine({
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
         {live && (
-          <button
-            type="button"
-            className="ghost workflow-line-stop"
-            aria-label={t("Cancel workflow — request stop")}
-            title={t("Cancel workflow — request stop")}
-            disabled={busy || !canCancelWorkflow?.(run)}
-            onClick={stop}
-          >
-            <FiSquare aria-hidden="true" />
-            {t("Stop")}
-          </button>
+          <WorkflowStop
+            client={client}
+            run={run}
+            canCancelWorkflow={canCancelWorkflow}
+            onChanged={onChanged}
+          />
         )}
       </div>
-      {live && busy && <p role="status">{t("Stopping…")}</p>}
-      {error ? (
-        <p className="workflow-line-reason" role="alert">
-          {describeError(t, error)}
+      {!expanded && reason && (
+        <p className="workflow-line-reason" title={reason}>
+          {tx(reason)}
         </p>
-      ) : (
-        !expanded &&
-        reason && (
-          <p className="workflow-line-reason" title={reason}>
-            {tx(reason)}
-          </p>
-        )
       )}
-      {parallelSteps.length >= 2 && (live || expanded) && (
+      {parallelSteps.length >= 2 && expanded && (
         <section
           className="workflow-parallel-matrix"
           aria-label={t("Subagents in this run")}
         >
-          <p className="workflow-parallel-head">
-            {live
-              ? t("Waiting for parallel steps to finish")
-              : t("Subagents in this run")}
-          </p>
+          <p className="workflow-parallel-head">{t("Subagents in this run")}</p>
           <div className="workflow-parallel-grid">
             {parallelSteps.map((step) => {
               const label = workflowAgentLabel(step.id);
