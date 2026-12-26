@@ -14,7 +14,10 @@ Anchors: `src/service/http.ts#ServiceHttpServer`, `src/service/workbench-stream.
 
 `Conversations` refreshes `prepareLiveBase` only on structural boundaries and pushes leading+40ms/80ms `projectLiveTail` frames via `projectChatStep`.
 `OwnerModelContext.viewRedactionLiterals` caches literals by `lstatSync` fingerprints of `authPath`/`modelsPath` while merging live worker credentials.
-`ConversationReader.applyLive` adopts the `commandId`-to-entry-ID handoff on unsettled turns without HTTP refresh; leaf/ordinal jumps fold to `workbench-dirty`, and an on-demand `fs.watch` on `sessionDir` propagates terminal writes while watchers attach.
+`ConversationReader.applyLive` adopts unsettled command-to-entry handoffs.
+Older HTTP reads cannot roll back a newer live tail or cache it as current.
+Branch changes and settled reads remain authoritative.
+Dirty events cover structural jumps and watched terminal writes.
 
 Anchors: `src/service/conversation-records.ts#ConversationRecords`, `src/service/pi-sessions.ts#projectChatStep`, `src/service/model-context.ts#OwnerModelContext`, `web/src/client/conversation-reader.ts#ConversationReader`
 

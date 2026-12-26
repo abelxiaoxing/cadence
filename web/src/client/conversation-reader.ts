@@ -305,12 +305,15 @@ export class ConversationReader {
     if (
       !existing ||
       !sameTurn ||
+      frame.ordinal !== this.count - 1 ||
       (this.leaf !== null && frame.leaf !== null && this.leaf !== frame.leaf) ||
       frame.start > existing.steps.length
     ) {
       this.refresh();
       return;
     }
+    // A queued stream frame cannot reopen an already settled turn.
+    if (!unsettled(existing.header.status)) return;
     const merged = [...existing.steps.slice(0, frame.start), ...frame.steps];
     let nextSteps: ChatStep[];
     try {
@@ -534,6 +537,9 @@ export class ConversationReader {
     attachment: ReadAttachment | null,
   ): Promise<void> {
     const pinned = this.pinned;
+    // Only the tail can change during a pass. Its immutable object is the
+    // version fence, captured before even the head request can race a push.
+    const tail = this.turns.get(this.count - 1);
     const head = await this.read(
       {
         kind: "conversation",
@@ -554,9 +560,10 @@ export class ConversationReader {
       (reset ? null : this.first) ?? this.opening ?? newest,
       newest,
     );
-    const wanted: number[] = [];
+    const wanted: Promise<LoadedTurn>[] = [];
     for (let o = first; o < head.turns; o++) {
-      const turn = reset ? undefined : this.turns.get(o);
+      let turn: LoadedTurn | undefined;
+      if (!reset) turn = o === tail?.ordinal ? tail : this.turns.get(o);
       if (
         !turn ||
         o >= grown ||
@@ -564,18 +571,9 @@ export class ConversationReader {
         turn.header.stable < turn.header.steps ||
         unsettled(turn.header.status)
       )
-        wanted.push(o);
+        wanted.push(this.load(o, head.leaf, signal, turn));
     }
-    const loaded = await Promise.all(
-      wanted.map((ordinal) =>
-        this.load(
-          ordinal,
-          head.leaf,
-          signal,
-          reset ? undefined : this.turns.get(ordinal),
-        ),
-      ),
-    );
+    const loaded = await Promise.all(wanted);
     for (const item of [head.attempt, ...(head.undelivered ?? [])]) {
       if (!item?.textRef) continue;
       const prior = [this.attempt, ...this.undelivered].find(
@@ -587,6 +585,28 @@ export class ConversationReader {
       item.text = prior?.text ?? (await this.readAttempt(item, signal));
     }
     if (signal.aborted) return;
+    // Keep pagination and head metadata moving even under continuous pushes.
+    // A different branch, a new turn or a settled HTTP body still wins.
+    let summary = head.summary;
+    const latest = loaded.at(-1);
+    const live = this.turns.get(head.turns - 1);
+    if (
+      !reset &&
+      head.leaf === this.leaf &&
+      tail &&
+      live &&
+      live !== tail &&
+      tail.ordinal === live.ordinal &&
+      latest?.ordinal === live.ordinal &&
+      (latest.header.id === tail.header.id ||
+        latest.header.id === live.header.id ||
+        (live.renderId !== undefined && latest.renderId === live.renderId))
+    ) {
+      const winner = unsettled(latest.header.status) ? live : latest;
+      loaded[loaded.length - 1] = winner;
+      if (summary && summary.status !== winner.header.status)
+        summary = { ...summary, status: winner.header.status };
+    }
     if (reset) this.forget();
     this.leaf = head.leaf;
     this.branches = head.branches;
@@ -603,7 +623,7 @@ export class ConversationReader {
     this.commands = head.commands ?? [];
     this.context = head.context;
     this.cache = head.cache;
-    this.summary = head.summary;
+    this.summary = summary;
     this.observation = attachment;
     this.cached = false;
     this.error = "";

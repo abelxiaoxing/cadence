@@ -823,6 +823,103 @@ it("messages waiting for the running reply and ones it ended without delivering 
   reader.close();
 });
 
+it.each(["head", "turn"])(
+  "live updates during the HTTP %s keep their status and body while earlier history and cache advance",
+  async (phase) => {
+    vi.useFakeTimers();
+    const tail: Turn = {
+      ...settled(),
+      entry: null,
+      status: "starting",
+      stable: 1,
+    };
+    const o = owner([settled(), settled(), tail]);
+    const onSynced = vi.fn();
+    const reader = new ConversationReader(o.client, id, () => {}, { onSynced });
+    const flush = () => vi.advanceTimersByTimeAsync(0);
+    try {
+      reader.setActive(true);
+      await flush();
+      const original = reader.view().turns[1];
+      const commandId = tail.id;
+      const push = (text: string) =>
+        reader.applyLive({
+          kind: "conversation-live",
+          epoch: "epoch",
+          conversationId: id,
+          commandId,
+          leaf: reader.view().leaf,
+          ordinal: original.ordinal,
+          start: 1,
+          header: { ...original.header, id: "pi-entry", status: "running" },
+          steps: [{ ...step(1), role: "assistant", text }],
+        });
+      let release!: () => void;
+      o.hold(
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      reader.loadEarlier();
+      if (phase === "turn") await flush();
+      push("first draft");
+      push("replacement");
+      const streamed = reader.view().turns.at(-1);
+      expect(streamed?.steps[1].text).toBe("replacement");
+      release();
+      await flush();
+      expect(reader.view().turns.at(-1)).toBe(streamed);
+      expect(reader.view()).toMatchObject({
+        summary: { status: "running" },
+        earlier: false,
+        loadingEarlier: false,
+        error: "",
+      });
+      expect(onSynced).toHaveBeenCalledTimes(2);
+      expect(onSynced.mock.lastCall?.[0]).toMatchObject({
+        summary: { status: "running" },
+        first: 0,
+        turns: [
+          { ordinal: 0 },
+          { ordinal: 1 },
+          {
+            header: { id: "pi-entry", status: "running" },
+            steps: [{ role: "user" }, { text: "replacement" }],
+          },
+        ],
+      });
+      // A branch switch may reuse the same ordinal and user entry. A push
+      // to the still-visible branch must not cross the HTTP reset.
+      tail.id = "pi-entry";
+      tail.status = "running";
+      tail.steps[1] = { ...step(1), role: "assistant", text: "other branch" };
+      o.extra.leaf = "other";
+      o.extra.continues = false;
+      reader.refresh();
+      push("retired frame");
+      await flush();
+      expect(reader.view().leaf).toBe("other");
+      expect(reader.view().turns.at(-1)?.steps[1].text).toBe("other branch");
+      // A final HTTP snapshot wins even if another frame crosses its read.
+      o.extra.continues = true;
+      tail.status = "completed";
+      tail.stable = 2;
+      tail.steps[1] = { ...step(1), role: "assistant", text: "final" };
+      reader.refresh();
+      push("last draft");
+      await flush();
+      push("late draft");
+      expect(reader.view().summary?.status).toBe("completed");
+      expect(reader.view().turns.at(-1)?.steps[1].text).toBe("final");
+      expect(onSynced.mock.lastCall?.[0].turns.at(-1).steps[1].text).toBe(
+        "final",
+      );
+    } finally {
+      reader.close();
+    }
+  },
+);
+
 it("publishes a terminal head only with its final body", async () => {
   vi.useFakeTimers();
   const live = { ...settled(), status: "running" as ChatStatus, stable: 1 };
