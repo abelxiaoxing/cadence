@@ -327,8 +327,10 @@ class Feed {
         this.workflows.set(runId, 0);
         const run = reply.value.response.run;
         const open = ["queued", "running"].includes(run.status);
-        for (const step of run.steps) this.followStep(run, step, open, ends);
-        if (!open) this.workflows.delete(runId);
+        const paused = run.status === "paused";
+        for (const step of run.steps)
+          this.followStep(run, step, open || paused, ends);
+        if (!open && !paused) this.workflows.delete(runId);
       }
       for (const child of this.children.values()) {
         if (this.stopped) return;
@@ -421,6 +423,15 @@ class Feed {
       }
     }
     if (!outcome) {
+      if (run.status === "paused") {
+        this.activity(
+          child,
+          run.epic?.activeBreaker
+            ? `Paused · ${run.epic.activeBreaker.reason}`
+            : "Paused",
+        );
+        return;
+      }
       const liveText = step.live?.currentTarget
         ? step.live.currentTool
           ? `${step.live.currentTool} ${step.live.currentTarget}`

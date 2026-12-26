@@ -81,7 +81,7 @@ export function assignmentRows(
   });
 }
 
-const LIVE: readonly string[] = ["queued", "running"];
+const LIVE: readonly string[] = ["queued", "running", "paused"];
 /** The subagent dock's rows, one group per run that has subagents (steps with
  * a child run): the newest run first and its newest agent first, with live
  * agents, and runs that have one, above settled ones. */

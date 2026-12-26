@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
+import type { EpicProjection } from "../../src/service/contracts/epic.ts";
 import type {
   CadenceConversation,
   WorkbenchCommand,
@@ -28,6 +29,7 @@ import {
   type WorkflowAgent,
   WorkflowAgentGroup,
 } from "../../web/src/components/workspace/AgentDock";
+import { ToolStep } from "../../web/src/components/workspace/ChatSteps";
 import {
   DesignCard,
   DesignLine,
@@ -36,17 +38,22 @@ import {
 import { RetainedStepResult } from "../../web/src/components/workspace/RetainedStepResult";
 import {
   AssignmentBoard,
+  CircuitBreakerPanel,
   cancelWorkflow,
   DeliveryDetails,
   Deviations,
+  EpicWavePanel,
   nextRunWindow,
   placeWorkflows,
+  resumeWorkflow,
+  rollbackWave,
   WorkflowAttemptSummary,
   WorkflowCard,
   WorkflowLine,
   WorkflowLineProgress,
   WorkflowRunState,
   WorkflowStepSummary,
+  workflowLive,
 } from "../../web/src/components/workspace/WorkflowPanel";
 import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
 import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
@@ -2099,4 +2106,402 @@ it("RunTimeline marks expectedRed baseline failures with the baseline class inst
   expect(html).toContain(
     '<li class="failed"><button type="button" class="workflow-step-toggle" aria-expanded="false"><span class="workflow-step-name">check · unit</span><span class="workflow-status failed">failed</span></button></li>',
   );
+});
+
+it("ChatSteps renders a localized label and icon for cadence_step tool calls", () => {
+  const turn = {
+    header: {
+      id: "t1",
+      status: "completed" as const,
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      steps: 1,
+      stable: 1,
+      entry: "t1",
+      at: 1000,
+    },
+    steps: [
+      {
+        id: "call-step",
+        role: "tool" as const,
+        text: "",
+        clipped: false,
+        name: "cadence_step",
+        target: "step-1",
+        error: false,
+        parts: 1,
+        state: "completed" as const,
+      },
+    ],
+    detail: async () => ({
+      id: "call-step",
+      role: "tool" as const,
+      name: "cadence_step",
+      args: "{}",
+      text: "step detail",
+      error: false,
+    }),
+  };
+  const en = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <ToolStep turn={turn} index={0} step={turn.steps[0]} />
+    </LocaleProvider>,
+  );
+  expect(en).toContain('title="cadence_step">Read workflow step</span>');
+  const zh = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <ToolStep turn={turn} index={0} step={turn.steps[0]} />
+    </LocaleProvider>,
+  );
+  expect(zh).toContain('title="cadence_step">读取工作流步骤</span>');
+});
+
+function epicFixture(): EpicProjection {
+  return {
+    epicId: "epic-ui",
+    status: "blocked",
+    currentWave: 1,
+    totalWaves: 2,
+    contractDigest: "a".repeat(64),
+    limits: {
+      maxWaves: 8,
+      maxParallel: 4,
+      maxTaskRetries: 2,
+      maxWaveRetries: 2,
+      maxScopeViolations: 2,
+      maxVerifierRepairs: 2,
+    },
+    milestones: [
+      {
+        id: "m1",
+        title: "Foundation contracts",
+        acceptance: "All contract decoders pass",
+        status: "done",
+      },
+      {
+        id: "m2",
+        title: "Wave execution",
+        acceptance: "Integration checks and verifier pass",
+        status: "blocked",
+      },
+    ],
+    waves: [
+      {
+        index: 0,
+        milestoneIds: ["m1"],
+        status: "done",
+        baseCommit: "1".repeat(40),
+        checkpointCommit: "2".repeat(40),
+        checkpointRef: "refs/cadence/epics/epic-ui/wave-0",
+        retries: 0,
+        tasks: [
+          {
+            id: "contract-types",
+            title: "Lock contract DTOs",
+            stage: 0,
+            after: [],
+            writeScope: { allow: ["src/contracts/"] },
+            state: "completed",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+        verifierVerdict: {
+          verdict: "approved",
+          summary: "Wave 1 verified cleanly.",
+          findings: [],
+          reviewedAt: 1000,
+          attempt: 1,
+        },
+      },
+      {
+        index: 1,
+        milestoneIds: ["m2"],
+        status: "blocked",
+        baseCommit: "2".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 2,
+        tasks: [
+          {
+            id: "worker-a",
+            title: "Build scheduler",
+            stage: 1,
+            after: [],
+            writeScope: {
+              allow: ["src/scheduler.ts"],
+              denyHotspots: ["package.json"],
+            },
+            acceptance: {
+              redBaseline: {
+                description: "Lock contention test fails initially",
+                observed: "failed",
+              },
+              greenCriteria: {
+                description: "FIFO lock tests pass",
+                outputAssertions: { mustMatch: ["passed"] },
+              },
+              protectedTestPaths: ["test/locks.test.ts"],
+            },
+            state: "failed",
+            retries: 2,
+            scopeViolations: 1,
+            evidence: ["test/locks.test.ts"],
+            specDispute: {
+              id: "disp-ui",
+              taskId: "worker-a",
+              kind: "contradiction",
+              protectedPath: "test/locks.test.ts",
+              expected: "FIFO order",
+              observed: "LIFO fixture assertion",
+              proposal: "Confirm FIFO ordering",
+            },
+          },
+          {
+            id: "integrate-entry",
+            title: "Wire entrypoint",
+            stage: 2,
+            after: ["worker-a"],
+            writeScope: { allow: ["src/index.ts"] },
+            state: "pending",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+        verifierVerdict: {
+          verdict: "changes_requested",
+          summary: "Missing edge-case assertion.",
+          contractDrift: "None",
+          checkedCommands: ["bun test test/locks.test.ts"],
+          findings: [
+            {
+              severity: "blocker",
+              path: "src/scheduler.ts",
+              detail: "Exclusive barrier overlapped unlocked task",
+              acceptanceRef: "m2",
+            },
+          ],
+          reviewedAt: 2000,
+          attempt: 1,
+        },
+      },
+    ],
+    activeBreaker: {
+      id: "breaker-1",
+      reason: "retry-limit",
+      waveIndex: 1,
+      taskId: "worker-a",
+      summary: "Task worker-a exceeded maxTaskRetries.",
+      completedWaves: [0],
+      evidence: ["results/locks.json", "test/locks.test.ts"],
+      options: ["resume", "retry-wave", "rollback-wave", "abort"],
+      createdAt: 3000,
+    },
+  };
+}
+
+it("renders Epic milestones, Phase 0/1/2 Wave DAG, acceptance/verifier verdicts, and hides them on legacy non-epic runs", () => {
+  // Legacy non-epic run renders nothing from EpicWavePanel or CircuitBreakerPanel.
+  const legacy = run();
+  expect(
+    renderToStaticMarkup(
+      <LocaleProvider initial="en">
+        <EpicWavePanel run={legacy} />
+        <CircuitBreakerPanel run={legacy} />
+      </LocaleProvider>,
+    ),
+  ).toBe("");
+
+  const pausedEpic = run({
+    status: "paused",
+    phase: "verifying",
+    epic: epicFixture(),
+  });
+  const en = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkflowLineProgress run={pausedEpic} />
+    </LocaleProvider>,
+  );
+  // Milestones + progress
+  expect(en).toContain("Epic milestones");
+  expect(en).toContain("1 / 2 completed");
+  expect(en).toContain("Foundation contracts");
+  expect(en).toContain("Wave execution");
+  // Phase 0 / Phase 1 / Phase 2 grouping + checkpoint + writeScope
+  expect(en).toContain("Phase 0 · Contract / Skeleton");
+  expect(en).toContain("Phase 1 · Parallel Worktrees");
+  expect(en).toContain("Phase 2 · Serial Integration");
+  expect(en).toContain("refs/cadence/epics/epic-ui/wave-0");
+  expect(en).toContain("src/scheduler.ts");
+  expect(en).toContain("package.json");
+  expect(en).toContain("Scope violations: 1");
+  // Acceptance + spec dispute + Independent Verifier verdict & findings
+  expect(en).toContain("Red baseline");
+  expect(en).toContain("Green criteria");
+  expect(en).toContain("Output assertions");
+  expect(en).toContain("Protected tests (1)");
+  expect(en).toContain("Spec dispute");
+  expect(en).toContain("Independent verifier");
+  expect(en).toContain("changes_requested");
+  expect(en).toContain("Exclusive barrier overlapped unlocked task");
+  // Circuit breaker summary
+  expect(en).toContain("Circuit breaker paused Wave 2");
+  expect(en).toContain("Completed waves preserved");
+  expect(en).toContain("results/locks.json");
+
+  // Chinese localization coverage
+  const zh = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <WorkflowLineProgress run={pausedEpic} />
+    </LocaleProvider>,
+  );
+  expect(zh).toContain("Epic 里程碑");
+  expect(zh).toContain("阶段 0 · 契约与骨架");
+  expect(zh).toContain("阶段 1 · 并行工作树");
+  expect(zh).toContain("阶段 2 · 串行集成");
+  expect(zh).toContain("独立验证者");
+  expect(zh).toContain("需修改");
+  expect(zh).toContain("波次 2 已触发熔断暂停");
+  expect(zh).toContain("重试次数达上限");
+});
+
+it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands from CircuitBreakerPanel and EpicWavePanel", async () => {
+  const pausedEpic = run({
+    status: "paused",
+    phase: "verifying",
+    epic: epicFixture(),
+  });
+  expect(workflowLive(pausedEpic)).toBe(true);
+  const { api, commands } = client(state());
+
+  // Direct helper gate check.
+  expect(
+    await resumeWorkflow(
+      api,
+      pausedEpic,
+      { breakerId: "breaker-1", decision: "resume" },
+      () => false,
+    ),
+  ).toBe("stale");
+  expect(await rollbackWave(api, pausedEpic, 0, () => false)).toBe("stale");
+  expect(commands).toEqual([]);
+
+  // Stateful React confirmation flow for CircuitBreakerPanel, EpicWavePanel & WorkflowLine.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let lineTree!: ReactElement;
+  let breakerTree!: ReactElement;
+  let waveTree!: ReactElement;
+  const changed = vi.fn();
+  const realCanAct = (r: WorkflowRun) =>
+    r.epoch === pausedEpic.epoch && workflowLive(r);
+  function Probe() {
+    lineTree = WorkflowLine({
+      client: api,
+      run: pausedEpic,
+      defaultExpanded: false,
+      canCancelWorkflow: realCanAct,
+      onChanged: changed,
+    });
+    breakerTree = CircuitBreakerPanel({
+      run: pausedEpic,
+      client: api,
+      canAct: realCanAct,
+      onChanged: changed,
+    }) as ReactElement;
+    waveTree = EpicWavePanel({
+      run: pausedEpic,
+      client: api,
+      canAct: realCanAct,
+      onChanged: changed,
+    }) as ReactElement;
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    // Paused WorkflowLine defaults expanded even when defaultExpanded is false,
+    // shows paused breaker status (not a ticking clock), and collapses on first click.
+    const initialLineHtml = renderToStaticMarkup(lineTree);
+    expect(initialLineHtml).toContain('aria-expanded="true"');
+    expect(initialLineHtml).toContain("workflow-line-body");
+    expect(initialLineHtml).toContain("paused · retry-limit");
+    const toggleBtn = hostButtons(lineTree).find(
+      (b) =>
+        (b.props as { className?: string }).className === "workflow-line-open",
+    );
+    if (!toggleBtn) throw new Error("WorkflowLine toggle button missing");
+    await act(async () => (toggleBtn.props as { onClick(): void }).onClick());
+    const collapsedLineHtml = renderToStaticMarkup(lineTree);
+    expect(collapsedLineHtml).toContain('aria-expanded="false"');
+    expect(collapsedLineHtml).not.toContain("workflow-line-body");
+    await act(async () => (toggleBtn.props as { onClick(): void }).onClick());
+    expect(renderToStaticMarkup(lineTree)).toContain('aria-expanded="true"');
+
+    // Step 1: click Resume -> opens confirmation (no command dispatched yet).
+    const resumeBtn = hostButtons(breakerTree).find(
+      (b) =>
+        (b.props as { "data-breaker-decision"?: string })[
+          "data-breaker-decision"
+        ] === "resume",
+    );
+    if (!resumeBtn) throw new Error("Resume button missing");
+    expect((resumeBtn.props as { disabled?: boolean }).disabled).toBe(false);
+    await act(async () => (resumeBtn.props as { onClick(): void }).onClick());
+    expect(commands).toHaveLength(0);
+    // Step 2: click Confirm decision -> dispatches workflow-resume.
+    const confirmBreakerBtn = hostButtons(breakerTree).find((b) =>
+      renderToStaticMarkup(b).includes("Confirm decision"),
+    );
+    if (!confirmBreakerBtn) throw new Error("Confirm decision button missing");
+    await act(async () =>
+      (confirmBreakerBtn.props as { onClick(): Promise<void> }).onClick(),
+    );
+    expect(commands).toEqual([
+      {
+        kind: "workflow-resume",
+        commandId: expect.any(String),
+        epoch: pausedEpic.epoch,
+        runId: pausedEpic.id,
+        breakerId: "breaker-1",
+        decision: "resume",
+      },
+    ]);
+
+    // Step 3: click Rollback to Wave 1 -> opens confirmation (no rollback yet).
+    const rollbackBtn = hostButtons(waveTree).find((b) =>
+      renderToStaticMarkup(b).includes("Rollback to Wave 1"),
+    );
+    if (!rollbackBtn) throw new Error("Rollback button missing");
+    expect((rollbackBtn.props as { disabled?: boolean }).disabled).toBe(false);
+    await act(async () => (rollbackBtn.props as { onClick(): void }).onClick());
+    expect(commands).toHaveLength(1);
+    // Step 4: click Confirm rollback -> dispatches workflow-rollback.
+    const confirmRollbackBtn = hostButtons(waveTree).find((b) =>
+      renderToStaticMarkup(b).includes("Confirm rollback"),
+    );
+    if (!confirmRollbackBtn) throw new Error("Confirm rollback button missing");
+    await act(async () =>
+      (confirmRollbackBtn.props as { onClick(): Promise<void> }).onClick(),
+    );
+    expect(commands).toHaveLength(2);
+    expect(commands[1]).toEqual({
+      kind: "workflow-rollback",
+      commandId: expect.any(String),
+      epoch: pausedEpic.epoch,
+      runId: pausedEpic.id,
+      waveIndex: 0,
+    });
+    expect(changed).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

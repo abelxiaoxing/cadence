@@ -28,6 +28,8 @@ import {
   Deviations,
 } from "../WorkflowEvidence";
 import { CadencePulse } from "./CadencePulse";
+import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
+import { EpicWavePanel } from "./EpicWavePanel";
 import {
   type PatchObservation,
   RecordedPatch,
@@ -46,6 +48,7 @@ import {
   workflowActivity,
   workflowDuration,
   workflowLive,
+  workflowPaused,
 } from "./workflow-helpers";
 import { subagentMembers, workflowProgress } from "./workflow-telemetry";
 
@@ -119,7 +122,8 @@ function workflowStages(
     )
       state = "done";
     else if (run.status === "queued" || index > current) state = "pending";
-    else if (run.status === "unknown") state = "unknown";
+    else if (run.status === "unknown" || run.status === "paused")
+      state = "unknown";
     else state = failed ? "failed" : "current";
     return { key, state };
   });
@@ -521,13 +525,17 @@ export function WorkflowLine({
   const goal = useId();
   const bodyId = useId();
   // Preserve explicit user collapse/expand across live polls while allowing
-  // live runs and the latest settled delivery to default expanded.
+  // live runs, paused circuit-breaker runs, and the latest settled delivery
+  // to default expanded.
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
-  const expanded = userToggled ?? defaultExpanded;
   const live = workflowLive(run);
+  const paused = workflowPaused(run);
+  const running = live && !paused;
+  const initialExpanded = defaultExpanded || paused;
+  const expanded = userToggled ?? initialExpanded;
   const members = useMemo(
-    () => (live ? subagentMembers([run], translator) : []),
-    [live, run, translator],
+    () => (running ? subagentMembers([run], translator) : []),
+    [running, run, translator],
   );
   const progress = useMemo(
     () => (live ? workflowProgress(run) : null),
@@ -545,9 +553,20 @@ export function WorkflowLine({
   const d = run.delivery;
   const unmerged = d?.integration.status === "branch" ? d : undefined;
   const commit = merged(run);
+  const epic = run.epic;
+  const epicTag =
+    paused && epic?.activeBreaker
+      ? tx(epic.activeBreaker.reason)
+      : epic && !running && epic.totalWaves > 0
+        ? t("Wave {current} of {total}", {
+            current: Math.min(epic.currentWave + 1, epic.totalWaves),
+            total: epic.totalWaves,
+          })
+        : "";
   const lead = join([
     unmerged ? branchWarning(unmerged, t) : "",
     tx(run.status),
+    epicTag,
   ]);
   const tail = join([
     commit
@@ -582,13 +601,13 @@ export function WorkflowLine({
           title={
             expanded ? t("Hide workflow progress") : t("Show workflow progress")
           }
-          onClick={() => setUserToggled((shown) => !(shown ?? defaultExpanded))}
+          onClick={() => setUserToggled((shown) => !(shown ?? initialExpanded))}
         >
           <CadencePulse run={run} />
           <span className="workflow-line-goal" id={goal}>
             {run.goal}
           </span>
-          {live ? (
+          {running ? (
             <ElapsedClock at={run.diagnostics?.acceptedAt} run={run} />
           ) : (
             <span
@@ -611,7 +630,7 @@ export function WorkflowLine({
           )}
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
-        {live && members.length > 0 && (
+        {running && members.length > 0 && (
           <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
         )}
         {live && (
@@ -648,9 +667,12 @@ export function WorkflowLine({
         <WorkflowLineProgress
           id={bodyId}
           run={run}
+          client={client}
           reader={reader ?? client}
           workbenchStream={workbenchStream}
+          canCancelWorkflow={canCancelWorkflow}
           onDiscuss={onDiscuss}
+          onChanged={onChanged}
           record={record}
           onOpenStep={onOpenStep}
         />
@@ -663,31 +685,50 @@ export function WorkflowLine({
  * interactive timeline with context-filled subagent rows, and lazy metadata. */
 export function WorkflowLineProgress({
   run,
+  client,
   reader,
   workbenchStream,
+  canCancelWorkflow,
   now,
   id,
   record,
   onOpenStep,
   onDiscuss,
+  onChanged,
 }: {
   run: WorkflowRun;
+  client?: ServiceClient;
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
+  canCancelWorkflow?: CanCancelWorkflow;
   now?: number;
   id?: string;
   record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
+  onChanged?(): void;
 }) {
   const { t, tx } = useT();
   const live = workflowLive(run);
   return (
     <div className="workflow-line-body" id={id}>
       {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
-      {live && run.notice && (
+      {live && run.notice && !run.epic?.activeBreaker && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
+      <CircuitBreakerPanel
+        run={run}
+        client={client}
+        canAct={canCancelWorkflow}
+        onChanged={onChanged}
+      />
+      <EpicWavePanel
+        run={run}
+        client={client}
+        canAct={canCancelWorkflow}
+        onChanged={onChanged}
+        onOpenStep={onOpenStep}
+      />
       {!!run.deviations?.length && <Deviations run={run} />}
       {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
       <AssignmentBoard

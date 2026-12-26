@@ -1,5 +1,6 @@
 /** Shared workflow run helpers, placement, windowing, and stop-request hook. */
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CircuitBreakerDecision } from "../../../../../src/service/contracts/epic.ts";
 import type {
   DeliveryObservation,
   WorkflowRun,
@@ -9,8 +10,9 @@ import type { Translator } from "../../../i18n/locale";
 
 export type CanCancelWorkflow = (run: WorkflowRun) => boolean;
 
-const LIVE = ["queued", "running"];
+const LIVE = ["queued", "running", "paused"];
 export const workflowLive = (run: WorkflowRun) => LIVE.includes(run.status);
+export const workflowPaused = (run: WorkflowRun) => run.status === "paused";
 
 /** When the owner accepted a run (its own clock); older records carry only
  * their first child's creation, and some nothing at all. */
@@ -29,6 +31,7 @@ export function workflowStartedAt(run: WorkflowRun): number | null {
 /** A live run's status word: what it is doing now. */
 export function workflowActivity(run: WorkflowRun): string {
   if (run.status === "queued") return "queued";
+  if (run.status === "paused") return "paused";
   return run.phase === "research" ? "researching" : run.phase;
 }
 
@@ -164,6 +167,49 @@ export async function cancelWorkflow(
     commandId: crypto.randomUUID(),
     epoch: run.epoch,
     runId: run.id,
+  });
+  return reply.kind === "error" ? reply.error.code : "";
+}
+
+/** Dispatch a confirmed circuit-breaker decision (`workflow-resume`). */
+export async function resumeWorkflow(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  run: WorkflowRun,
+  params: {
+    breakerId: string;
+    decision: CircuitBreakerDecision;
+    note?: string;
+  },
+  canAct?: CanCancelWorkflow,
+): Promise<string> {
+  if (canAct && !canAct(run)) return "stale";
+  const trimmedNote = params.note?.trim();
+  const reply = await client.workbenchCommand({
+    kind: "workflow-resume",
+    commandId: crypto.randomUUID(),
+    epoch: run.epoch,
+    runId: run.id,
+    breakerId: params.breakerId,
+    decision: params.decision,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+  });
+  return reply.kind === "error" ? reply.error.code : "";
+}
+
+/** Dispatch a confirmed per-wave checkpoint rollback (`workflow-rollback`). */
+export async function rollbackWave(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  run: WorkflowRun,
+  waveIndex: number,
+  canAct?: CanCancelWorkflow,
+): Promise<string> {
+  if (canAct && !canAct(run)) return "stale";
+  const reply = await client.workbenchCommand({
+    kind: "workflow-rollback",
+    commandId: crypto.randomUUID(),
+    epoch: run.epoch,
+    runId: run.id,
+    waveIndex,
   });
   return reply.kind === "error" ? reply.error.code : "";
 }

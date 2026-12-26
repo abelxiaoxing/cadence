@@ -20,6 +20,8 @@ import {
   Deviations,
 } from "../WorkflowEvidence";
 import { RoleEditor, RoleSummary } from "../WorkflowRoleModels";
+import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
+import { EpicWavePanel } from "./EpicWavePanel";
 import {
   RunTimeline,
   useStepPages,
@@ -30,6 +32,7 @@ import {
   type CanCancelWorkflow,
   useWorkflowStop,
   workflowLive,
+  workflowPaused,
 } from "./workflow-helpers";
 
 export { WorkflowAttemptSummary };
@@ -96,14 +99,16 @@ function WorkflowCardView({
     run && agreement ? { kind: "workflow-agreement", id } : null,
   );
   const active = run && workflowLive(run);
+  const paused = run && workflowPaused(run);
+  const handleChanged = () => {
+    page.refresh();
+    onChanged?.();
+  };
   const { busy, error, stop } = useWorkflowStop(
     client,
     run,
     canCancelWorkflow,
-    () => {
-      page.refresh();
-      onChanged?.();
-    },
+    handleChanged,
   );
 
   return (
@@ -124,11 +129,38 @@ function WorkflowCardView({
       )}
       {/* What the delivery could not meet leads the view, before anything
           that reads as an ordinary outcome. */}
+      {!embedded && run && (
+        <CircuitBreakerPanel
+          run={run}
+          client={client}
+          canAct={canCancelWorkflow}
+          onChanged={handleChanged}
+        />
+      )}
+      {!embedded && run && (
+        <EpicWavePanel
+          run={run}
+          client={client}
+          canAct={canCancelWorkflow}
+          onChanged={handleChanged}
+          onOpenStep={
+            onOpenAgent &&
+            ((step) =>
+              onOpenAgent({
+                runId: id,
+                stepId: step.id,
+                label: workflowAgentLabel(step.id),
+              }))
+          }
+        />
+      )}
       {!embedded && run && <Deviations run={run} />}
       {!embedded && run && !active && <WorkflowOutcome run={run} />}
-      {run?.notice && ((!embedded && active) || run.status === "completed") && (
-        <p>{run.notice}</p>
-      )}
+      {run?.notice &&
+        !run.epic?.activeBreaker &&
+        ((!embedded && active) || run.status === "completed") && (
+          <p>{run.notice}</p>
+        )}
       {run?.execution && (
         <details
           onToggle={(event) => showEnvironment(event.currentTarget.open)}
@@ -174,6 +206,7 @@ function WorkflowCardView({
         </details>
       )}
       {active &&
+        !paused &&
         canCancelWorkflow?.(run) &&
         !page.error &&
         (!viewer || viewer.current()) && (
