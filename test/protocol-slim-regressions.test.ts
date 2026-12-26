@@ -1537,4 +1537,114 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
       investigation: expect.any(String),
     });
   });
+
+  it("normalizes compact continuations with string checks and default installs placeholders while preserving security refusals", () => {
+    const sourceId = randomUUID();
+    const continuableSchema = deliverParameters({ continuable: true });
+    const throughPiAndContract = (input: unknown) =>
+      workflowProposalInput(
+        validateToolArguments(
+          {
+            name: "cadence_deliver",
+            description: "",
+            parameters: continuableSchema,
+          },
+          {
+            type: "toolCall",
+            id: "compact-cont",
+            name: "cadence_deliver",
+            arguments: JSON.parse(
+              JSON.stringify(normalizeDeliverArguments(input)),
+            ),
+          },
+        ),
+      );
+
+    // 1. Bare string checks on a compact continuation convert cleanly to structured checks.
+    const withStringCheck = throughPiAndContract({
+      continueFrom: sourceId,
+      checks: ["bun test"],
+    });
+    expect(withStringCheck).toEqual({
+      continueFrom: sourceId,
+      checks: [{ name: "bun-test", command: "bun test", tier: "fast" }],
+    });
+
+    // Stringified JSON array + mixed structured check + collision-free derived naming
+    const mixedChecks = throughPiAndContract({
+      continueFrom: sourceId,
+      checks:
+        '["bun test", "{\\"name\\":\\"bun-test\\",\\"command\\":\\"bun test --other\\",\\"tier\\":\\"integration\\"}"]',
+    });
+    expect(mixedChecks).toEqual({
+      continueFrom: sourceId,
+      checks: [
+        { name: "bun-test-2", command: "bun test", tier: "fast" },
+        {
+          name: "bun-test",
+          command: "bun test --other",
+          tier: "integration",
+        },
+      ],
+    });
+
+    // Nameless structured check + matching string check also stay collision-free.
+    const namelessAndString = throughPiAndContract({
+      continueFrom: sourceId,
+      checks: [{ command: "bun test" }, "bun test"],
+    });
+    expect(namelessAndString).toEqual({
+      continueFrom: sourceId,
+      checks: [
+        { name: "bun-test-2", command: "bun test" },
+        { name: "bun-test", command: "bun test", tier: "fast" },
+      ],
+    });
+
+    // 2. Empty/default placeholders across optional slim fields (including installs: false) are cleanly stripped.
+    const placeholderPayload = {
+      continueFrom: sourceId,
+      goal: "",
+      spec: "",
+      delivery: "",
+      installs: false,
+      limits: {},
+      checks: [],
+    };
+    expect(normalizeDeliverArguments(placeholderPayload)).toEqual({
+      continueFrom: sourceId,
+    });
+    expect(throughPiAndContract(placeholderPayload)).toEqual({
+      continueFrom: sourceId,
+    });
+    expect(
+      throughPiAndContract({
+        continueFrom: sourceId,
+        goal: false,
+        spec: '""',
+        delivery: "local-merge",
+        installs: false,
+        limits: [],
+        checks: false,
+      }),
+    ).toEqual({ continueFrom: sourceId });
+
+    // 3. Security boundaries & semantic errors stay strictly rejected on compact continuations.
+    expect(() =>
+      throughPiAndContract({ continueFrom: sourceId, installs: true }),
+    ).toThrow(/installs/);
+    expect(() =>
+      normalizeDeliverArguments({ continueFrom: sourceId, installs: "true" }),
+    ).toThrow("installs: must be true or false");
+    expect(() =>
+      normalizeDeliverArguments({ continueFrom: sourceId, installs: "false" }),
+    ).toThrow("installs: must be true or false");
+    expect(() =>
+      throughPiAndContract({
+        continueFrom: sourceId,
+        delivery: "working-copy",
+        installs: false,
+      }),
+    ).toThrow("local-merge");
+  });
 });

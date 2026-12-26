@@ -435,15 +435,15 @@ export function normalizeDeliverArguments(
   // spec
   if (Object.hasOwn(raw, "spec")) {
     const v = raw.spec;
-    if (
-      v === undefined ||
-      v === null ||
-      v === false ||
-      (v === "" && (out.continueFrom || typeof raw.design === "string"))
-    ) {
+    if (v === undefined || v === null || v === false) {
       // omitted placeholder
     } else if (typeof v === "string") {
-      out.spec = unwrapQuotedString(v);
+      const unwrapped = unwrapQuotedString(v);
+      if (
+        unwrapped !== "" ||
+        (!out.continueFrom && typeof raw.design !== "string")
+      )
+        out.spec = unwrapped;
     } else {
       fail("spec", "must be text");
     }
@@ -722,6 +722,43 @@ export function normalizeDeliverArguments(
     if (typeof out.decisions === "string" && out.decisions.trim())
       parts.push(`## Non-Goals\n${out.decisions.trim()}`);
     out.spec = clipUtf8(parts.join("\n\n"), 32768);
+  }
+
+  // Compact continuations (`{ continueFrom, checks? }`) enter
+  // `decodeContinuationInput`, which requires structured check objects and
+  // rejects extra fields like default `installs: false` placeholders.
+  const isCompactContinuation =
+    typeof out.continueFrom === "string" &&
+    out.goal === undefined &&
+    out.spec === undefined &&
+    out.design === undefined;
+  if (isCompactContinuation) {
+    if (out.installs === false) delete out.installs;
+    if (
+      Array.isArray(out.checks) &&
+      out.checks.some((entry) => typeof entry === "string")
+    ) {
+      const used = new Set<string>();
+      for (const entry of out.checks) {
+        if (
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof (entry as Record<string, unknown>).name === "string" &&
+          ((entry as Record<string, unknown>).name as string).trim()
+        ) {
+          used.add(((entry as Record<string, unknown>).name as string).trim());
+        }
+      }
+      out.checks = out.checks.map((entry, i) => {
+        if (typeof entry !== "string") return entry;
+        const command = entry.trim();
+        return {
+          name: deriveCheckName(command, i, used),
+          command,
+          tier: "fast",
+        };
+      });
+    }
   }
 
   return out;
