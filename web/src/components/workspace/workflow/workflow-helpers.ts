@@ -35,12 +35,13 @@ export function workflowActivity(run: WorkflowRun): string {
 /** Where each workflow line goes: after the newest turn shown that began
  * before the run, or ahead of every turn when none did and no earlier turn is
  * left to read (it waits while one is). An undated run ends the transcript,
- * and nothing is placed before any turn is read. Workflows belong to the
- * conversation, not to a branch: on any branch a line goes where its time falls. */
+ * and settled runs wait until a turn is read. Without a dock, keep active
+ * controls available even while their turn is outside the loaded window. */
 export function placeWorkflows(
   turns: readonly { header: { id: string; at: number } }[],
   runs: Iterable<WorkflowRun>,
   earlier: boolean,
+  inlineLive = false,
 ): {
   start: WorkflowRun[];
   after: ReadonlyMap<string, WorkflowRun[]>;
@@ -49,7 +50,12 @@ export function placeWorkflows(
   const start: WorkflowRun[] = [],
     end: WorkflowRun[] = [];
   const after = new Map<string, WorkflowRun[]>();
-  if (!turns.length) return { start, after, end };
+  if (!turns.length) {
+    if (inlineLive) {
+      for (const run of runs) if (workflowLive(run)) end.push(run);
+    }
+    return { start, after, end };
+  }
   const dated = turns.filter((turn) => turn.header.at > 0);
   const begin = (run: WorkflowRun) =>
     workflowStartedAt(run) ?? Number.MAX_SAFE_INTEGER;
@@ -64,6 +70,7 @@ export function placeWorkflows(
         run,
       ]);
     else if (!earlier) start.push(run);
+    else if (inlineLive && workflowLive(run)) end.push(run);
   }
   return { start, after, end };
 }

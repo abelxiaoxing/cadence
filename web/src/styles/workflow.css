@@ -379,10 +379,20 @@ button.workflow-parallel-card:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.workflow-line-actions {
-  display: flex;
-  gap: 8px;
-  margin: 0;
+.workflow-record {
+  min-width: 0;
+  border-top: 1px solid var(--border-soft);
+  margin-top: 5px;
+}
+.workflow-record-toggle {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+}
+.workflow-record-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 .workflow-line-stop {
   min-height: 44px;
@@ -724,9 +734,9 @@ button.workflow-parallel-card:hover {
   border-top: 1px solid var(--border-soft);
   overflow-wrap: anywhere;
 }
-.workflow-agent .workflow-card {
-  max-width: var(--reading-width);
-  margin: 0 auto;
+.workflow-record .workflow-card {
+  padding: 0 4px;
+  background: transparent;
 }
 
 /* ---- Shared Pi session branches: header controls, the inspector's Branches

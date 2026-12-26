@@ -61,6 +61,7 @@ import {
   dockedResearch,
 } from "./execution-deck-helpers";
 import { WorkflowStop } from "./workflow/WorkflowLine";
+import { placeWorkflows } from "./workflow/workflow-helpers";
 
 export type { ChatSummary };
 export {
@@ -316,8 +317,8 @@ export function ChatWorkspace({
   });
 
   const deckRuns = useMemo(
-    () => conversationDeckRuns(wf.flows.runs.values()),
-    [wf.flows.runs],
+    () => (mobile ? undefined : conversationDeckRuns(wf.flows.runs.values())),
+    [mobile, wf.flows.runs],
   );
   const presence = useChatPresence({
     id,
@@ -333,7 +334,7 @@ export function ChatWorkspace({
     activeWorkflowIds,
     runs: wf.runs,
     liveWorkflow: wf.liveWorkflow,
-    workflowClock: deckRuns.length === 1 && deckStartedAt(deckRuns[0]) != null,
+    workflowClock: deckRuns?.length === 1 && deckStartedAt(deckRuns[0]) != null,
     flowsError: wf.flows.error,
     flowsRefresh: wf.flows.refresh,
     canPrepareOnly,
@@ -681,20 +682,46 @@ export function ChatWorkspace({
     setJump: scrollState.setJump,
   });
 
-  const dockedRun = dockedResearch(deckRuns);
+  const dockedRun = deckRuns && dockedResearch(deckRuns);
+  const placed = useMemo(
+    () =>
+      placeWorkflows(
+        conversation.turns,
+        wf.flows.runs.values(),
+        conversation.earlier,
+        mobile,
+      ),
+    [conversation.turns, wf.flows.runs, conversation.earlier, mobile],
+  );
+  const record = useMemo(
+    () => ({
+      client,
+      reader: runReader,
+      viewer,
+      workbenchStream,
+      canCancelWorkflow,
+      onChanged: onWorkflowChanged,
+    }),
+    [
+      client,
+      runReader,
+      viewer,
+      workbenchStream,
+      canCancelWorkflow,
+      onWorkflowChanged,
+    ],
+  );
   const history = useTranscriptRows({
     onDiscuss,
-    client,
+    record,
     count: conversation.count,
     rows: scrollState.rows,
     lazy: scrollState.lazy,
     scrollRef: scrollState.scroll,
-    placed: wf.placed,
+    placed,
     dockedRun,
-    latestSettledDeliveryId: wf.latestSettledDeliveryId,
-    canCancelWorkflow,
+    latestSettledDeliveryId: mobile ? undefined : wf.latestSettledDeliveryId,
     onOpenAgent,
-    onWorkflowChanged,
     designSlot: wf.designSlot,
     designLine,
     versions: branching.versions,
@@ -714,7 +741,9 @@ export function ChatWorkspace({
 
   const routine = routineSend || sendState.busy;
   const gitLocation =
-    available && contextKnown && context ? { id, cwd: context.cwd } : null;
+    !mobile && available && contextKnown && context
+      ? { id, cwd: context.cwd }
+      : null;
   const git = useWorkspaceGit(client, gitLocation);
   const composerProps: Omit<ChatComposerProps, "anchor" | "workspace"> = {
     flow: sendCtrl.flow,
@@ -965,21 +994,25 @@ export function ChatWorkspace({
         activeQuestion={branching.activeQuestion}
         onJump={branching.jumpTo}
       />
-      <ExecutionDeck
-        client={client}
-        runs={deckRuns}
-        onOpenAgent={onOpenAgent}
-        stop={
-          dockedRun && (
-            <WorkflowStop
-              client={client}
-              run={dockedRun}
-              canCancelWorkflow={canCancelWorkflow}
-              onChanged={onWorkflowChanged}
-            />
-          )
-        }
-      />
+      {deckRuns && (
+        <ExecutionDeck
+          client={runReader ?? client}
+          runs={deckRuns}
+          context={readers.usage}
+          record={record}
+          onOpenAgent={onOpenAgent}
+          stop={
+            dockedRun && (
+              <WorkflowStop
+                client={client}
+                run={dockedRun}
+                canCancelWorkflow={canCancelWorkflow}
+                onChanged={onWorkflowChanged}
+              />
+            )
+          }
+        />
+      )}
       <ChatComposerDock
         t={t}
         centerEntry={presence.centerEntry}

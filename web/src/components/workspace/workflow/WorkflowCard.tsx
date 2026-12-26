@@ -1,5 +1,4 @@
-/** Standalone full workflow detail card, step paging, attempt summary, and
- * step heading components. */
+/** Inline workflow record with step paging, checks and runtime diagnostics. */
 import {
   memo,
   useEffect,
@@ -41,7 +40,9 @@ import {
   workflowLive,
 } from "./workflow-helpers";
 
-type WorkflowCardProps = {
+export type WorkflowCardProps = {
+  /** An enclosing progress summary already owns the heading, outcome and Stop. */
+  embedded?: boolean;
   viewer?: ViewerTicket;
   reader?: RunReader;
   client: ServiceClient;
@@ -69,6 +70,7 @@ export function WorkflowCard(props: WorkflowCardProps) {
 }
 
 function WorkflowCardView({
+  embedded,
   client,
   reader = client,
   viewer,
@@ -130,6 +132,22 @@ function WorkflowCardView({
   useLayoutEffect(() => {
     retained.current = epoch ? { reader, epoch, steps, cursor } : null;
   }, [reader, epoch, steps, cursor]);
+  // Reveal the freshly mounted steps inside the floating list, not by
+  // scrolling the conversation or moving focus away from the disclosure.
+  const card = useRef<HTMLElement>(null);
+  const loaded = !!run;
+  useLayoutEffect(() => {
+    const list = loaded && card.current?.closest<HTMLElement>(".deck-details");
+    if (!list || !card.current) return;
+    const heading = list.querySelector(".deck-heading");
+    const button = card.current.closest(".workflow-record");
+    if (heading && button)
+      list.scrollTop += Math.max(
+        0,
+        button.getBoundingClientRect().top -
+          heading.getBoundingClientRect().bottom,
+      );
+  }, [loaded]);
   const rows = useRef(new Map<string, HTMLLIElement>());
   const prepend = useRef<{
     el: HTMLElement;
@@ -220,11 +238,17 @@ function WorkflowCardView({
     node.scrollIntoView?.({ block: "center" });
   }, [visibleSteps]);
   return (
-    <article className="workflow-card" aria-label={t("Workflow progress")}>
-      <header>
-        <strong>{run?.goal ?? t("Reading workflow…")}</strong>
-        {run && <WorkflowRunState run={run} />}
-      </header>
+    <article
+      ref={card}
+      className="workflow-card"
+      aria-label={t("Workflow progress")}
+    >
+      {(!embedded || !run) && (
+        <header>
+          <strong>{run?.goal ?? t("Reading workflow…")}</strong>
+          {run && <WorkflowRunState run={run} />}
+        </header>
+      )}
       {(page.error || history.error || error) && (
         <p role="alert">
           {describeError(t, error || page.error || history.error || "")}
@@ -232,9 +256,9 @@ function WorkflowCardView({
       )}
       {/* What the delivery could not meet leads the view, before anything
           that reads as an ordinary outcome. */}
-      {run && <Deviations run={run} />}
-      {run && !active && <WorkflowOutcome run={run} />}
-      {run?.notice && (active || run.status === "completed") && (
+      {!embedded && run && <Deviations run={run} />}
+      {!embedded && run && !active && <WorkflowOutcome run={run} />}
+      {run?.notice && ((!embedded && active) || run.status === "completed") && (
         <p>{run.notice}</p>
       )}
       {run?.execution && (
@@ -408,7 +432,9 @@ function WorkflowCardView({
                 disabled={history.loading}
                 onClick={() => {
                   const el = rows.current.get(steps[0]?.id);
-                  const pane = el?.closest<HTMLElement>(".chat-messages");
+                  const pane = el?.closest<HTMLElement>(
+                    ".deck-details, .chat-messages, .history-run .workflow-card",
+                  );
                   if (el && pane)
                     prepend.current = {
                       el,
@@ -563,8 +589,8 @@ function WorkflowCardView({
           </ol>
         </>
       )}
-      {active && busy && <p role="status">{t("Stopping…")}</p>}
-      {active && (
+      {!embedded && active && busy && <p role="status">{t("Stopping…")}</p>}
+      {!embedded && active && (
         <button
           type="button"
           className="danger"

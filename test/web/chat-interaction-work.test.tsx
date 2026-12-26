@@ -12,6 +12,7 @@ import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract";
 import * as messages from "../../src/worker-public.ts";
+import { LazyWorkflowCard } from "../../web/src/app/lazy-views";
 import {
   LIVE_MS,
   type LoadedTurn,
@@ -25,8 +26,8 @@ import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace"
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
-import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
 import { WorkflowLine } from "../../web/src/components/workspace/WorkflowPanel";
+import { WorkflowRecord } from "../../web/src/components/workspace/workflow/WorkflowRecord";
 import * as calendar from "../../web/src/navigation/time-groups";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import {
@@ -507,6 +508,7 @@ function workspace(count: number, first = 0, live = false) {
     attachmentVersion: 1,
   };
   const props = {
+    mobile: false,
     canCancelWorkflow: (_run: WorkflowRun) => false,
     onOpenAgent: vi.fn(),
   };
@@ -1080,21 +1082,18 @@ function verifyUpdates(f: ReturnType<typeof workspace>, size: number) {
   props.canCancelWorkflow = (current) => current === run;
   f.draw();
   expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
-  const prior = props.onOpenAgent;
-  props.onOpenAgent = vi.fn();
-  f.draw();
   f.fire(line.one(".workflow-line-open"), "click");
-  f.fire(line.one(".workflow-line-actions").one("button"), "click");
-  expect(prior).not.toHaveBeenCalled();
-  expect(props.onOpenAgent).toHaveBeenCalledWith({
-    runId: run.id,
-    stepId: null,
-    label: run.goal,
-  });
+  expect(line.one(".workflow-line-body").textContent).toContain(
+    "Current activity",
+  );
+  expect(
+    line.one(".workflow-record-toggle").getAttribute("aria-expanded"),
+  ).toBe("false");
+  expect(props.onOpenAgent).not.toHaveBeenCalled();
 }
 
 it("keeps running research in the deck once, with exact-run actions and a settled history row", async () => {
-  const f = workspace(2);
+  const f = workspace(10);
   const run: WorkflowRun = {
     id: crypto.randomUUID(),
     epoch: crypto.randomUUID(),
@@ -1132,12 +1131,24 @@ it("keeps running research in the deck once, with exact-run actions and a settle
       "4",
     ]);
     expect(deck.all(".deck-details")).toHaveLength(0);
-    f.fire(deck.one(".deck-goal"), "click");
-    expect(f.props.onOpenAgent).toHaveBeenCalledWith({
-      runId: run.id,
-      stepId: null,
-      label: run.goal,
-    });
+    const goal = deck.one(".deck-goal");
+    const originalPane = f.pane();
+    f.edit("Keep this draft");
+    f.scroll(120);
+    f.fire(goal, "click");
+    const details = deck.one(".deck-details");
+    expect(details.textContent).toContain(run.goal);
+    expect(details.textContent).toContain("researching");
+    expect(details.all(".deck-row-open")).toHaveLength(4);
+    expect(details.all(".workflow-timeline")).toHaveLength(0);
+    expect(goal.getAttribute("aria-controls")).toBe(details.getAttribute("id"));
+    expect(deck.one(".deck-toggle").getAttribute("aria-expanded")).toBe("true");
+    f.fire(goal, "click");
+    expect(deck.all(".deck-details")).toHaveLength(0);
+    expect(f.pane()).toBe(originalPane);
+    expect(f.pane().scrollTop).toBe(120);
+    expect(f.textarea().value).toBe("Keep this draft");
+    expect(f.props.onOpenAgent).not.toHaveBeenCalled();
     f.fire(deck.all(".deck-shortcut")[1], "click");
     expect(f.props.onOpenAgent).toHaveBeenLastCalledWith({
       runId: run.id,
@@ -1185,7 +1196,12 @@ it("keeps running research in the deck once, with exact-run actions and a settle
 
     const other = { ...run, id: crypto.randomUUID(), goal: "Another question" };
     show(run, other);
-    expect(deck.all(".deck-goal")).toHaveLength(0);
+    f.fire(deck.one(".deck-goal"), "click");
+    expect(
+      deck.all(".deck-run-header").map((el) => el.one("strong").textContent),
+    ).toEqual([run.goal, other.goal]);
+    f.fire(deck.one(".deck-goal"), "click");
+    expect(f.props.onOpenAgent).toHaveBeenCalledTimes(2);
     expect(
       f
         .pane()
@@ -1237,6 +1253,76 @@ it("keeps running research in the deck once, with exact-run actions and a settle
     expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
     f.fire(line.one(".workflow-line-open"), "click");
     expect(line.all(".workflow-parallel-card")).toHaveLength(4);
+  } finally {
+    f.close();
+  }
+});
+
+it("keeps the phone's workflow and Stop in the conversation across layout switches", async () => {
+  const f = workspace(10);
+  const run: WorkflowRun = {
+    id: crypto.randomUUID(),
+    epoch: crypto.randomUUID(),
+    goal: "Inspect the mobile workspace",
+    phase: "research",
+    status: "running",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    steps: [1, 2].map((n) => ({
+      id: `research-${n}`,
+      childRunId: crypto.randomUUID(),
+      kind: "research",
+      status: "running",
+      text: "",
+      exitCode: null,
+      truncated: false,
+      live: { toolCount: 1, contextTokens: 32, contextWindow: 100 },
+    })),
+  };
+  try {
+    source.runs = new Map([[run.id, run]]);
+    f.conversation.runs = [run.id];
+    f.props.canCancelWorkflow = (target) => target === run;
+    f.draw();
+    f.edit("Keep my draft");
+    f.fire(f.container.one(".deck-goal"), "click");
+    expect(f.container.all(".deck-details")).toHaveLength(1);
+    f.props.mobile = true;
+    f.draw();
+    expect(f.container.all(".execution-deck")).toHaveLength(0);
+    const line = f.pane().one(".workflow-line");
+    expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
+    expect(line.all(".workflow-line-body")).toHaveLength(0);
+    expect(line.all(".workflow-parallel-card")).toHaveLength(0);
+    f.fire(line.one(".workflow-line-open"), "click");
+    expect(line.all(".workflow-parallel-card")).toHaveLength(2);
+    expect(f.props.onOpenAgent).not.toHaveBeenCalled();
+    f.fire(line.one(".workflow-line-open"), "click");
+    const command = vi
+      .spyOn(f.client, "workbenchCommand")
+      .mockResolvedValue({ kind: "error", error: publicError("conflict") });
+    f.fire(line.one(".workflow-line-stop"), "click");
+    await act(async () => {
+      await command.mock.results[0].value;
+    });
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: "workflow-cancel",
+      runId: run.id,
+      epoch: run.epoch,
+      commandId: expect.any(String),
+    });
+    expect(line.one(".workflow-line-reason").textContent).toBe(
+      "Another operation is in progress.",
+    );
+    f.props.mobile = false;
+    f.draw();
+    expect(f.container.one(".deck-goal").textContent).toBe(run.goal);
+    expect(
+      f.container.all(".deck-percent").map((el) => el.textContent),
+    ).toEqual(["32%", "32%"]);
+    expect(f.pane().all(".workflow-line")).toHaveLength(0);
+    expect(f.textarea().value).toBe("Keep my draft");
   } finally {
     f.close();
   }
@@ -2057,7 +2143,13 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
     const current = list.runs.get(run.id);
     if (!current) return null;
     publications.push(current);
-    return <WorkflowLine client={f.client} run={current} onOpen={source.no} />;
+    return (
+      <WorkflowLine
+        client={f.client}
+        run={current}
+        record={<WorkflowRecord client={f.client} id={run.id} />}
+      />
+    );
   }
   const advance = async (ms: number) => {
     await act(async () => {
@@ -2066,18 +2158,12 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
   };
   built.markdown = 0;
   try {
+    await LazyWorkflowCard.preload();
     await act(async () =>
       f.root.render(
-        <>
+        <div className="chat-messages">
           <Chat />
-          <WorkflowAgentView
-            client={f.client}
-            agent={{ runId: run.id, stepId: null, label: run.goal }}
-            backLabel="Back"
-            onBack={source.no}
-            onOpenAgent={source.no}
-          />
-        </>,
+        </div>,
       ),
     );
     await advance(3000);
@@ -2085,14 +2171,18 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
     await act(async () => release());
     f.frame();
     const pane = f.pane();
-    expect(pane.scrollTop).toBe(0);
+    pane.scrollTop = 121;
+    f.fire(pane.one(".workflow-line-open"), "click");
+    expect(pane.all(".workflow-step-toggle")).toHaveLength(0);
+    f.fire(pane.one(".workflow-record-toggle"), "click");
+    expect(pane.scrollTop).toBe(121);
+    expect(reads).toHaveBeenCalledTimes(1);
     expect(pane.all(".workflow-step-toggle")).toHaveLength(128);
     expect(built.markdown).toBe(0);
     expect(pane.textContent).not.toContain("Body number");
     f.fire(pane.all(".workflow-step-toggle")[0], "click");
     expect(built.markdown).toBe(1);
     expect(pane.textContent).toContain("Body number 0");
-    f.fire(f.container.one(".workflow-line-open"), "click");
     const counts = () => [
       built.timelines,
       built.progress,
@@ -2108,7 +2198,6 @@ it("shares chat, execution and viewer latest reads; folds 128 bodies and isolate
     expect(reads).toHaveBeenCalledTimes(3);
     expect(clock.textContent).not.toBe(previous);
     expect(counts()).toEqual(initial);
-    pane.scrollTop = 121;
     run.steps[0].text = "New! number 0";
     await advance(1000);
     expect(pane.scrollTop).toBe(121);

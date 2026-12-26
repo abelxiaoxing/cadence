@@ -42,6 +42,11 @@ export const LazyProjectPicker = lazyComponent(() =>
 export const LazyServiceDialog = lazyComponent(() =>
   import("../components/workspace/ServiceDialog").then((m) => m.ServiceDialog),
 );
+export const LazyWorkflowCard = lazyComponent(() =>
+  import("../components/workspace/WorkflowAgentView").then(
+    (m) => m.WorkflowCard,
+  ),
+);
 export const LazyWorkflowAgentView = lazyComponent(() =>
   import("../components/workspace/WorkflowAgentView").then(
     (m) => m.WorkflowAgentView,

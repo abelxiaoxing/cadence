@@ -424,8 +424,8 @@
   margin: 0 8px;
   padding: 2px 2px 6px 4px;
 }
-.composer-options {
-  display: contents;
+.composer-mobile-sep {
+  display: none;
 }
 .model-popover-backdrop {
   display: none;

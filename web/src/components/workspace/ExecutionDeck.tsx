@@ -1,5 +1,6 @@
 /** Single-line workflow controls; detailed activity only mounts on request. */
 import {
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -23,6 +24,11 @@ import {
 import type { ChatTurn } from "../../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import {
+  type ContextUsage,
+  contextPercent,
+  formatTokens,
+} from "../../client/context-usage";
 import { useWorkbench } from "../../client/use-workbench";
 import { useT } from "../../i18n/locale";
 import { formatElapsed } from "../../layout/StatusItem";
@@ -32,9 +38,13 @@ import {
   type DeckMember,
   deckElapsedMs,
   peekTarget,
-  runPlan,
   subagentMembers,
 } from "./execution-deck-helpers";
+import { WorkflowStages } from "./workflow/WorkflowLine";
+import {
+  WorkflowRecord,
+  type WorkflowRecordAccess,
+} from "./workflow/WorkflowRecord";
 import { workflowActivity, workflowLive } from "./workflow/workflow-helpers";
 
 export { ReadOnlyAgentComposer } from "./ReadOnlyAgentComposer";
@@ -149,9 +159,44 @@ interface ExecutionDeckProps {
   client: Pick<ServiceClient, "workbenchRead">;
   runs: readonly WorkflowRun[];
   stop?: ReactNode;
+  context?: ContextUsage;
+  record?: WorkflowRecordAccess;
   viewingAgent?: Pick<WorkflowAgent, "runId" | "stepId">;
   onOpenAgent?(agent: WorkflowAgent): void;
   onBackToMain?(): void;
+}
+
+function ContextStrip({
+  tokens,
+  window,
+}: {
+  tokens?: number | null;
+  window?: number | null;
+}) {
+  const { t } = useT();
+  if (tokens == null || !window) return null;
+  const percent = contextPercent(tokens, window);
+  const size = formatTokens(window);
+  const description = t("Context {used} / {window} · {percent}%", {
+    used: formatTokens(tokens),
+    window: size,
+    percent,
+  });
+  return (
+    <div className="deck-hairline" title={description}>
+      <span>{percent}%</span>
+      <meter
+        min={0}
+        max={window}
+        value={Math.min(tokens, window)}
+        aria-label={t("Context window in use")}
+        aria-valuetext={description}
+      >
+        {description}
+      </meter>
+      <span>{size}</span>
+    </div>
+  );
 }
 
 function DeckClock({ run }: { run: WorkflowRun }) {
@@ -172,13 +217,14 @@ function DeckDetails({
   open,
   close,
   viewingAgent,
-}: Pick<ExecutionDeckProps, "client" | "runs" | "viewingAgent"> & {
+  record,
+}: Pick<ExecutionDeckProps, "client" | "runs" | "viewingAgent" | "record"> & {
   id: string;
   members: readonly DeckMember[];
   open(agent: WorkflowAgent): void;
   close(): void;
 }) {
-  const { t } = useT();
+  const { t, tx } = useT();
   const [peek, setPeek] = useState<string>();
   const panel = useRef<HTMLElement>(null);
   // A tall draft or the soft keyboard can leave less than half a viewport
@@ -199,19 +245,15 @@ function DeckDetails({
     return () => observer.disconnect();
   }, []);
   const now = useNow(runs.some(workflowLive));
-  const groups = useMemo(() => {
+  const byRun = useMemo(() => {
     const byRun = new Map<WorkflowRun, DeckMember[]>();
     for (const member of members) {
       const group = byRun.get(member.run);
       if (group) group.push(member);
       else byRun.set(member.run, [member]);
     }
-    return runs.map((run) => ({
-      run,
-      plan: runPlan(run),
-      agents: byRun.get(run),
-    }));
-  }, [runs, members]);
+    return byRun;
+  }, [members]);
   return (
     <section
       className="deck-details"
@@ -240,47 +282,30 @@ function DeckDetails({
           <FiX aria-hidden="true" />
         </button>
       </header>
-      {groups.map(({ run, plan, agents }) => {
+      {runs.map((run) => {
+        const agents = byRun.get(run);
         return (
           <div className="deck-run" key={run.id}>
             <div className="deck-run-header">
               <strong>{run.goal}</strong>
-              {viewingAgent?.stepId !== null && (
-                <button
-                  type="button"
-                  className="ghost"
-                  title={t("Open workflow details")}
-                  onClick={() =>
-                    open({ runId: run.id, stepId: null, label: run.goal })
-                  }
-                >
-                  {t("Timeline")}
-                </button>
-              )}
+              <span className={`ep-state ${run.status}`}>
+                {tx(workflowLive(run) ? workflowActivity(run) : run.status)}
+              </span>
             </div>
-            {(plan.length > 1 || !!run.tasks?.length) && (
-              <details className="deck-plan">
-                <summary>
-                  {t("Task list")} ·{" "}
-                  {plan.filter((item) => item.state === "done").length}/
-                  {plan.length}
-                </summary>
-                <ol>
-                  {plan.map((item) => (
-                    <li key={item.key} className={item.state}>
-                      {item.state === "done" ? (
-                        <FiCheck aria-hidden="true" />
-                      ) : (
-                        <span
-                          className={`agent-dot ${item.state}`}
-                          aria-hidden="true"
-                        />
-                      )}
-                      {item.localizedKey ? t(item.localizedKey) : item.label}
-                    </li>
-                  ))}
-                </ol>
-              </details>
+            {run.notice && <p className="deck-notice">{tx(run.notice)}</p>}
+            <WorkflowStages run={run} />
+            {!!run.tasks?.length && (
+              <ol className="deck-plan" aria-label={t("Task list")}>
+                {run.tasks.map((task) => (
+                  <li key={task.id} className={task.state}>
+                    <span
+                      className={`agent-dot ${task.state}`}
+                      aria-hidden="true"
+                    />
+                    {task.title} · {tx(task.state)}
+                  </li>
+                ))}
+              </ol>
             )}
             {agents?.map((member) => {
               const { key, step, label, model, activity, context } = member;
@@ -354,6 +379,9 @@ function DeckDetails({
                 </div>
               );
             })}
+            {record && (
+              <WorkflowRecord {...record} id={run.id} onOpenAgent={open} />
+            )}
           </div>
         );
       })}
@@ -381,6 +409,8 @@ function DeckBar({
   client,
   runs,
   stop,
+  context,
+  record,
   viewingAgent,
   onOpenAgent,
   onBackToMain,
@@ -389,13 +419,20 @@ function DeckBar({
   const { t, tx } = translator;
   const [expanded, setExpanded] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const toggle = (event: MouseEvent<HTMLButtonElement>) => {
+    trigger.current = event.currentTarget;
+    setExpanded((shown) => !shown);
+  };
   const panelId = useId();
   const members = useMemo(
     () => subagentMembers(runs, translator),
     [runs, translator],
   );
   const primary = runs[0];
+  const selectedLive =
+    viewingAgent &&
+    primary.steps.find((step) => step.id === viewingAgent.stepId)?.live;
   const single = runs.length === 1;
   const live = runs.some(workflowLive);
   const issues = members.reduce((n, member) => n + Number(member.issue), 0);
@@ -411,7 +448,7 @@ function DeckBar({
   };
   const close = useCallback(() => {
     setExpanded(false);
-    toggle.current?.focus({ preventScroll: true });
+    trigger.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     if (!expanded) return;
@@ -458,23 +495,17 @@ function DeckBar({
             )}
           </span>
           {single && <DeckClock run={primary} />}
-          {single && !viewingAgent && onOpenAgent ? (
-            <button
-              type="button"
-              className="ghost deck-goal"
-              title={title}
-              aria-label={`${t("Open workflow details")} · ${title}`}
-              onClick={() =>
-                open({ runId: primary.id, stepId: null, label: primary.goal })
-              }
-            >
-              <span>{title}</span>
-            </button>
-          ) : (
-            <span className="deck-activity" title={title}>
-              {title}
-            </span>
-          )}
+          <button
+            type="button"
+            className="ghost deck-goal"
+            title={title}
+            aria-label={`${toggleLabel} · ${title}`}
+            aria-expanded={expanded}
+            aria-controls={expanded ? panelId : undefined}
+            onClick={toggle}
+          >
+            <span>{title}</span>
+          </button>
           {members.length > 0 && (
             <div className="deck-shortcuts">
               {members.slice(0, SHORTCUTS).map((member) => {
@@ -486,6 +517,7 @@ function DeckBar({
                   activity,
                   model,
                   context,
+                  percent,
                   number,
                   issue,
                 } = member;
@@ -528,6 +560,9 @@ function DeckBar({
                       />
                     )}
                     {number}
+                    {percent !== undefined && (
+                      <span className="deck-percent">{percent}%</span>
+                    )}
                   </button>
                 );
               })}
@@ -535,7 +570,6 @@ function DeckBar({
           )}
           <button
             type="button"
-            ref={toggle}
             className="ghost deck-toggle"
             aria-expanded={expanded}
             aria-controls={expanded ? panelId : undefined}
@@ -547,7 +581,7 @@ function DeckBar({
             ]
               .filter(Boolean)
               .join(" · ")}
-            onClick={() => setExpanded(!expanded)}
+            onClick={toggle}
           >
             {members.length > SHORTCUTS && (
               <span>+{members.length - SHORTCUTS}</span>
@@ -562,12 +596,17 @@ function DeckBar({
           </button>
           {stop}
         </div>
+        <ContextStrip
+          tokens={viewingAgent ? selectedLive?.contextTokens : context?.tokens}
+          window={viewingAgent ? selectedLive?.contextWindow : context?.window}
+        />
         {expanded && (
           <DeckDetails
             id={panelId}
             client={client}
             runs={runs}
             members={members}
+            record={record}
             open={open}
             close={close}
             viewingAgent={viewingAgent}

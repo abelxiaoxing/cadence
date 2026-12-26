@@ -18,17 +18,14 @@ import {
 import type { RunProjection } from "../../types";
 export interface WorkflowAgent {
   runId: string;
-  stepId: string | null;
+  stepId: string;
   label: string;
 }
 export interface ConversationAgents {
   groups: ReturnType<typeof dockGroups>;
   unavailable: boolean;
 }
-/** One run's subagents in the dock. Its head names the run and where its
- * assignments stand (the queued ones have no agent row yet) and opens the
- * run's own view; each row is one subagent with its step's status, and under
- * it the state of the assignment it works on. */
+/** Only child steps open a transcript; the run heading folds its rows in place. */
 export function WorkflowAgentGroup({
   run,
   steps,
@@ -43,17 +40,15 @@ export function WorkflowAgentGroup({
   const { t, tx } = useT();
   const counts = assignmentCounts(run);
   const chosen = selected?.runId === run.id ? selected.stepId : undefined;
-  const currentRun = chosen === null;
+  const [open, setOpen] = useState(true);
   return (
     <section className="agent-dock-run" aria-label={run.goal}>
       <button
         type="button"
-        className={`agent-dock-run-head${currentRun ? " active" : ""}`}
-        aria-current={currentRun || undefined}
+        className="agent-dock-run-head"
+        aria-expanded={open}
         title={run.goal}
-        onClick={() =>
-          onOpen?.({ runId: run.id, stepId: null, label: run.goal })
-        }
+        onClick={() => setOpen(!open)}
       >
         <span className="agent-dock-run-goal">{run.goal}</span>
         {counts && (
@@ -62,32 +57,37 @@ export function WorkflowAgentGroup({
           </span>
         )}
       </button>
-      {steps.map((step) => {
-        const currentStep = chosen === step.id;
-        const label = workflowAgentLabel(step.id);
-        const task = run.tasks?.find((entry) => entry.id === label);
-        return (
-          <button
-            type="button"
-            className={`agent-dock-row${currentStep ? " active" : ""}`}
-            aria-current={currentStep || undefined}
-            key={step.childRunId}
-            title={task ? `${task.title} · ${run.goal}` : run.goal}
-            onClick={() => onOpen?.({ runId: run.id, stepId: step.id, label })}
-          >
-            <span className={`agent-dot ${step.status}`} />
-            <span className="agent-dock-label">
-              <strong>{`${tx(step.kind)} · ${label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`}</strong>
-              {task && (
-                <small>
-                  {t("Assignment: {state}", { state: tx(task.state) })}
-                </small>
-              )}
-            </span>
-            <span className={`ep-state ${step.status}`}>{tx(step.status)}</span>
-          </button>
-        );
-      })}
+      {open &&
+        steps.map((step) => {
+          const currentStep = chosen === step.id;
+          const label = workflowAgentLabel(step.id);
+          const task = run.tasks?.find((entry) => entry.id === label);
+          return (
+            <button
+              type="button"
+              className={`agent-dock-row${currentStep ? " active" : ""}`}
+              aria-current={currentStep || undefined}
+              key={step.childRunId}
+              title={task ? `${task.title} · ${run.goal}` : run.goal}
+              onClick={() =>
+                onOpen?.({ runId: run.id, stepId: step.id, label })
+              }
+            >
+              <span className={`agent-dot ${step.status}`} />
+              <span className="agent-dock-label">
+                <strong>{`${tx(step.kind)} · ${label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`}</strong>
+                {task && (
+                  <small>
+                    {t("Assignment: {state}", { state: tx(task.state) })}
+                  </small>
+                )}
+              </span>
+              <span className={`ep-state ${step.status}`}>
+                {tx(step.status)}
+              </span>
+            </button>
+          );
+        })}
     </section>
   );
 }

@@ -560,46 +560,45 @@ export function ChatComposer({
         >
           <FiImage aria-hidden="true" />
         </button>
-        <div className="composer-options">
-          <ModelPicker {...model} />
-          {workspace?.folderName && (
-            <button
-              type="button"
-              className="ghost composer-folder"
-              title={workspace.folderTitle ?? workspace.folderName}
-              aria-label={t("Workspace folder: {path}", {
-                path: workspace.folderTitle ?? workspace.folderName,
-              })}
-              disabled={!workspace.onOpenFolder}
-              onClick={workspace.onOpenFolder}
-            >
-              <FiFolder aria-hidden="true" />
-              {workspace.folderPrefix && (
-                <span className="composer-folder-prefix">
-                  {workspace.folderPrefix}
-                  {workspace.folderSeparator}
-                </span>
-              )}
-              <span>{workspace.folderName}</span>
-            </button>
-          )}
-          <WorkspaceGitChip git={workspace?.git} />
-          <span className="composer-hint">
-            {running && input?.enabled ? hint : null}
-          </span>
-          <CadenceModeButton {...cadence} />
-          {workspace?.costUsd !== undefined && workspace.costUsd > 0 && (
-            <output
-              className="composer-cost"
-              title={t("Session cost")}
-              aria-label={t("Session cost: {cost}", {
-                cost: `$${workspace.costUsd.toFixed(2)}`,
-              })}
-            >
-              {`$${workspace.costUsd.toFixed(2)}`}
-            </output>
-          )}
-        </div>
+        <ModelPicker {...model} />
+        {workspace?.folderName && (
+          <button
+            type="button"
+            className="ghost composer-folder"
+            title={workspace.folderTitle ?? workspace.folderName}
+            aria-label={t("Workspace folder: {path}", {
+              path: workspace.folderTitle ?? workspace.folderName,
+            })}
+            disabled={!workspace.onOpenFolder}
+            onClick={workspace.onOpenFolder}
+          >
+            <FiFolder aria-hidden="true" />
+            {workspace.folderPrefix && (
+              <span className="composer-folder-prefix">
+                {workspace.folderPrefix}
+                {workspace.folderSeparator}
+              </span>
+            )}
+            <span>{workspace.folderName}</span>
+          </button>
+        )}
+        <WorkspaceGitChip git={workspace?.git} />
+        <span className="composer-hint">
+          {running && input?.enabled ? hint : null}
+        </span>
+        <CadenceModeButton {...cadence} />
+        {workspace?.costUsd !== undefined && workspace.costUsd > 0 && (
+          <output
+            className="composer-cost"
+            title={t("Session cost")}
+            aria-label={t("Session cost: {cost}", {
+              cost: `$${workspace.costUsd.toFixed(2)}`,
+            })}
+          >
+            {`$${workspace.costUsd.toFixed(2)}`}
+          </output>
+        )}
+        <span className="composer-mobile-sep" aria-hidden="true" />
         <div className="composer-toolbar composer-delivery">
           {running && input?.enabled && (
             <span className="composer-split">

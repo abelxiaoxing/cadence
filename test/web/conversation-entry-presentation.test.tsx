@@ -1953,7 +1953,11 @@ it("mobile new conversation surfaces a centered working-folder pill while deskto
   const w = workspace();
   const desktop = w.draw(true, "zh", false, false).html;
   expect(desktop).not.toContain("mobile-welcome-folder");
+  expect(desktop).toContain('class="ghost composer-folder"');
   const mobile = w.draw(true, "zh", false, true).html;
+  expect(mobile).not.toMatch(
+    /ghost composer-folder|composer-cost|composer-git|execution-deck/,
+  );
   expect(mobile).toContain('class="mobile-welcome-folder"');
   expect(mobile).toContain("新会话将在这个目录中运行");
   expect(mobile).toContain("<span>cadence</span>");

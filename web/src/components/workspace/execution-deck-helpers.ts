@@ -5,7 +5,7 @@ import {
   type WorkflowStep,
 } from "../../../../src/service/contracts/workflow.ts";
 import { contextPercent, formatTokens } from "../../client/context-usage";
-import type { MessageKey, Translator } from "../../i18n/locale";
+import type { Translator } from "../../i18n/locale";
 import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
   research,
@@ -21,15 +21,9 @@ export interface DeckMember {
   label: string;
   activity: string;
   model?: string;
+  percent?: number;
   context?: string;
   issue: boolean;
-}
-
-export interface DeckPlanItem {
-  key: string;
-  label: string;
-  localizedKey?: MessageKey;
-  state: "done" | "current" | "pending" | "failed";
 }
 
 export function conversationDeckRuns(
@@ -79,6 +73,8 @@ export function subagentMembers(
       const state = stepDisplayState(step);
       const used = live?.contextTokens;
       const window = live?.contextWindow;
+      const percent =
+        used !== undefined && window ? contextPercent(used, window) : undefined;
       members.push({
         key: `${run.id}:${step.id}`,
         run,
@@ -108,67 +104,19 @@ export function subagentMembers(
           (model.thinking && model.thinking !== "off"
             ? `${model.model} · ${model.thinking}`
             : model.model),
+        percent,
         context:
-          used !== undefined && window
+          percent !== undefined && used !== undefined && window
             ? t("Context {used} / {window} · {percent}%", {
                 used: formatTokens(used),
                 window: formatTokens(window),
-                percent: contextPercent(used, window),
+                percent,
               })
             : undefined,
       });
     }
   }
   return members;
-}
-
-export function runPlan(run: WorkflowRun): DeckPlanItem[] {
-  const tasks = run.tasks ?? [];
-  if (tasks.length) {
-    return tasks.map((task) => ({
-      key: task.id,
-      label: task.title,
-      state:
-        task.state === "completed"
-          ? "done"
-          : task.state === "running"
-            ? "current"
-            : task.state === "failed"
-              ? "failed"
-              : "pending",
-    }));
-  }
-  const stages: readonly MessageKey[] =
-    run.phase === "research"
-      ? ["Research"]
-      : ["Prepare", "Implement", "Finish", "Deliver"];
-  const phaseStage =
-    run.phase === "planning"
-      ? 0
-      : run.phase === "implementing"
-        ? 1
-        : run.phase === "verifying" || run.phase === "reviewing"
-          ? 2
-          : run.phase === "integrating"
-            ? 3
-            : run.status === "completed" || run.phase === "finished"
-              ? stages.length
-              : 0;
-  return stages.map((stage, index) => ({
-    key: stage,
-    label: stage,
-    localizedKey: stage,
-    state:
-      run.status === "completed" || index < phaseStage
-        ? "done"
-        : index === phaseStage && workflowLive(run)
-          ? "current"
-          : run.status !== "running" &&
-              run.status !== "queued" &&
-              index === phaseStage
-            ? "failed"
-            : "pending",
-  }));
 }
 
 export function peekTarget(args: string | undefined, fallback: string): string {

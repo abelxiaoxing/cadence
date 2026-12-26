@@ -175,6 +175,7 @@ export function TaskSidebar({
   workflowLoading = false,
   discovery,
   selectedWorkflow,
+  workflowDetails,
   onWorkflow,
   canCancelWorkflow,
   onCancelWorkflow,
@@ -239,7 +240,8 @@ export function TaskSidebar({
   workflowLoading?: boolean;
   discovery?: ActivityListProps;
   selectedWorkflow?: string;
-  onWorkflow?: (run: WorkflowRun, conversationId: string | null) => void;
+  workflowDetails?: ReactNode;
+  onWorkflow?: (run: WorkflowRun) => void;
   canCancelWorkflow?: CanCancelWorkflow;
   onCancelWorkflow?: (run: WorkflowRun) => Promise<void>;
 }) {
@@ -345,8 +347,8 @@ export function TaskSidebar({
     renderWorkflowSidebarRow({
       t,
       run,
-      conversationId: projection.links.get(run.id) ?? null,
       selectedWorkflow,
+      workflowDetails,
       stopping: stopping.has(run.id),
       canCancelWorkflow,
       onWorkflow,
@@ -384,6 +386,7 @@ export function TaskSidebar({
       actionsUnavailable,
       actionCurrent,
       selectedWorkflow,
+      workflowDetails,
       stoppingIds: stopping,
       canCancelWorkflow,
       onConversation,

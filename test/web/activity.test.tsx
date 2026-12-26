@@ -534,7 +534,7 @@ it("pins only the selected directory's exact work through expired and incomplete
     await act(async () => render());
     const joined = details(renderToStaticMarkup(tree));
     expect(joined).toContain("Unattributed work · 1");
-    expect(joined).toContain(`Open workflow details · Inspect · ${orphan.id}`);
+    expect(joined).toContain(`Show workflow progress · Inspect · ${orphan.id}`);
     expect(joined).toContain(
       `aria-label="Cancel workflow — request stop · Inspect · ${orphan.id}">`,
     );

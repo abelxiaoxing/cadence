@@ -75,22 +75,18 @@
 .deck-pulse {
   color: var(--accent);
 }
-.deck-goal,
-.deck-activity {
+.deck-goal {
   flex: 1;
   min-width: 0;
   color: var(--text);
   font-size: var(--workspace-item-size);
   font-weight: 600;
-}
-.deck-goal {
   justify-content: flex-start;
   min-height: 36px;
   padding: 3px 6px;
   text-align: start;
 }
-.deck-goal > span,
-.deck-activity {
+.deck-goal > span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -109,6 +105,40 @@
   background: var(--glass-card-bg);
   border-color: var(--border-soft);
   font-weight: 600;
+}
+.deck-percent {
+  font-size: 11px;
+  color: var(--workspace-meta-fg);
+  font-weight: 400;
+}
+.deck-hairline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px 5px;
+  margin-top: -3px;
+  line-height: 1.2;
+  font-size: 11px;
+  color: var(--workspace-meta-fg);
+}
+.deck-hairline meter {
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+  appearance: none;
+  background: var(--border-soft);
+  border: none;
+  border-radius: 3px;
+}
+.deck-hairline meter::-webkit-meter-bar {
+  border: none;
+  background: var(--border-soft);
+}
+.deck-hairline meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+.deck-hairline meter::-moz-meter-bar {
+  background: var(--accent);
 }
 .deck-shortcut.running {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--border-soft));
@@ -183,13 +213,17 @@
   color: var(--text-body);
   font-weight: 500;
 }
-.deck-plan {
+.deck-notice {
   margin: 0 6px 6px;
+  overflow-wrap: anywhere;
 }
-.deck-plan ol {
-  list-style: none;
-  margin: 6px 0;
+.deck-plan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   padding: 0;
+  margin: 0 0 6px;
+  list-style: none;
 }
 .deck-plan li {
   display: flex;
@@ -197,7 +231,7 @@
   align-items: center;
   padding: 2px 4px;
 }
-.deck-plan .current {
+.deck-plan .running {
   color: var(--accent-text);
 }
 .deck-plan .failed {
@@ -294,6 +328,20 @@
   white-space: nowrap;
   color: var(--text-body);
 }
+@container (max-width: 690px) {
+  .deck-shortcut:has(.deck-percent) {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    justify-items: center;
+    padding: 2px 3px;
+    gap: 1px 3px;
+    line-height: 1.15;
+  }
+  .deck-percent {
+    grid-column: 1 / -1;
+  }
+}
 @container (max-width: 540px) {
   .deck-telemetry {
     gap: 0 3px;
@@ -334,7 +382,7 @@
 }
 @container (max-width: 365px) {
   .deck-shortcuts {
-    max-width: 35%;
+    max-width: 46%;
     overflow-x: auto;
     scrollbar-width: none;
   }

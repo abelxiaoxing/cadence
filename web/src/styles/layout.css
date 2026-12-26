@@ -1263,7 +1263,7 @@
   background: var(--accent-soft);
 }
 /* Rows are grouped per run: its goal, and where its assignments stand, head
- * the agents that belong to it. The head opens the run's own view. */
+ * the agents that belong to it. */
 .agent-dock-run + .agent-dock-run {
   margin-top: 4px;
   padding-top: 2px;
@@ -1282,9 +1282,11 @@
   font-size: 11px;
   text-align: left;
 }
-.agent-dock-run-head.active {
-  border-radius: 6px;
-  background: var(--accent-soft);
+.agent-dock-run-head::before {
+  content: "▸";
+}
+.agent-dock-run-head[aria-expanded="true"]::before {
+  transform: rotate(90deg);
 }
 .agent-dock-run-goal {
   flex: 1 1 8em;

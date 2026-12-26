@@ -9,12 +9,18 @@ Pending phases (`connecting`/`updating`) show a `busy` dot with visually hidden 
 
 Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/layout/StatusItem.tsx#ConnectionStatus`, `test/web/stale-banner.test.tsx#expectReady`, `test/web/statusbar.test.tsx#commitConnection`
 
-### An idle footer renders nothing it need not: no stop statement, unreadable reply clock or valueless context/cache item
+### Footer and workflow activity
 
-`AppStatusBar` keeps connection/latency, `ContextStatus` and `CacheStatus` (each returning `null` when empty), `ReplyStatus` while running and active runs; folder/Git/cost live in `ChatComposer`.
-A timed single workflow replaces the numeric reply clock for display only; `replyClock` still drives conversation activity.
-`ExecutionDeck` numbers subagents in recorded order, not by status, and mounts details above the bar only on request; only an explicit preview reads a child transcript.
-A stop is explained only at its action points (history-row tooltip, "Preparing execution for this Send…", `historyPlaceholder`), keeping `Execution stopped` / `Execution not started` referenced.
+`AppStatusBar` shows connection/latency, known usage, running replies and active runs.
+Desktop `ChatComposer` adds folder, Git and cost.
+Mobile uses the shell folder picker and inline workflow controls even if the starting turn is off-page.
+Mobile chat and child transcripts skip the desktop deck and Git polling.
+A timed workflow replaces the displayed clock, not `replyClock` activity tracking.
+Explain stops at the history tooltip, Send preparation and `historyPlaceholder`.
+
+`ExecutionDeck` numbers agents in recorded order and follows the selected context.
+Titles expand `WorkflowRecord` steps and diagnostics without reading child transcripts.
+Only steps open `WorkflowAgentView`; Back returns to the original chat or task.
 
 Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-app-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
 
@@ -41,24 +47,20 @@ Returning from activity or an agent, changing branches, recovering a failed read
 
 Anchors: `web/src/app/use-app-navigation.ts#selectChat`, `web/src/components/workspace/chat/use-chat-observation.ts#useChatPresence`, `web/src/app/use-app-connection.ts#readSelected`, `test/web/stale-banner.test.tsx#repeat history selection`
 
-### The sidebar's conversation history appends older pages as a chain behind the polling first page
+### Conversation history follows a chain of cursors
 
-`useConversationHistory` keeps each older page as `{ after, page }`, read behind the cursor the page before it ended with (the first page's `next` for the first of them).
-The first page polls every 2 s (the archived list never polls), and a walk reads one page at a time: `loadMore` appends one page, and `refresh` re-reads them all from the first while an append still owed stays owed.
-Rows dedupe by id at their newest position, `hasMore` is the last page's `next`, and a failed read keeps rows and sets `olderError` until `refresh` or reconnect/head recovery.
+`useConversationHistory` polls the first page every 2 s except in archives.
+Each older `{ after, page }` starts at the previous `next`; the last `next` determines `hasMore`.
+Read serially: `loadMore` appends one page; `refresh` rereads from the head without losing a pending append.
+Deduplicate rows by id at their newest position.
+Client, enabled or archive changes reset rows and errors.
 
-Anchors: `web/src/client/use-conversation-history.ts#useConversationHistory`, `test/web/conversation-history.test.tsx`
+When a Send shifts a page boundary, compare cursor `id` and `updatedAt`, not object identity.
+Retire any pending append, reread mismatched pages in order (`movedOn`), then resume appending.
+Drop pages after a null `next`.
+An older read failure preserves rows and sets `olderError`, pausing repair until `refresh` or reconnect/head recovery.
 
-### A history page left behind by a moved first page is re-read in turn; a chain that ends early drops the pages after it
-
-A page whose `after` no longer matches the cursor before it (`movedOn`) is re-read in turn by itself.
-A Send lifts a session into the first page and leaves the first page's last session behind, between the head and the page appended behind the head's old end; only a re-read from the new end shows it.
-A chain that ends early (`next` null) drops the pages after it.
-Only the head cursor's `id` and `updatedAt` drive an older read, not the head object.
-A changed boundary retires a pending append and repairs its prefix before continuing; an older-page failure blocks cursor repair until `refresh` or reconnect/head recovery.
-Client, enabled or archive changes start a new list without the previous rows or error.
-
-Anchors: `web/src/client/use-conversation-history.ts#movedOn`, `test/web/conversation-history.test.tsx`
+Anchors: `web/src/client/use-conversation-history.ts#useConversationHistory`, `web/src/client/use-conversation-history.ts#movedOn`, `test/web/conversation-history.test.tsx`
 
 ### Expanding "Earlier" appends every unread history page; a cleared failure releases the asks again
 

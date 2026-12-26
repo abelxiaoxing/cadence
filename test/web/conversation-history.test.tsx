@@ -713,7 +713,6 @@ const sidebarProps = (
   historyActionsUnavailable: "",
   onConversationsChanged: no,
   workflowError: false,
-  agent: null,
   onSelectWorkflow: no,
   canCancelWorkflow: () => false,
   onCancelWorkflow: async () => {},
@@ -899,7 +898,6 @@ it("localizes sidebar history errors inside the styled error banner instead of r
         historyActionsUnavailable=""
         onConversationsChanged={no}
         workflowError={false}
-        agent={null}
         onSelectWorkflow={no}
         canCancelWorkflow={() => false}
         onCancelWorkflow={async () => {}}

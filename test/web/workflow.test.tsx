@@ -166,11 +166,7 @@ function run(
 const line = (r: WorkflowRun, locale: "en" | "zh" = "en") =>
   renderToStaticMarkup(
     <LocaleProvider initial={locale}>
-      <WorkflowLine
-        client={new ServiceClient(transport())}
-        run={r}
-        onOpen={() => {}}
-      />
+      <WorkflowLine client={new ServiceClient(transport())} run={r} />
     </LocaleProvider>,
   );
 it("workflow-cancel rechecks the supplied attachment gate at dispatch, not just when drawing Stop", async () => {
@@ -566,11 +562,7 @@ it("the dock groups subagents per run, live first, and shows each one's assignme
   );
   expect(html.match(/class="agent-dock-row/g)).toHaveLength(6);
   expect(html.match(/class="agent-dock-row active"/g)).toHaveLength(1);
-  const head = group(0, "en", {
-    runId: live.id,
-    stepId: null,
-    label: live.goal,
-  });
+  expect(html).toContain('class="agent-dock-run-head" aria-expanded="true"');
   const currentButtons = (markup: string) =>
     markup.match(
       /<button\b[^>]*aria-current="true"[^>]*>[\s\S]*?<\/button>/g,
@@ -578,11 +570,6 @@ it("the dock groups subagents per run, live first, and shows each one's assignme
   expect(currentButtons(html)).toHaveLength(1);
   expect(currentButtons(html)[0]).toContain('class="agent-dock-row active"');
   expect(currentButtons(html)[0]).toContain("implementation · ui</strong>");
-  expect(currentButtons(head)).toHaveLength(1);
-  expect(currentButtons(head)[0]).toContain(
-    'class="agent-dock-run-head active"',
-  );
-  expect(head.match(/ active"/g)).toHaveLength(1);
   for (const none of [
     group(0, "en", null),
     group(1),
@@ -641,12 +628,7 @@ const progress = (
 ) =>
   renderToStaticMarkup(
     <LocaleProvider initial={locale}>
-      <WorkflowLineProgress
-        run={r}
-        now={now}
-        onOpen={() => {}}
-        onOpenStep={onOpenStep}
-      />
+      <WorkflowLineProgress run={r} now={now} onOpenStep={onOpenStep} />
     </LocaleProvider>,
   );
 it("the line stays collapsed until its chevron opens the progress body in place", async () => {
@@ -670,7 +652,6 @@ it("the line stays collapsed until its chevron opens the progress body in place"
     tree = WorkflowLine({
       client: new ServiceClient(transport()),
       run: live,
-      onOpen: () => {},
     });
     return null;
   }
@@ -689,7 +670,7 @@ it("the line stays collapsed until its chevron opens the progress body in place"
     expect(expanded).toContain("workflow-line-body");
     expect(expanded).toContain("Current activity");
     expect(expanded).toContain("implementation · a");
-    expect(expanded).toContain("Open workflow details");
+    expect(expanded).not.toContain("Open workflow details");
     await act(async () => toggle());
     expect(renderToStaticMarkup(tree)).not.toContain("workflow-line-body");
   } finally {
@@ -849,7 +830,7 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
   expect(html).toContain("1 named case(s) and repository checks passed");
   expect(html).toContain("Time elapsed");
   expect(html).toContain(">1m 12s</dd>");
-  expect(html).toContain("Open workflow details");
+  expect(html).not.toContain("Open workflow details");
   const zh = progress(done, 1_120_000, "zh");
   expect(zh).toContain("实际本地合并提交：");
   expect(zh).toContain("1 项具名用例和仓库门禁已通过");
@@ -965,7 +946,6 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     tree = WorkflowLine({
       client: new ServiceClient(transport()),
       run: failedDev,
-      onOpen: () => {},
     });
     return null;
   }
@@ -1229,6 +1209,21 @@ it("each workflow line follows the turn it started in, never the newest message"
   expect([...unread.start, ...unread.end, ...unread.after.values()]).toEqual(
     [],
   );
+});
+it("keeps mobile Stop reachable before the workflow's turn loads without duplicating history", () => {
+  const active = run({ status: "running" }, 150);
+  const done = run({ status: "completed", phase: "finished" }, 50);
+  const first = { header: { id: "first", at: 100 } };
+  const last = { header: { id: "last", at: 200 } };
+  for (const turns of [[], [last]]) {
+    const partial = placeWorkflows(turns, [done, active], true, true);
+    expect(partial.end).toEqual([active]);
+    expect(partial.start).toEqual([]);
+  }
+  const loaded = placeWorkflows([first, last], [done, active], false, true);
+  expect(loaded.start).toEqual([done]);
+  expect(loaded.after.get(first.header.id)).toEqual([active]);
+  expect(loaded.end).toEqual([]);
 });
 it("each workflow list is read newest first, older ones only while the turns shown could hold them", () => {
   const ids = Array.from({ length: 20 }, () => randomUUID());
@@ -1806,7 +1801,6 @@ it("auto-expands the latest settled delivery across live->settled transitions an
       client: new ServiceClient(transport()),
       run: currentRun,
       defaultExpanded: isDefaultExpanded,
-      onOpen: () => {},
     });
     return null;
   }

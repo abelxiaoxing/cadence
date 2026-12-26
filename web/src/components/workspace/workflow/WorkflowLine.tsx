@@ -1,6 +1,6 @@
 /** Inline conversation workflow summary row, live elapsed timer, stages,
  * current activity, and settled outcome summary. */
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import {
   FiAlertTriangle,
   FiCheck,
@@ -115,7 +115,7 @@ function workflowStages(
   });
 }
 
-function WorkflowStages({ run }: { run: WorkflowRun }) {
+export function WorkflowStages({ run }: { run: WorkflowRun }) {
   const { t } = useT();
   const stages = workflowStages(run);
   if (!stages.length) return null;
@@ -386,13 +386,13 @@ export function WorkflowLine({
   run,
   defaultExpanded = false,
   canCancelWorkflow,
-  onOpen,
+  record,
   onOpenStep,
   onDiscuss,
   onChanged,
 }: WorkflowStopProps & {
   defaultExpanded?: boolean;
-  onOpen(): void;
+  record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
 }) {
@@ -435,12 +435,14 @@ export function WorkflowLine({
       ? run.notice.split("\n").find((line) => line.trim())
       : "");
   const state = join([lead, deviated, tail]);
-  const parallelSteps = run.steps.filter(
-    (step) =>
-      Boolean(step.childRunId) ||
-      (step.status === "running" &&
-        !["check", "checkpoint", "git"].includes(step.kind)),
-  );
+  const parallelSteps =
+    expanded &&
+    run.steps.filter(
+      (step) =>
+        Boolean(step.childRunId) ||
+        (step.status === "running" &&
+          !["check", "checkpoint", "git"].includes(step.kind)),
+    );
   return (
     <article
       className={`workflow-line ${run.status}${expanded ? " expanded" : ""}`}
@@ -502,7 +504,7 @@ export function WorkflowLine({
           {tx(reason)}
         </p>
       )}
-      {parallelSteps.length >= 2 && expanded && (
+      {parallelSteps && parallelSteps.length >= 2 && (
         <section
           className="workflow-parallel-matrix"
           aria-label={t("Subagents in this run")}
@@ -570,7 +572,7 @@ export function WorkflowLine({
           id={bodyId}
           run={run}
           onDiscuss={onDiscuss}
-          onOpen={onOpen}
+          record={record}
           onOpenStep={onOpenStep}
         />
       )}
@@ -579,28 +581,30 @@ export function WorkflowLine({
 }
 
 /** The line's expanded progress: where the run stands, what it is doing now,
- * and, once settled, its outcome. Every fact is read from the polled run; the
- * main-area workflow view keeps the complete steps, checks and diagnostics. */
+ * and, once settled, its outcome. Full records open beneath the summary. */
 export function WorkflowLineProgress({
   run,
   now,
   id,
-  onOpen,
+  record,
   onOpenStep,
   onDiscuss,
 }: {
   run: WorkflowRun;
   now?: number;
   id?: string;
-  onOpen(): void;
+  record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
 }) {
-  const { t } = useT();
+  const { t, tx } = useT();
   const live = workflowLive(run);
   return (
     <div className="workflow-line-body" id={id}>
       {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
+      {live && run.notice && (
+        <p className="workflow-outcome-notice">{tx(run.notice)}</p>
+      )}
       {live && <CurrentSteps run={run} now={now} />}
 
       <AssignmentBoard
@@ -611,11 +615,7 @@ export function WorkflowLineProgress({
       />
       {!!run.deviations?.length && <Deviations run={run} />}
       {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
-      <p className="workflow-line-actions">
-        <button type="button" className="ghost" onClick={onOpen}>
-          {t("Open workflow details")}
-        </button>
-      </p>
+      {record}
     </div>
   );
 }

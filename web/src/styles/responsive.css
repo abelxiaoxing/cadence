@@ -566,27 +566,6 @@
   .chat-composer > .composer-toolbar {
     display: contents;
   }
-  .chat-composer .composer-options {
-    grid-column: 1 / -1;
-    grid-row: 6;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-  .chat-composer .composer-folder,
-  .chat-composer .composer-git {
-    min-width: 0;
-    max-width: 23%;
-  }
-  .chat-composer .composer-folder > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .chat-composer .composer-folder > svg,
-  .chat-composer .composer-git > svg {
-    flex: none;
-  }
   .chat-composer .model-picker {
     grid-column: 1 / 3;
     grid-row: 6;
@@ -634,9 +613,17 @@
   .chat-composer .mode-switch {
     display: none;
   }
+  .chat-composer .composer-mobile-sep {
+    display: block;
+    grid-column: 1 / -1;
+    grid-row: 7;
+    height: 1px;
+    margin: 0 10px;
+    background: var(--border-soft);
+  }
   .chat-composer .composer-attach {
     grid-column: 1 / 2;
-    grid-row: 7;
+    grid-row: 8;
     align-self: end;
     width: 34px;
     height: 34px;
@@ -647,7 +634,7 @@
   }
   .chat-composer > textarea {
     grid-column: 2 / 3;
-    grid-row: 7;
+    grid-row: 8;
     align-self: center;
     min-height: 34px;
     max-height: 132px;
@@ -663,7 +650,7 @@
   }
   .chat-composer .composer-delivery {
     grid-column: 3 / 4;
-    grid-row: 7;
+    grid-row: 8;
     align-self: end;
     display: flex;
     flex-wrap: nowrap;
@@ -672,6 +659,29 @@
     margin: 5px 6px 5px 0;
     padding: 0;
     border: 0;
+  }
+  /* The in-transcript control is the phone's only live workflow surface. */
+  .workflow-line:is(.running, .queued):not(.expanded, .design-line) {
+    .workflow-line-open {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      gap: 5px;
+      padding-inline: 4px;
+    }
+    .workflow-line-goal {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .workflow-line-meta.ep-state {
+      grid-area: auto;
+      order: 0;
+      padding-inline: 4px;
+      white-space: nowrap;
+    }
+    .workflow-line-stop {
+      padding-inline: 6px;
+    }
   }
   .chat-messages-wrap {
     --latest-gap: 8px;
@@ -754,19 +764,6 @@
   }
   .workflow-delivery dd {
     margin-bottom: 8px;
-  }
-}
-
-@media (max-width: 540px) {
-  .chat-composer .composer-folder {
-    flex: none;
-    padding-inline: 6px;
-  }
-  .chat-composer .composer-folder > span {
-    display: none;
-  }
-  .chat-composer .composer-git {
-    padding-inline: 5px;
   }
 }
 

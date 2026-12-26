@@ -25,14 +25,11 @@ import { HISTORY_CSRF_HEADER } from "../../src/service-wire.ts";
 import { App } from "../../web/src/App";
 import {
   LazyProjectPicker,
-  LazyWorkflowAgentView,
+  LazyWorkflowCard,
 } from "../../web/src/app/lazy-views";
 
 beforeAll(async () => {
-  await Promise.all([
-    LazyProjectPicker.preload(),
-    LazyWorkflowAgentView.preload(),
-  ]);
+  await Promise.all([LazyProjectPicker.preload(), LazyWorkflowCard.preload()]);
 });
 
 import { browserClient } from "../../web/src/client/browser";
@@ -1382,7 +1379,15 @@ it.each(["sidebar", "line", "card"] as const)(
       return render("en", options);
     };
     draw();
-    sidebar.onWorkflow?.(workflow, null); // open the whole-run AgentView / Card
+    if (surface === "card") {
+      sidebar.onWorkflow?.(workflow);
+      const expanded = draw();
+      expect(expanded.html).toContain('class="workflow-card"');
+      expect(expanded.html).not.toContain(
+        'class="chat-workspace workflow-agent"',
+      );
+      expect(chatProps.hidden).toBe(false);
+    }
     const button = () => {
       draw();
       const stop = stopButtons.get(surface);
@@ -1428,9 +1433,9 @@ it.each(["sidebar", "line", "card"] as const)(
     const browsing = draw();
     expect(browsing.summary).toContain("Browsing only");
     beforeBrowse.onClick();
-    // The sidebar roster may depart; retained runs in the chat and detail still render.
+    // The inline card leaves with its sidebar row; retained chat runs remain.
     stopButtons.get(surface)?.onClick();
-    if (surface !== "sidebar")
+    if (surface === "line" || stopButtons.has(surface))
       expect(stopButtons.get(surface)?.disabled).toBe(true);
     execution.association = "associated";
     attachViewer();

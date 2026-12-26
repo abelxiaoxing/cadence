@@ -1,4 +1,4 @@
-/** Public barrel for inline WorkflowLine, standalone WorkflowCard,
+/** Public barrel for inline workflow summaries, records,
  * workflow evidence widgets, and run helpers. */
 export {
   AssignmentBoard,

@@ -1,6 +1,7 @@
 /** Pure row renderers for workflows and conversations inside `TaskSidebar`
  * (render functions rather than wrapper components so element-tree probes see
  * `ConversationRow` directly with zero extra wrapper fibers). */
+import type { ReactNode } from "react";
 import { FiChevronRight, FiSquare } from "react-icons/fi";
 import type { Activity } from "../../../../../src/service/contracts/activity.ts";
 import type { ChatSummary } from "../../../../../src/service/contracts/workbench.ts";
@@ -22,8 +23,8 @@ import type { CanCancelWorkflow } from "../WorkflowPanel";
 export function renderWorkflowSidebarRow({
   t,
   run,
-  conversationId,
   selectedWorkflow,
+  workflowDetails,
   stopping,
   canCancelWorkflow,
   onWorkflow,
@@ -31,14 +32,15 @@ export function renderWorkflowSidebarRow({
 }: {
   t: Translator["t"];
   run: WorkflowRun;
-  conversationId: string | null;
   selectedWorkflow?: string;
+  workflowDetails?: ReactNode;
   stopping: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
-  onWorkflow?(run: WorkflowRun, conversationId: string | null): void;
+  onWorkflow?(run: WorkflowRun): void;
   onStopWorkflow?(run: WorkflowRun): void;
 }) {
   const identity = `${run.goal} · ${run.id}`;
+  const expanded = selectedWorkflow === run.id;
   const stop = t("Cancel workflow — request stop");
   const stopUnavailable = stopping
     ? t("In progress…")
@@ -49,10 +51,10 @@ export function renderWorkflowSidebarRow({
     <div key={run.id} className="history-run">
       <button
         type="button"
-        className={`session-item${selectedWorkflow === run.id ? " active" : ""}`}
-        aria-current={selectedWorkflow === run.id ? "true" : undefined}
-        onClick={() => onWorkflow?.(run, conversationId)}
-        title={`${t("Open workflow details")} · ${identity}`}
+        className={`session-item${expanded ? " active" : ""}`}
+        aria-expanded={expanded}
+        onClick={() => onWorkflow?.(run)}
+        title={`${expanded ? t("Hide workflow progress") : t("Show workflow progress")} · ${identity}`}
       >
         <span className="session-info">
           <span className="session-title">{run.goal}</span>
@@ -62,7 +64,8 @@ export function renderWorkflowSidebarRow({
         </span>
         <FiChevronRight aria-hidden="true" />
       </button>
-      {onStopWorkflow && (
+      {expanded && workflowDetails}
+      {!expanded && onStopWorkflow && (
         <button
           type="button"
           className="conversation-stop"
@@ -97,6 +100,7 @@ export function renderConversationSidebarRow({
   actionsUnavailable,
   actionCurrent,
   selectedWorkflow,
+  workflowDetails,
   stoppingIds,
   canCancelWorkflow,
   onConversation,
@@ -119,10 +123,11 @@ export function renderConversationSidebarRow({
   actionsUnavailable: string;
   actionCurrent(): boolean;
   selectedWorkflow?: string;
+  workflowDetails?: ReactNode;
   stoppingIds: ReadonlySet<string>;
   canCancelWorkflow?: CanCancelWorkflow;
   onConversation?(id: string): void;
-  onWorkflow?(run: WorkflowRun, conversationId: string | null): void;
+  onWorkflow?(run: WorkflowRun): void;
   onStopWorkflow?(run: WorkflowRun): void;
 }) {
   const workCount = (flows?.length ?? 0) + (reports?.length ?? 0);
@@ -130,7 +135,7 @@ export function renderConversationSidebarRow({
     ? !flows && reports.every((a) => a.source === "terminal")
       ? t("Terminal turn (read-only)")
       : t("Details")
-    : t("Open workflow details");
+    : t("Workflow progress");
   const status = chat?.status;
   const staleReply = unsettled(status) && !replying;
   const activityLabel = pinned
@@ -200,8 +205,8 @@ export function renderConversationSidebarRow({
             renderWorkflowSidebarRow({
               t,
               run,
-              conversationId: id,
               selectedWorkflow,
+              workflowDetails,
               stopping: stoppingIds.has(run.id),
               canCancelWorkflow,
               onWorkflow,

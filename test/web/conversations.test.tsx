@@ -358,7 +358,7 @@ it("pins one session until its last independent reply or linked run leaves the r
   const first = draw([a, b], [reply]);
   expect(first.match(/class="session-title">Pinned session</g)).toHaveLength(1);
   expect(first).toContain(
-    'aria-label="Open workflow details · Pinned session (2)"',
+    'aria-label="Workflow progress · Pinned session (2)"',
   );
   expect(first).toContain(
     `aria-label="Cancel workflow — request stop · Patch · ${a.id}" disabled=""`,
@@ -792,7 +792,7 @@ it("keeps off-page, archived, unwritten and unlinked activity discoverable witho
     expect(html).toContain(`class="session-title">${title}</span>`);
   expect(html).toContain('class="history-unlinked"');
   expect(html).toContain(
-    `title="Open workflow details · ${orphan.goal} · ${orphan.id}"`,
+    `title="Show workflow progress · ${orphan.goal} · ${orphan.id}"`,
   );
   expect(html.match(/aria-label="Started in the WebUI"/g)).toHaveLength(2);
   expect(html).not.toMatch(/aria-label="(Archive|Rename) Conversation/);

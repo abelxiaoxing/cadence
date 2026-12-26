@@ -200,11 +200,7 @@ it.each(["empty", "blocked", "another-recent-project"])(
       )
         throw new Error("missing workflow");
       const html = renderToStaticMarkup(
-        <WorkflowLine
-          client={client}
-          run={observed.value.response.run}
-          onOpen={() => {}}
-        />,
+        <WorkflowLine client={client} run={observed.value.response.run} />,
       );
       expect(html).toContain("Server-owned work");
       expect(html).toContain("implementing");

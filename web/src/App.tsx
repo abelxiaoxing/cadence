@@ -1,7 +1,14 @@
 /* Adapted from pi-web-ui App.tsx/LeftPanel/RightPanel three-pane composition,
  * responsive drawers and action-dialog families. MIT (c) 2026 xing-shuyin.
  * Cadence uses only its existing portable service client. No browser executor. */
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   ExecutionPreparation,
   ProjectEntry,
@@ -28,6 +35,7 @@ import {
   LazyExportDialog as ExportDialog,
   LazyFilePreviewLayer as FilePreviewLayer,
   LazyGlobalSearchModal as GlobalSearchModal,
+  LazyWorkflowCard,
   LazyProjectPicker as ProjectPicker,
   LazySearchBar as SearchBar,
   LazyWorkflowAgentView as WorkflowAgentView,
@@ -249,19 +257,13 @@ export function App({
     const n = navRef.current;
     if (id === n.chatId) n.setSummaryChanges((count) => count + 1);
   }, []);
-  const onSelectWorkflow = useCallback(
-    (run: { id: string; goal: string }, conversationId: string | null) => {
-      if (conversationId) {
-        if (!selectChat(conversationId)) return;
-      } else if (!closePreviewForNav()) {
-        return;
-      }
-      const n = navRef.current;
-      n.setAgent({ runId: run.id, stepId: null, label: run.goal });
-      n.closeDrawer();
-    },
-    [selectChat, closePreviewForNav],
-  );
+  const [sidebarRun, setSidebarRun] = useState<string>();
+  const onSelectWorkflow = useCallback((run: { id: string }) => {
+    setSidebarRun((id) => (id === run.id ? undefined : run.id));
+  }, []);
+  const agentBackLabel = nav.chatId
+    ? t("Back to conversation")
+    : t("Back to task");
   const onSelectTask = useCallback(
     (id: string, title?: string) => {
       if (!closePreviewForNav()) return;
@@ -586,7 +588,32 @@ export function App({
             historyRosterWorkflows={rosters.historyRoster.workflows}
             workflowError={caps.workflowError}
             workflowLoading={caps.workflowLoading}
-            agent={nav.agent}
+            selectedWorkflow={sidebarRun}
+            workflowDetails={
+              sidebarRun &&
+              !conn.signInRequired && (
+                <SectionBoundary
+                  area="agent"
+                  resetKey={sidebarRun}
+                  onEscape={() => setSidebarRun(undefined)}
+                  escapeLabel={t("Close")}
+                >
+                  <LazyWorkflowCard
+                    client={conn.api.client}
+                    reader={conn.runReader}
+                    viewer={conn.ticket}
+                    id={sidebarRun}
+                    workbenchStream={conn.workspace.stream}
+                    canCancelWorkflow={rosters.canCancelWorkflow}
+                    onOpenAgent={(next) => {
+                      if (!closePreviewForNav()) return;
+                      nav.setAgent(next);
+                      nav.closeDrawer();
+                    }}
+                  />
+                </SectionBoundary>
+              )
+            }
             onSelectWorkflow={onSelectWorkflow}
             canCancelWorkflow={rosters.canCancelWorkflow}
             onCancelWorkflow={rosters.onCancelWorkflow}
@@ -611,42 +638,27 @@ export function App({
                 </span>
               </div>
             )}
-            {!conn.signInRequired &&
-              [nav.parentRun, nav.agent].map((agent) => {
-                if (!agent) return null;
-                const agentHidden = agent === nav.parentRun;
-                const agentBackLabel = nav.parentRun
-                  ? t("Back to workflow")
-                  : nav.chatId
-                    ? t("Back to conversation")
-                    : nav.taskId
-                      ? t("Back to task")
-                      : t("Back");
-                return (
-                  <SectionBoundary
-                    key={`${agent.runId}:${agent.stepId ?? ""}`}
-                    area="agent"
-                    hidden={agentHidden}
-                    resetKey={`${agent.runId}:${agent.stepId ?? ""}`}
-                    onEscape={nav.backFromAgent}
-                    escapeLabel={agentBackLabel}
-                  >
-                    <WorkflowAgentView
-                      client={conn.api.client}
-                      reader={conn.runReader}
-                      viewer={conn.ticket}
-                      workbenchStream={conn.workspace.stream}
-                      agent={agent}
-                      hidden={agentHidden}
-                      mobile={nav.panels.mobile}
-                      canCancelWorkflow={rosters.canCancelWorkflow}
-                      backLabel={agentBackLabel}
-                      onBack={nav.backFromAgent}
-                      onOpenAgent={nav.openChild}
-                    />
-                  </SectionBoundary>
-                );
-              })}
+            {!conn.signInRequired && nav.agent && (
+              <SectionBoundary
+                area="agent"
+                resetKey={`${nav.agent.runId}:${nav.agent.stepId}`}
+                onEscape={onBackFromAgent}
+                escapeLabel={agentBackLabel}
+              >
+                <WorkflowAgentView
+                  client={conn.api.client}
+                  reader={conn.runReader}
+                  viewer={conn.ticket}
+                  workbenchStream={conn.workspace.stream}
+                  agent={nav.agent}
+                  mobile={nav.panels.mobile}
+                  canCancelWorkflow={rosters.canCancelWorkflow}
+                  backLabel={agentBackLabel}
+                  onBack={onBackFromAgent}
+                  onOpenAgent={nav.switchAgent}
+                />
+              </SectionBoundary>
+            )}
             {caps.readyForChatMount && nav.chatId && conn.draftNamespace && (
               <ChatWorkspace
                 key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}

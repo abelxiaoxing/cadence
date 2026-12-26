@@ -167,6 +167,18 @@
   margin-inline-start: 14px;
   border-inline-start: 1px solid var(--border-soft);
 }
+.history-run > .session-item[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+.history-run .workflow-card {
+  padding: 4px 8px;
+  max-height: min(55dvh, 540px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.history-run .workflow-card dl {
+  grid-template-columns: minmax(0, 1fr);
+}
 .history-run .conversation-stop {
   margin-inline-start: 8px;
 }

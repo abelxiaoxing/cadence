@@ -26,12 +26,14 @@ import { ChatTurnView } from "./ChatTurnView";
 import { ExecutionDeck, ReadOnlyAgentComposer } from "./ExecutionDeck";
 import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
-import { WorkflowCard } from "./workflow/WorkflowCard";
 import {
   type CanCancelWorkflow,
   useWorkflowStop,
   workflowLive,
 } from "./workflow/workflow-helpers";
+
+// One lazy entry keeps both record readers inside the audited overlays chunk.
+export { WorkflowCard } from "./workflow/WorkflowCard";
 
 const LIVE = ["queued", "running"];
 
@@ -40,7 +42,6 @@ interface AgentViewProps {
   reader?: import("../../client/workflow-observation").RunReader;
   viewer?: import("./chat/types").ViewerTicket;
   workbenchStream?: WorkbenchStreamClient;
-  hidden?: boolean;
   mobile?: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
   agent: WorkflowAgent;
@@ -71,20 +72,19 @@ export function WorkflowAgentView(props: AgentViewProps) {
     };
   return (
     <AgentView
-      key={`${binding.current.generation}:${props.agent.runId}:${props.agent.stepId ?? ""}`}
+      key={`${binding.current.generation}:${props.agent.runId}:${props.agent.stepId}`}
       restoreFocusStep={restoreFocusStep}
       {...props}
     />
   );
 }
 
-/** Main-area context of one workflow subagent, or of a whole run when no step is selected. */
+/** Full transcript for one explicitly selected subagent. */
 function AgentView({
   client,
   reader = client,
   viewer,
   workbenchStream,
-  hidden,
   mobile,
   agent,
   backLabel,
@@ -105,9 +105,7 @@ function AgentView({
     page.value?.kind === "workflow" && page.value.response.type === "run"
       ? page.value.response.run
       : null;
-  const step = agent.stepId
-    ? run?.steps.find((s) => s.id === agent.stepId)
-    : undefined;
+  const step = run?.steps.find((s) => s.id === agent.stepId);
   const siblingSteps = useMemo(
     () => (run?.steps ?? []).filter((s) => Boolean(s.childRunId)),
     [run?.steps],
@@ -117,7 +115,7 @@ function AgentView({
   onBackRef.current = onBack;
 
   useEffect(() => {
-    if (hidden || typeof document === "undefined") return;
+    if (typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -139,15 +137,10 @@ function AgentView({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [hidden]);
+  }, []);
 
   useEffect(() => {
-    if (
-      hidden ||
-      !agent.stepId ||
-      siblingSteps.length < 2 ||
-      restoreFocusStep.current !== agent.stepId
-    )
+    if (siblingSteps.length < 2 || restoreFocusStep.current !== agent.stepId)
       return;
     const nav = siblingsNavRef.current;
     if (!nav) return;
@@ -157,16 +150,14 @@ function AgentView({
     if (!targetBtn) return;
     restoreFocusStep.current = null;
     targetBtn.focus({ preventScroll: true });
-  }, [hidden, agent.stepId, siblingSteps, restoreFocusStep]);
-  const archived = Boolean(
-    agent.stepId && run && !step && (run.stepsBefore ?? 0) > 0,
-  );
+  }, [agent.stepId, siblingSteps, restoreFocusStep]);
+  const archived = Boolean(run && !step && (run.stepsBefore ?? 0) > 0);
   const live =
     !!run && LIVE.includes(run.status) && !!step && LIVE.includes(step.status);
   const liveInterval = streamConnected ? 30000 : 1000;
   const transcript = useWorkbench(
     reader,
-    agent.stepId && (!run || step?.childRunId || archived)
+    !run || step?.childRunId || archived
       ? { kind: "workflow-transcript", id: agent.runId, stepId: agent.stepId }
       : null,
     live || !run ? liveInterval : 0,
@@ -184,7 +175,7 @@ function AgentView({
     selected && selected > omitted && selected <= pages ? selected : undefined;
   const history = useWorkbench(
     reader,
-    current && agent.stepId
+    current
       ? {
           kind: "workflow-transcript",
           id: agent.runId,
@@ -208,16 +199,16 @@ function AgentView({
   const { busy: stopBusy, stop } = useWorkflowStop(
     client,
     run,
-    hidden ? undefined : canCancelWorkflow,
+    canCancelWorkflow,
     () => page.refresh(),
   );
   const git = useWorkspaceGit(
     client,
-    run?.execution?.version.conversation ?? null,
+    mobile ? null : (run?.execution?.version.conversation ?? null),
   );
   const result = useWorkbench(
     reader,
-    detail && agent.stepId
+    detail
       ? { kind: "workflow-detail", id: agent.runId, stepId: agent.stepId }
       : null,
     // Changing to zero performs one final read, including failure/cancellation.
@@ -226,7 +217,7 @@ function AgentView({
   const transcriptNudge = transcript.nudge;
   const resultNudge = result.nudge;
   useEffect(() => {
-    if (!workbenchStream || !agent.stepId) return;
+    if (!workbenchStream) return;
     return workbenchStream.onEvent((event) => {
       if (event.kind !== "workbench-dirty") return;
       const matchesRun = !event.runId || event.runId === agent.runId;
@@ -255,14 +246,9 @@ function AgentView({
   const lastTop = useRef(0);
   const started = useRef(false);
   useLayoutEffect(() => {
-    if (!hidden && !agent.stepId && scroll.current)
-      scroll.current.scrollTop = lastTop.current;
-  }, [hidden, agent.stepId]);
-  useLayoutEffect(() => {
-    if (hidden) return;
-    if (!started.current && (!agent.stepId || run)) {
+    if (!started.current && run) {
       started.current = true;
-      stick.current = !!agent.stepId && live;
+      stick.current = live;
       if (scroll.current)
         scroll.current.scrollTop = stick.current
           ? scroll.current.scrollHeight
@@ -270,17 +256,32 @@ function AgentView({
       lastTop.current = scroll.current?.scrollTop ?? 0;
     }
     if (run && !live) stick.current = false;
-  }, [hidden, agent.stepId, run, live]);
+  }, [run, live]);
   // A fresh retained read can replace same-size text; it is not a resize.
-  useFollowResize(scroll, body, stick, !!hidden);
-  useActiveScrollRelease(scroll, !!hidden, () => {
+  useFollowResize(scroll, body, stick, false);
+  useActiveScrollRelease(scroll, false, () => {
     if (!stick.current) return;
     stick.current = false;
     setAway(true);
   });
+  const stopControl =
+    run && workflowLive(run) && canCancelWorkflow?.(run) ? (
+      <button
+        type="button"
+        className={
+          mobile ? "ghost workflow-line-stop" : "danger readonly-composer-stop"
+        }
+        aria-label={t("Cancel workflow — request stop")}
+        title={t("Cancel workflow — request stop")}
+        disabled={stopBusy}
+        onClick={stop}
+      >
+        <FiSquare aria-hidden="true" />
+        {mobile && t("Stop")}
+      </button>
+    ) : undefined;
   return (
     <section
-      hidden={hidden}
       className="chat-workspace workflow-agent"
       aria-label={t("Subagent context")}
     >
@@ -291,14 +292,12 @@ function AgentView({
               {backLabel}
             </button>
             <FiCpu aria-hidden="true" />
-            <h2 title={agent.stepId ?? agent.runId}>
+            <h2 title={agent.stepId}>
               {step
                 ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
                 : agent.label}
             </h2>
-            <span className="conversation-badge">
-              {agent.stepId ? t("Subagent") : t("Workflow")}
-            </span>
+            <span className="conversation-badge">{t("Subagent")}</span>
           </div>
           {(step ?? run) && (
             <span className={`ep-state ${(step ?? run)?.status}`}>
@@ -311,7 +310,6 @@ function AgentView({
         className="chat-messages"
         ref={scroll}
         onScroll={(event) => {
-          if (hidden) return;
           const el = event.currentTarget;
           if (el.clientHeight === 0) return;
           const atBottom =
@@ -336,91 +334,67 @@ function AgentView({
         }}
       >
         <div ref={body}>
-          {agent.stepId && page.error && (
+          {page.error && (
             <p role="alert" className="banner-notice">
               {describeError(t, page.error)}
             </p>
           )}
-          {/* A whole workflow's card heads itself with its goal and state. */}
-          {run && agent.stepId && (
+          {run && siblingSteps.length > 1 && (
             <div className="workflow-agent-nav">
-              <button
-                type="button"
-                className="ghost"
-                onClick={() =>
-                  onOpenAgent({ runId: run.id, stepId: null, label: run.goal })
-                }
+              <nav
+                ref={siblingsNavRef}
+                className="workflow-agent-siblings"
+                aria-label={t("Subagents in this run")}
               >
-                {t("Open workflow details")}
-              </button>
-              {siblingSteps.length > 1 && (
-                <nav
-                  ref={siblingsNavRef}
-                  className="workflow-agent-siblings"
-                  aria-label={t("Subagents in this run")}
-                >
-                  {siblingSteps.map((sibling) => {
-                    const label = workflowAgentLabel(sibling.id);
-                    const currentSibling = sibling.id === agent.stepId;
-                    return (
-                      <button
-                        type="button"
-                        key={sibling.id}
-                        data-sibling-step={sibling.id}
-                        className={`ghost workflow-agent-sibling${currentSibling ? " active" : ""}`}
-                        aria-current={currentSibling ? "page" : undefined}
-                        onClick={() => {
-                          if (currentSibling) return;
-                          restoreFocusStep.current = sibling.id;
-                          onOpenAgent({
-                            runId: run.id,
-                            stepId: sibling.id,
-                            label,
-                          });
-                        }}
-                      >
-                        <span
-                          className={`agent-dot ${sibling.status}`}
-                          aria-hidden="true"
-                        />
-                        <span>{`${tx(sibling.kind)} · ${label}`}</span>
-                      </button>
-                    );
-                  })}
-                </nav>
-              )}
+                {siblingSteps.map((sibling) => {
+                  const label = workflowAgentLabel(sibling.id);
+                  const currentSibling = sibling.id === agent.stepId;
+                  return (
+                    <button
+                      type="button"
+                      key={sibling.id}
+                      data-sibling-step={sibling.id}
+                      className={`ghost workflow-agent-sibling${currentSibling ? " active" : ""}`}
+                      aria-current={currentSibling ? "page" : undefined}
+                      onClick={() => {
+                        if (currentSibling) return;
+                        restoreFocusStep.current = sibling.id;
+                        onOpenAgent({
+                          runId: run.id,
+                          stepId: sibling.id,
+                          label,
+                        });
+                      }}
+                    >
+                      <span
+                        className={`agent-dot ${sibling.status}`}
+                        aria-hidden="true"
+                      />
+                      <span>{`${tx(sibling.kind)} · ${label}`}</span>
+                    </button>
+                  );
+                })}
+              </nav>
             </div>
           )}
-          {mobile && step && (
-            <p className="workflow-agent-mobile-meta">
-              <span className={`ep-state ${step.status}`}>
-                {tx(step.status)}
-              </span>
-              <span>
-                {tx(step.kind)}
-                {step.model && ` · ${modelLabel(step.model)}`}
-              </span>
-            </p>
+          {mobile && (
+            <div className="workflow-agent-mobile-meta">
+              <span>{t("Subagent read-only view")}</span>
+              {step && (
+                <span className={`ep-state ${step.status}`}>
+                  {tx(step.status)}
+                </span>
+              )}
+              {step?.model && <span>{modelLabel(step.model)}</span>}
+              {stopControl}
+            </div>
           )}
-          {run && agent.stepId && (
+          {run && (
             <p className="inspector-note workflow-agent-goal">
               {t("Workflow")}: {run.goal} · {tx(run.phase)} · {tx(run.status)}
             </p>
           )}
-          {!agent.stepId && (
-            <WorkflowCard
-              client={client}
-              reader={reader}
-              viewer={viewer}
-              workbenchStream={workbenchStream}
-              id={agent.runId}
-              canCancelWorkflow={hidden ? undefined : canCancelWorkflow}
-              onOpenAgent={onOpenAgent}
-            />
-          )}
-          {agent.stepId && transcript.error && (
-            <p role="alert">{transcript.error}</p>
-          )}
+          {transcript.error && <p role="alert">{transcript.error}</p>}
           {pages > 0 && (
             <nav aria-label={t("Earlier agent activity")}>
               <button
@@ -468,16 +442,15 @@ function AgentView({
               {current && history.error && <p role="alert">{history.error}</p>}
             </nav>
           )}
-          {agent.stepId &&
-            (turn ? (
-              <ChatTurnView
-                key={current ?? "latest"}
-                turn={turn}
-                reading={away || !!current}
-              />
-            ) : (
-              <p className="inspector-note">{t("No transcript yet.")}</p>
-            ))}
+          {turn ? (
+            <ChatTurnView
+              key={current ?? "latest"}
+              turn={turn}
+              reading={away || !!current}
+            />
+          ) : (
+            <p className="inspector-note">{t("No transcript yet.")}</p>
+          )}
           {(step || archived) && (
             <section
               className="workflow-agent-result"
@@ -532,37 +505,35 @@ function AgentView({
           {t("Latest messages")}
         </button>
       )}
-      <ExecutionDeck
-        client={reader}
-        runs={run ? [run] : []}
-        viewingAgent={agent}
-        onOpenAgent={onOpenAgent}
-        onBackToMain={onBack}
-      />
-      <ReadOnlyAgentComposer
-        label={agent.label}
-        model={step?.model ? modelLabel(step.model) : undefined}
-        folderName={
-          run?.execution?.cwd ? lastSegment(run.execution.cwd) : undefined
-        }
-        folderTitle={run?.execution?.cwd}
-        git={git}
-        costUsd={step?.live?.costUsd}
-        stop={
-          run && workflowLive(run) && canCancelWorkflow?.(run) ? (
-            <button
-              type="button"
-              className="danger readonly-composer-stop"
-              aria-label={t("Cancel workflow — request stop")}
-              title={t("Cancel workflow — request stop")}
-              disabled={stopBusy || hidden}
-              onClick={stop}
-            >
-              <FiSquare aria-hidden="true" />
-            </button>
-          ) : undefined
-        }
-      />
+      {!mobile && (
+        <>
+          <ExecutionDeck
+            client={reader}
+            runs={run ? [run] : []}
+            viewingAgent={agent}
+            record={{
+              client,
+              reader,
+              viewer,
+              workbenchStream,
+              canCancelWorkflow,
+            }}
+            onOpenAgent={onOpenAgent}
+            onBackToMain={onBack}
+          />
+          <ReadOnlyAgentComposer
+            label={agent.label}
+            model={step?.model ? modelLabel(step.model) : undefined}
+            folderName={
+              run?.execution?.cwd ? lastSegment(run.execution.cwd) : undefined
+            }
+            folderTitle={run?.execution?.cwd}
+            git={git}
+            costUsd={step?.live?.costUsd}
+            stop={stopControl}
+          />
+        </>
+      )}
     </section>
   );
 }

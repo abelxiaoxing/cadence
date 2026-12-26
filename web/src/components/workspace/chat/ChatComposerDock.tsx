@@ -147,15 +147,19 @@ export function ChatComposerDock({
         <ChatComposer
           {...composerProps}
           anchor={strip}
-          workspace={{
-            folderName: folderLabel?.name ?? workingFolder,
-            folderPrefix: folderLabel?.prefix,
-            folderSeparator: folderLabel?.separator,
-            folderTitle: workingFolder,
-            onOpenFolder,
-            git,
-            costUsd,
-          }}
+          workspace={
+            mobile
+              ? undefined
+              : {
+                  folderName: folderLabel?.name ?? workingFolder,
+                  folderPrefix: folderLabel?.prefix,
+                  folderSeparator: folderLabel?.separator,
+                  folderTitle: workingFolder,
+                  onOpenFolder,
+                  git,
+                  costUsd,
+                }
+          }
         />
       </div>
     </>

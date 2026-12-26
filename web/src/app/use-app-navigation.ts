@@ -96,38 +96,18 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
     );
   }, []);
 
-  // A workflow subagent (or run) shown in the main area over the current view.
+  // Only a child transcript covers the conversation. Sibling switches keep
+  // the original return target instead of adding another navigation level.
   const [agent, showAgent] = useState<WorkflowAgent | null>(null);
-  const [parentRun, setParentRun] = useState<WorkflowAgent | null>(null);
-  const entry = useRef<HTMLElement | null>(null),
-    stepEntry = useRef<HTMLElement | null>(null);
+  const entry = useRef<HTMLElement | null>(null);
   const setAgent = useCallback((next: WorkflowAgent | null) => {
     if (next)
       entry.current = globalThis.document?.activeElement as HTMLElement | null;
-    setParentRun(null);
     showAgent(next);
   }, []);
-  const openChild = (next: WorkflowAgent) => {
-    if (next.stepId && agent && !agent.stepId && agent.runId === next.runId) {
-      stepEntry.current = globalThis.document
-        ?.activeElement as HTMLElement | null;
-      setParentRun(agent);
-    } else if (
-      !(
-        next.stepId &&
-        parentRun &&
-        !parentRun.stepId &&
-        parentRun.runId === next.runId
-      )
-    ) {
-      setParentRun(null);
-    }
-    showAgent(next);
-  };
   const backFromAgent = () => {
-    const origin = parentRun ? stepEntry.current : entry.current;
-    showAgent(parentRun);
-    setParentRun(null);
+    const origin = entry.current;
+    showAgent(null);
     if (origin)
       requestAnimationFrame(() => {
         if (origin.isConnected) origin.focus({ preventScroll: true });
@@ -413,8 +393,7 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
     freshChatId,
     focusRequest,
     agent,
-    parentRun,
-    openChild,
+    switchAgent: showAgent,
     backFromAgent,
     setAgent,
     projectOpen,

@@ -90,9 +90,10 @@ it.each([
     expect(html).toContain(` · ${failed}</p>`);
     expect(html).toContain("Agent review rejected: missing acceptance test.");
     expect(html).not.toContain('class="ep-state failed"');
-    expect(html).toContain(
+    expect(html).not.toContain(
       locale === "en" ? "Open workflow details" : "查看执行详情",
     );
+    expect(html).toContain('class="ghost deck-goal"');
     expect(run.steps[0].exitCode).toBe(0);
   },
 );
@@ -292,63 +293,80 @@ it("retains transcript and step result access for archived steps when stepsBefor
   });
 });
 
-it("renders a sibling subagent switcher for runs with multiple childRunId steps while excluding non-subagent steps", () => {
-  const run: WorkflowRun = {
-    id: randomUUID(),
-    epoch: randomUUID(),
-    goal: "Multi-agent run",
-    status: "running",
-    phase: "implementing",
-    notice: "",
-    mergedCommit: null,
-    humanReviewed: false,
-    steps: [
-      {
-        id: "engineer-11111111-1111-1111-1111-111111111111",
-        childRunId: randomUUID(),
-        kind: "implementation",
-        status: "completed",
-        text: "done",
-        exitCode: 0,
-        truncated: false,
-      },
-      {
-        id: "check-tests",
-        kind: "check",
-        status: "completed",
-        text: "ok",
-        exitCode: 0,
-        truncated: false,
-      },
-      {
-        id: "verifier-22222222-2222-2222-2222-222222222222",
-        childRunId: randomUUID(),
-        kind: "review",
-        status: "running",
-        text: "",
-        exitCode: null,
-        truncated: false,
-      },
-    ],
-  };
-  observed.run = run;
-  const html = renderToStaticMarkup(
-    <LocaleProvider initial="en">
-      <WorkflowAgentView
-        client={new ServiceClient(transport())}
-        agent={{
-          runId: run.id,
-          stepId: run.steps[0].id,
-          label: "engineer",
-        }}
-        backLabel="Back"
-        onBack={() => {}}
-        onOpenAgent={() => {}}
-      />
-    </LocaleProvider>,
-  );
-  expect(html).toContain('aria-label="Subagents in this run"');
-  expect(html).toContain("engineer");
-  expect(html).toContain("verifier");
-  expect(html).not.toContain("check-tests");
-});
+it.each([false, true])(
+  "keeps sibling switching and Stop without a bottom panel on phones (mobile: %s)",
+  (mobile) => {
+    const run: WorkflowRun = {
+      id: randomUUID(),
+      epoch: randomUUID(),
+      goal: "Multi-agent run",
+      status: "running",
+      phase: "implementing",
+      notice: "",
+      mergedCommit: null,
+      humanReviewed: false,
+      steps: [
+        {
+          id: "engineer-11111111-1111-1111-1111-111111111111",
+          childRunId: randomUUID(),
+          kind: "implementation",
+          status: "completed",
+          text: "done",
+          exitCode: 0,
+          truncated: false,
+        },
+        {
+          id: "check-tests",
+          kind: "check",
+          status: "completed",
+          text: "ok",
+          exitCode: 0,
+          truncated: false,
+        },
+        {
+          id: "verifier-22222222-2222-2222-2222-222222222222",
+          childRunId: randomUUID(),
+          kind: "review",
+          status: "running",
+          text: "",
+          exitCode: null,
+          truncated: false,
+        },
+      ],
+    };
+    observed.run = run;
+    const html = renderToStaticMarkup(
+      <LocaleProvider initial="en">
+        <WorkflowAgentView
+          client={new ServiceClient(transport())}
+          agent={{
+            runId: run.id,
+            stepId: run.steps[0].id,
+            label: "engineer",
+          }}
+          mobile={mobile}
+          canCancelWorkflow={(current) => current === run}
+          backLabel="Back"
+          onBack={() => {}}
+          onOpenAgent={() => {}}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain('aria-label="Subagents in this run"');
+    expect(
+      html.match(/aria-label="Cancel workflow — request stop"/g),
+    ).toHaveLength(1);
+    if (mobile) {
+      expect(html).toContain("Subagent read-only view");
+      expect(html).not.toMatch(
+        /execution-deck|readonly-composer|deck-shortcut/,
+      );
+    } else {
+      expect(html).toContain('class="execution-deck viewing-agent"');
+      expect(html).toContain('class="execution-deck readonly-composer"');
+    }
+    expect(html).toContain("engineer");
+    expect(html).toContain("verifier");
+    expect(html).not.toContain("check-tests");
+  },
+);

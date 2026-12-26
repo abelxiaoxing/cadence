@@ -1,4 +1,4 @@
-/** Pure readonly workflow-run window observation, transcript placement, and
+/** Pure readonly workflow-run window observation and
  * AgentDock group aggregation for an open conversation. */
 import { useEffect, useMemo, useState } from "react";
 import type { CadenceConversation } from "../../../../../src/service/contracts/workbench.ts";
@@ -9,7 +9,6 @@ import { dockGroups } from "../../../navigation/workflow-assignments";
 import type { ConversationAgents } from "../AgentDock";
 import {
   nextRunWindow,
-  placeWorkflows,
   RUN_WINDOW,
   research,
   workflowLive,
@@ -136,11 +135,6 @@ export function useConversationRuns({
     earlier,
   ]);
 
-  const placed = useMemo(
-    () => placeWorkflows(turns, flows.runs.values(), earlier),
-    [turns, flows.runs, earlier],
-  );
-
   const latestSettledDeliveryId = useMemo(() => {
     let latestId: string | undefined;
     let latestAt = -1;
@@ -160,7 +154,6 @@ export function useConversationRuns({
     flows,
     liveWorkflow,
     activeImplementation,
-    placed,
     latestSettledDeliveryId,
     failedRunsCount: flows.failed?.size ?? 0,
   };

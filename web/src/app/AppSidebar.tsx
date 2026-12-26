@@ -1,5 +1,5 @@
 /** Left navigation sidebar: persistent TaskSidebar shell. */
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../src/service/contracts/workflow.ts";
 import type {
@@ -11,7 +11,6 @@ import type { BrowserClient } from "../client/browser";
 import type { useConversationHistory } from "../client/use-conversation-history";
 import type { RetainedTaskHistory } from "../client/use-retained-task-workspace";
 import type { ActivityListProps } from "../components/workspace/ActivityList";
-import type { WorkflowAgent } from "../components/workspace/AgentDock";
 import { TaskSidebar } from "../components/workspace/TaskSidebar";
 import type { CanCancelWorkflow } from "../components/workspace/WorkflowPanel";
 import { describeError, useT } from "../i18n/locale";
@@ -52,7 +51,8 @@ export function AppSidebar({
   historyRosterWorkflows,
   workflowError,
   workflowLoading = false,
-  agent,
+  selectedWorkflow,
+  workflowDetails,
   onSelectWorkflow,
   canCancelWorkflow,
   onCancelWorkflow,
@@ -109,8 +109,9 @@ export function AppSidebar({
   };
   workflowError: boolean;
   workflowLoading?: boolean;
-  agent: WorkflowAgent | null;
-  onSelectWorkflow(run: WorkflowRun, conversationId: string | null): void;
+  selectedWorkflow?: string;
+  workflowDetails?: ReactNode;
+  onSelectWorkflow(run: WorkflowRun): void;
   canCancelWorkflow: CanCancelWorkflow;
   onCancelWorkflow(run: WorkflowRun): Promise<void>;
   onSelectTask(id: string, title?: string): void;
@@ -189,7 +190,8 @@ export function AppSidebar({
       workflowLinks={historyRosterWorkflows?.links}
       workflowError={workflowError}
       workflowLoading={workflowLoading}
-      selectedWorkflow={agent?.runId}
+      selectedWorkflow={selectedWorkflow}
+      workflowDetails={workflowDetails}
       onWorkflow={onSelectWorkflow}
       canCancelWorkflow={canCancelWorkflow}
       onCancelWorkflow={onCancelWorkflow}

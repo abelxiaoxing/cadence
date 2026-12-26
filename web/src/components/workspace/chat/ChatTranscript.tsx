@@ -9,7 +9,6 @@ import type {
   ChatTreeNode,
 } from "../../../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
-import type { ServiceClient } from "../../../../../src/service-client.ts";
 import {
   editHead,
   offBranch,
@@ -31,15 +30,16 @@ import type { placeDesign } from "../DesignCard";
 import { QuestionRail, type RailQuestion } from "../QuestionRail";
 import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
 import { WorkflowLine } from "../workflow/WorkflowLine";
-import type {
-  CanCancelWorkflow,
-  placeWorkflows,
-} from "../workflow/workflow-helpers";
+import {
+  WorkflowRecord,
+  type WorkflowRecordAccess,
+} from "../workflow/WorkflowRecord";
+import type { placeWorkflows } from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { SearchRevealTarget, Target } from "./types";
 
 interface TranscriptRowsProps {
-  client: ServiceClient;
+  record: WorkflowRecordAccess;
   count: number;
   rows: readonly (WindowRow & { turn: LoadedTurn })[];
   lazy: ReturnType<typeof useLazyWindow>;
@@ -47,10 +47,8 @@ interface TranscriptRowsProps {
   placed: ReturnType<typeof placeWorkflows>;
   dockedRun?: WorkflowRun;
   latestSettledDeliveryId?: string;
-  canCancelWorkflow?: CanCancelWorkflow;
   onOpenAgent?(agent: WorkflowAgent): void;
   onDiscuss(text: string): void;
-  onWorkflowChanged(): void;
   designSlot: ReturnType<typeof placeDesign>;
   designLine?: ReactNode;
   versions: ReadonlyMap<string, readonly ChatTreeNode[]>;
@@ -132,7 +130,7 @@ function TranscriptNote({
  * and the Send's first-frame echo. Only the window's rendering inputs
  * matter here, not the identity of its controller. */
 export function useTranscriptRows({
-  client,
+  record,
   count,
   rows,
   lazy: { hidden, placeholder, recordMeasured, register },
@@ -140,9 +138,7 @@ export function useTranscriptRows({
   placed,
   dockedRun,
   latestSettledDeliveryId,
-  canCancelWorkflow,
   onOpenAgent,
-  onWorkflowChanged,
   onDiscuss,
   designSlot,
   designLine,
@@ -166,12 +162,12 @@ export function useTranscriptRows({
       return (
         <WorkflowLine
           key={run.id}
-          client={client}
+          client={record.client}
           run={run}
           defaultExpanded={run.id === latestSettledDeliveryId}
-          canCancelWorkflow={canCancelWorkflow}
-          onOpen={() =>
-            onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
+          canCancelWorkflow={record.canCancelWorkflow}
+          record={
+            <WorkflowRecord {...record} id={run.id} onOpenAgent={onOpenAgent} />
           }
           onOpenStep={(step) =>
             onOpenAgent?.({
@@ -181,7 +177,7 @@ export function useTranscriptRows({
             })
           }
           onDiscuss={onDiscuss}
-          onChanged={onWorkflowChanged}
+          onChanged={record.onChanged}
         />
       );
     };
@@ -257,7 +253,7 @@ export function useTranscriptRows({
       endDesign: designSlot.kind === "end" && designLine,
     };
   }, [
-    client,
+    record,
     count,
     rows,
     hidden,
@@ -268,9 +264,7 @@ export function useTranscriptRows({
     placed,
     dockedRun,
     latestSettledDeliveryId,
-    canCancelWorkflow,
     onOpenAgent,
-    onWorkflowChanged,
     onDiscuss,
     designSlot,
     designLine,

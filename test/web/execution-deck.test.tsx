@@ -161,7 +161,7 @@ function turnSource(
 }
 
 describe("ExecutionDeck", () => {
-  it("collapses completely when idle and renders telemetry, hairline, cards and timeline when active", () => {
+  it("keeps context percentages visible without opening workflow details", () => {
     const idle = renderToStaticMarkup(
       <LocaleProvider initial="zh">
         <ExecutionDeck client={dummyClient} runs={[]} />
@@ -179,7 +179,16 @@ describe("ExecutionDeck", () => {
     });
     const active = renderToStaticMarkup(
       <LocaleProvider initial="zh">
-        <ExecutionDeck client={dummyClient} runs={[run]} />
+        <ExecutionDeck
+          client={dummyClient}
+          runs={[run]}
+          context={{
+            tokens: 30_000,
+            window: 1_000_000,
+            provider: "fixture",
+            model: "main",
+          }}
+        />
       </LocaleProvider>,
     );
     expect(active).toContain('class="execution-deck"');
@@ -189,13 +198,45 @@ describe("ExecutionDeck", () => {
     expect(active).toMatch(
       /title="worker-1 · src\/index.ts · claude-sonnet-4 · high · [^"]*11% · 工具 7"/,
     );
-    expect(active.replace(/<[^>]*>/g, "")).not.toMatch(
-      /11%|claude-sonnet|src\/index.ts|时间线/,
-    );
-    expect(active).not.toMatch(/role="meter"|deck-details/);
+    const visible = active.replace(/<[^>]*>/g, "");
+    expect(visible).not.toMatch(/claude-sonnet|src\/index.ts|时间线/);
+    expect(visible.match(/11%/g)).toHaveLength(4);
+    expect(visible).toContain("3%");
+    expect(active).toMatch(/<meter [^>]*max="1000000"[^>]*value="30000"/);
+    expect(active).not.toContain("deck-details");
   });
 
-  it("shows vertical main tab, selected amber eye card, subagent context hairline and read-only composer", () => {
+  it("distinguishes unknown, zero and over-window context without fabricating percentages", () => {
+    const run = makeRun({
+      steps: [
+        makeStep("none", { live: { toolCount: 2, contextTokens: 80 } }),
+        makeStep("empty", {
+          live: { toolCount: 1, contextTokens: 0, contextWindow: 100 },
+        }),
+        makeStep("over", {
+          live: { toolCount: 1, contextTokens: 120, contextWindow: 100 },
+        }),
+      ],
+    });
+    const render = (tokens: number | null) =>
+      renderToStaticMarkup(
+        <ExecutionDeck
+          client={dummyClient}
+          runs={[run]}
+          context={{ tokens, window: 100, provider: "fixture", model: "main" }}
+        />,
+      );
+    const unknown = render(null);
+    expect(unknown).not.toContain("<meter");
+    expect(unknown.match(/class="deck-percent">[^<]+/g)).toEqual([
+      'class="deck-percent">0%',
+      'class="deck-percent">120%',
+    ]);
+    expect(render(0)).toContain("<span>0%</span><meter");
+    expect(render(120)).toMatch(/<span>120%<\/span><meter [^>]*value="100"/);
+  });
+
+  it("shows the selected agent's own context strip and read-only composer", () => {
     const run = makeRun();
     const html = renderToStaticMarkup(
       <LocaleProvider initial="zh">
@@ -235,7 +276,7 @@ describe("ExecutionDeck", () => {
     expect(html).toMatch(
       /<button[^>]*title="worker-b · web\/src\/App.tsx · [^"]*24%[^>]*aria-current="true"/,
     );
-    expect(html).not.toContain('role="meter"');
+    expect(html).toMatch(/<span>24%<\/span><meter [^>]*value="240000"/);
     expect(html).toContain("正在查看 worker-b（只读）");
     expect(html).toContain("cadence");
     expect(html).toContain("●4");
@@ -396,7 +437,6 @@ describe("Zern transcript presentation", () => {
           client={client}
           run={run}
           defaultExpanded
-          onOpen={() => {}}
           onOpenStep={() => {}}
         />
       </LocaleProvider>,
