@@ -495,7 +495,7 @@ it("real generated owner: independent assignments run in their own worktrees bes
       phase: "finished",
       mergedCommit: null,
     });
-    expect(recovered.value.response.run.notice).toContain("Interrupted");
+    expect(recovered.value.response.run.notice).toMatch(/\binterrupted\b/i);
     // No landing intent was recorded: the branch had not been touched.
     expect(recovered.value.response.run.notice).not.toContain(
       "A landing had started",

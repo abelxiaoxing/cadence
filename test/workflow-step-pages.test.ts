@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
 import { hash } from "../src/service/private-files.ts";
-import type { Live } from "../src/service/workflows/types.ts";
+import { type Live, RECORD_BYTES } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
@@ -174,7 +174,7 @@ it("settleInterrupted clips step previews when recovery notices would push state
       id: `research-${i + 1}-${randomUUID()}`,
       kind: "research" as const,
       status: i === 23 ? ("running" as const) : ("completed" as const),
-      text: "x".repeat(16234),
+      text: "",
       exitCode: i === 23 ? null : 0,
       truncated: false,
     })),
@@ -182,9 +182,13 @@ it("settleInterrupted clips step previews when recovery notices would push state
     mergedCommit: null,
     humanReviewed: false,
   };
+  // Leave one byte free so recovery must clip regardless of notice wording.
+  const room = RECORD_BYTES - Buffer.byteLength(JSON.stringify(nearLimit)) - 1;
+  const width = Math.floor(room / nearLimit.steps.length);
+  for (const step of nearLimit.steps) step.text = "x".repeat(width);
+  nearLimit.steps[0].text += "x".repeat(room % nearLimit.steps.length);
   const initialJson = JSON.stringify(nearLimit);
-  expect(Buffer.byteLength(initialJson)).toBeLessThan(384 * 1024);
-  expect(Buffer.byteLength(initialJson)).toBeGreaterThan(384 * 1024 - 160);
+  expect(Buffer.byteLength(initialJson)).toBe(RECORD_BYTES - 1);
   const records = new Map<string, string>([
     [`/fixture/runs/${id}/state.json`, initialJson],
   ]);
