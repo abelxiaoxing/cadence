@@ -2,6 +2,7 @@
  * Only the owner publishes acceptance, after the original editor has closed. */
 import { randomUUID } from "node:crypto";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
+import type { VerifierVerdict } from "../contracts/epic.ts";
 import type { WorkflowProposal, WorkflowStep } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
@@ -21,8 +22,13 @@ import {
   receiptBinding,
   runDeclaredTests,
 } from "./acceptance.ts";
+import {
+  shouldRunIndependentVerifier,
+  verifyWithIndependentReviewer,
+} from "./independent-verifier.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
+import type { SpecDisputeAdjudicator } from "./protected-tests.ts";
 import { runEngineer } from "./recovery.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -39,6 +45,8 @@ export class WorkflowVerifier {
   private readonly runner: WorkflowRunner;
   private readonly merge: WorkflowMerge;
   readonly knowledge: WorkflowKnowledge;
+  /** Optional adjudication hook used when a Builder submits `status: "spec_dispute"`. */
+  specDisputeAdjudicator?: SpecDisputeAdjudicator;
   constructor(
     store: WorkflowStore,
     runner: WorkflowRunner,
@@ -277,6 +285,32 @@ export class WorkflowVerifier {
   async verificationRound(live: Live, cwd: string, p: WorkflowProposal) {
     await this.finalize(live, cwd, p, await this.observe(live, cwd, p));
   }
+  /** Launch the independent fresh-context readonly Verifier after tests & gates
+   * pass and drive bounded repair rounds up to `limits.maxVerifierRepairs`. */
+  async runIndependentReviewAndRepair(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    options: { maxRepairs?: number; baseCommit?: string | null } = {},
+  ): Promise<VerifierVerdict> {
+    return verifyWithIndependentReviewer({
+      store: this.store,
+      runner: this.runner,
+      live,
+      cwd,
+      proposal: p,
+      maxRepairs: options.maxRepairs,
+      baseCommit: options.baseCommit,
+      repair: async (repairFailure) => {
+        await runEngineer(this.store, this.runner, this, live, cwd, p, {
+          failure: repairFailure,
+          verifierRepair: true,
+          route: live.routing.planned,
+        });
+      },
+    });
+  }
+
   /** A replay cannot silently re-run a failed gate; pass its actual failure. */
   async verifyAndRepair(
     live: Live,
@@ -286,13 +320,21 @@ export class WorkflowVerifier {
   ) {
     if (!failure) {
       try {
-        return await this.verificationRound(live, cwd, p);
+        await this.verificationRound(live, cwd, p);
       } catch (error) {
         if (!(error instanceof AttemptFailure)) throw error;
         failure = error;
       }
     }
-    // This path is entered only for combined work or replay on a new tip.
-    await runEngineer(this.store, this.runner, this, live, cwd, p, { failure });
+    if (failure) {
+      // This path is entered only for combined work or replay on a new tip.
+      await runEngineer(this.store, this.runner, this, live, cwd, p, {
+        failure,
+        route: live.routing.planned,
+      });
+    }
+    if (shouldRunIndependentVerifier(live, p)) {
+      await this.runIndependentReviewAndRepair(live, cwd, p);
+    }
   }
 }

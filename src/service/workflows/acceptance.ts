@@ -37,15 +37,31 @@ import {
 } from "./types.ts";
 
 export function gateKey(check: ExecutableCheck) {
-  return hash(
-    canonicalJson([
-      "gate",
-      check.cwdRelative ?? "",
-      check.command,
-      check.timeoutMs ?? null,
-      check.tier ?? "fast",
-    ]),
-  );
+  const base: unknown[] = [
+    "gate",
+    check.cwdRelative ?? "",
+    check.command,
+    check.timeoutMs ?? null,
+    check.tier ?? "fast",
+  ];
+  if (
+    check.scope !== undefined ||
+    check.exclusive !== undefined ||
+    check.resourceLock !== undefined ||
+    check.outputAssertions !== undefined
+  ) {
+    base.push({
+      ...(check.scope !== undefined ? { scope: check.scope } : {}),
+      ...(check.exclusive !== undefined ? { exclusive: check.exclusive } : {}),
+      ...(check.resourceLock !== undefined
+        ? { resourceLock: check.resourceLock }
+        : {}),
+      ...(check.outputAssertions !== undefined
+        ? { outputAssertions: check.outputAssertions }
+        : {}),
+    });
+  }
+  return hash(canonicalJson(base));
 }
 export function receiptBinding(live: Live, fixed = live.routing.acceptance) {
   if (!fixed) throw new ContractError("stale");

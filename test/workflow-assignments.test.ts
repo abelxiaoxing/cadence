@@ -146,3 +146,29 @@ it("one-task DAG uses the integration checkout, with no child or second verifier
   expect(f.execute.mock.calls[0][4]).toBe(cwd);
   expect(f.verifier.verifyAndRepair).not.toHaveBeenCalled();
 });
+it("executes 3-stage wave tasks in strict Phase 0 serial -> Phase 1 parallel -> Phase 2 serial integration order", async () => {
+  const f = fixture([
+    { ...task("p0", [], "src/contract.ts"), stage: 0 },
+    { ...task("p1a", ["p0"], "src/a.ts"), stage: 1 },
+    { ...task("p1b", ["p0"], "src/b.ts"), stage: 1 },
+    { ...task("p2", ["p1a", "p1b"], "src/index.ts"), stage: 2 },
+  ]);
+  await f.run();
+  expect(f.peak()).toBe(2);
+  expect(f.events.indexOf("integrated " + cwd + "-p0")).toBeLessThan(
+    f.events.indexOf("start p1a"),
+  );
+  expect(f.events.indexOf("integrated " + cwd + "-p0")).toBeLessThan(
+    f.events.indexOf("start p1b"),
+  );
+  expect(f.events.indexOf("integrated " + cwd + "-p1a")).toBeLessThan(
+    f.events.indexOf("start p2"),
+  );
+  expect(f.events.indexOf("integrated " + cwd + "-p1b")).toBeLessThan(
+    f.events.indexOf("start p2"),
+  );
+  // Phase 2 runs directly on the integration worktree `cwd`.
+  const p2Call = f.execute.mock.calls.find((c) => c[6]?.task?.id === "p2")!;
+  expect(p2Call[4]).toBe(cwd);
+  expect(f.verifier.verifyAndRepair).toHaveBeenCalledOnce();
+});
