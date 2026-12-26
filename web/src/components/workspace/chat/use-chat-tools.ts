@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,6 +64,18 @@ export function useChatTools({
   const [searchOpen, setSearchOpen] = useState(false);
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
+  const searchOpener = useRef<HTMLElement | null>(null);
+  // Capture before the bar's focus effect, once per opening (including shortcuts).
+  useLayoutEffect(() => {
+    if (searchOpen) {
+      const previous = document.activeElement;
+      searchOpener.current = previous instanceof HTMLElement ? previous : null;
+    } else {
+      const previous = searchOpener.current;
+      searchOpener.current = null;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    }
+  }, [searchOpen]);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [externalSearchJump, setExternalSearchJump] = useState<{
     ticket: number;

@@ -80,6 +80,15 @@ export function FilesPanel({
     preview,
     onReference,
   });
+  const menuPath =
+    state.menu && state.menu.target.kind !== "list" && state.menuItems.length
+      ? state.menu.target.entry.path
+      : undefined;
+  const openButtonMenu: typeof state.openButtonMenu = (event, target) => {
+    // Pointer activation does not focus buttons in every browser.
+    event.currentTarget.focus({ preventScroll: true });
+    state.openButtonMenu(event, target);
+  };
   const selected = preview?.path ?? null;
   const openFilePreview = preview?.openFilePreview ?? noPreview;
 
@@ -390,7 +399,8 @@ export function FilesPanel({
                 onOpenDir={state.navigateTo}
                 onOpenFile={openFilePreview}
                 onReference={onReference}
-                onOpenButtonMenu={state.openButtonMenu}
+                menuPath={menuPath}
+                onOpenButtonMenu={openButtonMenu}
                 onStartRename={state.startRename}
                 onRenameChange={state.setRenameDraft}
                 onRenameSubmit={state.submitRename}
@@ -427,7 +437,8 @@ export function FilesPanel({
             onRenameChange={state.setRenameDraft}
             onRenameSubmit={state.submitRename}
             onRenameCancel={() => state.setRenaming(null)}
-            onOpenButtonMenu={state.openButtonMenu}
+            menuPath={menuPath}
+            onOpenButtonMenu={openButtonMenu}
           />
         )}
       </section>

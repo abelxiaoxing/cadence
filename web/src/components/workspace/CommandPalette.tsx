@@ -33,6 +33,7 @@ import { createUserFilesClient, lastSegment } from "../../client/user-files";
 import { isProjectRelativePath } from "../../composer/at-mention";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
 import { rowTime } from "../../navigation/time-groups";
+import { containTab, useTabPanel } from "../ui/dialog-keyboard";
 import { clampUtf8Query } from "./chat/ChatSearchBar";
 
 const MAX_PALETTE_CONVERSATIONS = 40;
@@ -128,6 +129,8 @@ export function CommandPalette({
   );
   const [localTab, setLocalTab] = useState<PaletteTab>(initialTab);
   const tab = controlledTab ?? localTab;
+  const results = useTabPanel(tab);
+  const listId = `${results.panel.id}-list`;
   const selectTab = useCallback(
     (next: PaletteTab) => {
       if (onTabChange) onTabChange(next);
@@ -438,6 +441,7 @@ export function CommandPalette({
           run: () => {
             if (action.showShortcuts) {
               setShortcutsOpen(true);
+              inputRef.current?.focus({ preventScroll: true });
               return;
             }
             if (action.switchTab) {
@@ -691,28 +695,7 @@ export function CommandPalette({
             }
             return;
           }
-          if (shortcutsOpen) return;
-          if (event.key === "Tab" && !event.ctrlKey && !event.metaKey) {
-            event.preventDefault();
-            const cur = tabs.findIndex((item) => item.id === tab);
-            const next =
-              tabs[
-                (cur + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length
-              ];
-            selectTab(next.id);
-            return;
-          }
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            if (!rows.length) return;
-            event.preventDefault();
-            const step = event.key === "ArrowDown" ? 1 : -1;
-            setPicked((activeIdx + step + rows.length) % rows.length);
-            return;
-          }
-          if (event.key === "Enter" && activeIdx >= 0 && rows[activeIdx]) {
-            event.preventDefault();
-            rows[activeIdx].run();
-          }
+          containTab(event);
         }}
       >
         <div className="cmd-palette-head">
@@ -720,6 +703,32 @@ export function CommandPalette({
           <input
             ref={inputRef}
             type="search"
+            role="combobox"
+            aria-expanded={!shortcutsOpen}
+            aria-autocomplete={shortcutsOpen ? undefined : "list"}
+            aria-controls={shortcutsOpen ? undefined : listId}
+            aria-activedescendant={
+              !shortcutsOpen && activeIdx >= 0
+                ? `${listId}-${activeIdx}`
+                : undefined
+            }
+            onKeyDown={(event) => {
+              if (
+                shortcutsOpen ||
+                activeIdx < 0 ||
+                event.defaultPrevented ||
+                isComposingEvent(event)
+              )
+                return;
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                setPicked((activeIdx + step + rows.length) % rows.length);
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                rows[activeIdx].run();
+              }
+            }}
             value={query}
             placeholder={
               tab === "files"
@@ -778,13 +787,16 @@ export function CommandPalette({
           </div>
         ) : (
           <>
-            <div className="cmd-palette-tabs" role="tablist">
+            <div
+              className="cmd-palette-tabs"
+              role="tablist"
+              aria-label={t("Command palette")}
+            >
               {tabs.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={tab === item.id}
+                  {...results.tab(item.id)}
                   className={`cmd-palette-tab${tab === item.id ? " active" : ""}`}
                   onClick={() => selectTab(item.id)}
                 >
@@ -792,7 +804,7 @@ export function CommandPalette({
                 </button>
               ))}
             </div>
-            <div className="cmd-palette-list" role="listbox" ref={listRef}>
+            <div className="cmd-palette-list" {...results.panel}>
               {tab === "messages" && msgState.error && (
                 <p className="cmd-palette-note" role="alert">
                   {describeError(t, msgState.error)}
@@ -816,64 +828,76 @@ export function CommandPalette({
                   )}
                 </p>
               )}
-              {rows.map((row, index) => {
-                const showHeading =
-                  tab === "all" &&
-                  row.kind !== "message" &&
-                  (index === 0 || rows[index - 1].kind !== row.kind);
-                return (
-                  <Fragment key={row.key}>
-                    {showHeading && row.kind !== "message" && (
-                      <div className="cmd-palette-group" role="presentation">
-                        {t(GROUP_LABELS[row.kind])}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      role="option"
-                      data-palette-index={index}
-                      aria-selected={index === activeIdx}
-                      className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
-                      onMouseEnter={() => setPicked(index)}
-                      onClick={row.run}
-                    >
-                      <span className="cmd-palette-icon">
-                        {iconFor(row.kind)}
-                      </span>
-                      <span className="cmd-palette-main">
-                        <span className="cmd-palette-title-row">
-                          {row.live && (
-                            <span
-                              className="status-dot live"
-                              role="img"
-                              aria-label={t("Working")}
-                            />
+              <div
+                id={listId}
+                role="listbox"
+                aria-labelledby={results.panel["aria-labelledby"]}
+                ref={listRef}
+              >
+                {rows.map((row, index) => {
+                  const showHeading =
+                    tab === "all" &&
+                    row.kind !== "message" &&
+                    (index === 0 || rows[index - 1].kind !== row.kind);
+                  return (
+                    <Fragment key={row.key}>
+                      {showHeading && row.kind !== "message" && (
+                        <div className="cmd-palette-group" role="presentation">
+                          {t(GROUP_LABELS[row.kind])}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        role="option"
+                        id={`${listId}-${index}`}
+                        tabIndex={-1}
+                        data-palette-index={index}
+                        onMouseDown={(event) => event.preventDefault()}
+                        aria-selected={index === activeIdx}
+                        className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
+                        onMouseEnter={() => setPicked(index)}
+                        onClick={row.run}
+                      >
+                        <span className="cmd-palette-icon">
+                          {iconFor(row.kind)}
+                        </span>
+                        <span className="cmd-palette-main">
+                          <span className="cmd-palette-title-row">
+                            {row.live && (
+                              <span
+                                className="status-dot live"
+                                role="img"
+                                aria-label={t("Working")}
+                              />
+                            )}
+                            <span className="cmd-palette-title">
+                              {row.title}
+                            </span>
+                            {row.current && (
+                              <span className="cmd-palette-badge">
+                                {t("Current")}
+                              </span>
+                            )}
+                          </span>
+                          {row.subtitle && (
+                            <span className="cmd-palette-sub">
+                              {row.subtitle}
+                            </span>
                           )}
-                          <span className="cmd-palette-title">{row.title}</span>
-                          {row.current && (
-                            <span className="cmd-palette-badge">
-                              {t("Current")}
+                          {row.snippet && (
+                            <span className="cmd-palette-snippet">
+                              {row.snippet}
                             </span>
                           )}
                         </span>
-                        {row.subtitle && (
-                          <span className="cmd-palette-sub">
-                            {row.subtitle}
-                          </span>
+                        {row.shortcut && (
+                          <kbd className="cmd-palette-kbd">{row.shortcut}</kbd>
                         )}
-                        {row.snippet && (
-                          <span className="cmd-palette-snippet">
-                            {row.snippet}
-                          </span>
-                        )}
-                      </span>
-                      {row.shortcut && (
-                        <kbd className="cmd-palette-kbd">{row.shortcut}</kbd>
-                      )}
-                    </button>
-                  </Fragment>
-                );
-              })}
+                      </button>
+                    </Fragment>
+                  );
+                })}
+              </div>
               {!rows.length &&
                 trimmed &&
                 !(tab === "files" && fileHits.loading) &&

@@ -205,6 +205,12 @@ export function ChatSearchBar({
     <search
       className="chat-search-bar"
       aria-label={t("Find in this conversation")}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || isComposingEvent(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
     >
       <div className="chat-search-input-wrap">
         <FiSearch aria-hidden="true" />
@@ -219,12 +225,7 @@ export function ChatSearchBar({
             setQuery(event.target.value);
           }}
           onKeyDown={(event) => {
-            if (isComposingEvent(event)) return;
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              onClose();
-            } else if (event.key === "Enter") {
+            if (event.key === "Enter" && !isComposingEvent(event)) {
               event.preventDefault();
               step(event.shiftKey ? -1 : 1);
             }

@@ -336,51 +336,82 @@ it("switchTab actions keep the palette open, switch to Messages even after retur
     });
     const getDialog = () =>
       elementsWhere(tree, (el) => el.props.role === "dialog")[0];
+    const key = (name: string, target: unknown = {}) => ({
+      key: name,
+      target,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    const inputKey = getInput().props.onKeyDown as (event: unknown) => void;
+    const dialogKey = getDialog().props.onKeyDown as (event: unknown) => void;
+    const enterOnClose = key("Enter", { tagName: "BUTTON" });
+    await act(async () => dialogKey(enterOnClose));
+    expect(enterOnClose.preventDefault).not.toHaveBeenCalled();
+    expect(currentTab).toBe("all");
+    expect(getInput().props.role).toBe("combobox");
+    expect(getInput().props["aria-controls"]).toBe(
+      elementsWhere(tree, (el) => el.props.role === "listbox")[0].props.id,
+    );
+    expect(getOptions().every((el) => el.props.tabIndex === -1)).toBe(true);
+    await act(async () => inputKey(key("ArrowUp")));
+    expect(getInput().props["aria-activedescendant"]).toBe(
+      getOptions()[1].props.id,
+    );
+    expect(getOptions()[1].props["aria-selected"]).toBe(true);
     await act(async () => {
-      const onKeyDown = getDialog()?.props.onKeyDown as (event: {
-        key: string;
-        ctrlKey?: boolean;
-        metaKey?: boolean;
-        shiftKey?: boolean;
-        preventDefault(): void;
-        stopPropagation(): void;
-      }) => void;
-      onKeyDown({
-        key: "Enter",
-        preventDefault: vi.fn(),
-        stopPropagation: vi.fn(),
-      });
+      (getInput().props.onKeyDown as typeof inputKey)(key("ArrowDown"));
+    });
+    expect(getInput().props["aria-activedescendant"]).toBe(
+      getOptions()[0].props.id,
+    );
+    await act(async () => {
+      (getInput().props.onKeyDown as typeof inputKey)(key("Enter"));
     });
     expect(onClose).not.toHaveBeenCalled();
     expect(currentTab).toBe("messages");
+    expect(getInput().props["aria-activedescendant"]).toBeUndefined();
 
-    // 4. Tab key cycles controlled tabs via selectTab while preserving query.
+    // 4. Tab walks the dialog; only the tablist arrows switch scope.
     await act(async () => {
       const onChange = getInput()?.props.onChange as (event: {
         target: { value: string };
       }) => void;
       onChange({ target: { value: "keepMe" } });
     });
+    const buttons = getTabs().map(({ props }) => ({
+      tabIndex: props.tabIndex,
+      focus: vi.fn(),
+      click: props.onClick,
+      getClientRects: () => [{}],
+      closest: () => null,
+    }));
+    expect(buttons.map((item) => item.tabIndex)).toEqual([-1, -1, 0]);
+    const input = { ...buttons[2], focus: vi.fn() };
+    const close = { ...input, focus: vi.fn() };
+    const panel = { querySelectorAll: () => [input, close, ...buttons] };
+    const forward = { ...key("Tab", input), currentTarget: panel };
+    dialogKey(forward);
+    expect(forward.preventDefault).not.toHaveBeenCalled();
+    dialogKey({ ...key("Tab", buttons[2]), currentTarget: panel });
+    expect(input.focus).toHaveBeenCalledOnce();
+    dialogKey({ ...forward, shiftKey: true });
+    expect(buttons[2].focus).toHaveBeenCalledOnce();
+    expect(currentTab).toBe("messages");
+    const arrow = {
+      ...key("ArrowRight"),
+      currentTarget: Object.assign(buttons[2], {
+        parentElement: { querySelectorAll: () => buttons },
+      }),
+    };
     await act(async () => {
-      const onKeyDown = getDialog()?.props.onKeyDown as (event: {
-        key: string;
-        ctrlKey?: boolean;
-        metaKey?: boolean;
-        shiftKey?: boolean;
-        preventDefault(): void;
-        stopPropagation(): void;
-      }) => void;
-      onKeyDown({
-        key: "Tab",
-        ctrlKey: false,
-        metaKey: false,
-        shiftKey: false,
-        preventDefault: vi.fn(),
-        stopPropagation: vi.fn(),
-      });
+      (getTabs()[2].props.onKeyDown as typeof inputKey)(arrow);
     });
+    expect(buttons[0].focus).toHaveBeenCalledOnce();
     expect(currentTab).toBe("all");
     expect(getInput()?.props.value).toBe("keepMe");
+    const [results] = elementsWhere(tree, (el) => el.props.role === "tabpanel");
+    expect(results.props["aria-labelledby"]).toBe(getTabs()[0].props.id);
+    expect(getTabs()[0].props["aria-controls"]).toBe(results.props.id);
   } finally {
     await act(async () => root.unmount());
   }
@@ -1100,6 +1131,10 @@ it("CommandPalette and ChatSearchBar ignore Enter and Escape during IME composit
       paletteTree,
       (el) => el.props.role === "dialog",
     );
+    const [paletteInput] = elementsWhere(
+      paletteTree,
+      (el) => el.type === "input",
+    );
     const onDialogKey = dialog?.props.onKeyDown as
       | ((event: {
           key: string;
@@ -1121,7 +1156,7 @@ it("CommandPalette and ChatSearchBar ignore Enter and Escape during IME composit
       stopPropagation: vi.fn(),
     };
     await act(async () => {
-      onDialogKey?.(composingEnter);
+      (paletteInput.props.onKeyDown as typeof onDialogKey)?.(composingEnter);
       onDialogKey?.(safariEsc);
     });
     expect(onRun).not.toHaveBeenCalled();

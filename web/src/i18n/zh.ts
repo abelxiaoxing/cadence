@@ -49,8 +49,8 @@ export const zh = {
     "Cadence 会自动发现 Pi 中所有已认证的提供方（OAuth /login 登录、API Key、环境变量及 models.json）。如需登录新账号，请在终端运行 pi 并执行 /login，然后点击上方刷新。",
   "{count} models": "{count} 个模型",
   "Cadence favorites (Scoped list)": "Cadence 常用模型（精简视图）",
-  "Star models you switch between often to filter the model picker with Tab in the filter box.":
-    "收藏常用模型后，可在模型选择器搜索框按 Tab 在「常用 / 全部」之间切换。",
+  "Star models you switch between often to filter the model picker by favorites.":
+    "收藏常用模型后，可在模型选择器中按收藏筛选。",
   OAuth: "OAuth",
   "API key": "API Key",
   Env: "环境变量",
@@ -59,8 +59,8 @@ export const zh = {
   "All models": "全部模型",
   "Search all models": "在全部模型中查找",
   "Pi scoped models": "Pi 已启用模型（scoped-models）",
-  "Synced from Pi's enabledModels (/scoped-models). The WebUI picker defaults to these models; press Tab in the filter box to switch to all models.":
-    "自动同步自 Pi 的 enabledModels（/scoped-models）。WebUI 模型选择器默认仅展示这些模型，在搜索框按 Tab 可切换到全部模型。",
+  "Synced from Pi's enabledModels (/scoped-models). The WebUI picker defaults to these models; select All models to see the full catalog.":
+    "自动同步自 Pi 的 enabledModels（/scoped-models）。WebUI 模型选择器默认仅展示这些模型，选择「全部模型」可查看完整目录。",
   "Message received": "消息已接收",
   "Design choices": "设计选项",
   "Collapse design choices": "收起设计选项",

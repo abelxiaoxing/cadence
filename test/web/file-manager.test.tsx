@@ -1411,6 +1411,7 @@ it("renders chat-reference and more-actions buttons on FileSearchTree rows and r
       <SearchTreeRows
         nodes={tree}
         depth={0}
+        menuPath="src/web/app.ts"
         collapsed={[]}
         selected={null}
         cutSrc={null}
@@ -1431,6 +1432,12 @@ it("renders chat-reference and more-actions buttons on FileSearchTree rows and r
   );
   expect(html).toContain('class="file-attach ref"');
   expect(html).toContain('class="file-attach more"');
+  expect(html.match(/aria-haspopup="menu" aria-expanded="true"/g)).toHaveLength(
+    1,
+  );
+  expect(
+    html.match(/aria-haspopup="menu" aria-expanded="false"/g),
+  ).toHaveLength(2);
 });
 
 it("keeps FilePreview in edit mode after save and shows the parent directory prefix with copy button", async () => {

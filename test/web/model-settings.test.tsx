@@ -179,10 +179,24 @@ it("ModelSettingsDialog renders >60 favorites with search & pinned starred items
         el.props.role === "tab" &&
         textOf(el).includes("Catalog"),
     );
-    expect(catalogTab).toBeDefined();
-    await act(async () => {
-      (catalogTab.props.onClick as () => void)();
+    expect(catalogTab.props.tabIndex).toBe(-1);
+    const [roles] = findAll(rendered, (el) => el.props.role === "tab");
+    const target = { focus: vi.fn(), click: catalogTab.props.onClick };
+    const currentTarget = {};
+    Object.assign(currentTarget, {
+      parentElement: { querySelectorAll: () => [currentTarget, target] },
     });
+    await act(async () => {
+      (roles.props.onKeyDown as (event: unknown) => void)({
+        key: "End",
+        currentTarget,
+        preventDefault: vi.fn(),
+      });
+    });
+    expect(target.focus).toHaveBeenCalledOnce();
+    const [panel] = findAll(rendered, (el) => el.props.role === "tabpanel");
+    expect(panel.props["aria-labelledby"]).toBe(catalogTab.props.id);
+    expect(catalogTab.props["aria-controls"]).toBe(panel.props.id);
     // All 70 candidates render (no 60-item truncation), and the starred model-069 is pinned first.
     const favChips = findAll(
       rendered,
@@ -365,6 +379,7 @@ it("ModelPicker does not steal focus on rerenders with a fresh reread callback a
   };
   const focusFilter = vi.fn();
   const fakeFilterInput = { focus: focusFilter };
+  const onOpenChange = vi.fn();
   let triggerRerender!: () => void;
   let rendered: ReactNode = null;
   function Probe() {
@@ -383,7 +398,7 @@ it("ModelPicker does not steal focus on rerenders with a fresh reread callback a
       read,
       locked: false,
       open: true,
-      onOpenChange: () => {},
+      onOpenChange,
       onChanged: () => {},
     });
     return null;
@@ -432,18 +447,132 @@ it("ModelPicker does not steal focus on rerenders with a fresh reread callback a
     });
     expect(prevOutside).not.toHaveBeenCalled();
 
-    // Tab inside the filter input (without Shift) toggles Scoped -> All models.
+    // A plain Tab must also leave the filter; scope belongs to the tablist.
     const prevInside = vi.fn();
     (document as unknown as { activeElement: unknown }).activeElement =
       fakeFilterInput;
     await act(async () => {
       onKeyDown({ key: "Tab", preventDefault: prevInside });
     });
-    expect(prevInside).toHaveBeenCalledTimes(1);
+    expect(prevInside).not.toHaveBeenCalled();
+    expect(textOf(rendered)).not.toContain("m2");
+    const tabs = findAll(rendered, (el) => el.props.role === "tab");
+    expect(tabs.map((tab) => tab.props.tabIndex)).toEqual([0, -1]);
+    const buttons = tabs.map((tab) => ({
+      focus: vi.fn(),
+      click: tab.props.onClick,
+    }));
+    await act(async () => {
+      (tabs[0].props.onKeyDown as (event: unknown) => void)({
+        key: "ArrowLeft",
+        currentTarget: Object.assign(buttons[0], {
+          parentElement: { querySelectorAll: () => buttons },
+        }),
+        preventDefault: vi.fn(),
+      });
+    });
+    expect(buttons[1].focus).toHaveBeenCalledOnce();
     expect(textOf(rendered)).toContain("m2");
+    const [panel] = findAll(rendered, (el) => el.props.role === "tabpanel");
+    expect(panel.props.id).toBe(tabs[1].props["aria-controls"]);
+    expect(panel.props["aria-labelledby"]).toBe(tabs[1].props.id);
+    expect(popover.props["aria-modal"]).toBeUndefined();
+    const [trigger] = findAll(
+      rendered,
+      (el) => el.props["aria-haspopup"] === "dialog",
+    );
+    const focus = vi.fn();
+    const triggerRef = trigger.props.ref as { current: unknown };
+    triggerRef.current = { focus };
+    const blur = popover.props.onBlur as (event: unknown) => void;
+    const currentTarget = { contains: (el: unknown) => el === fakeFilterInput };
+    await act(async () =>
+      blur({ currentTarget, relatedTarget: fakeFilterInput }),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+    await act(async () => blur({ currentTarget, relatedTarget: {} }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(focus).not.toHaveBeenCalled();
   } finally {
     await act(async () => {
       root.unmount();
     });
+  }
+});
+
+it("keeps focus in the mobile sheet while loading and restores it on backdrop dismissal", async () => {
+  const root = headlessRoot();
+  vi.spyOn(window, "matchMedia").mockReturnValue({
+    matches: true,
+  } as MediaQueryList);
+  const onOpenChange = vi.fn();
+  const trigger = { focus: vi.fn() };
+  const close = {
+    tabIndex: 0,
+    focus: vi.fn(),
+    getClientRects: () => [{}],
+    closest: () => null,
+  };
+  const sheet = {
+    focus: vi.fn(),
+    contains: (target: unknown) => target === close,
+    querySelectorAll: () => [close],
+  };
+  const read: ModelCatalogRead = {
+    loading: true,
+    isCurrent: () => true,
+    reread: vi.fn(),
+    accept: () => true,
+  };
+  let rendered: ReactNode;
+  function Probe() {
+    rendered = ModelPicker({
+      availability: { status: "stopped" },
+      open: true,
+      locked: false,
+      read,
+      onOpenChange,
+      onChanged: vi.fn(),
+    });
+    const [button] = findAll(
+      rendered,
+      (el) => el.props["aria-haspopup"] === "dialog",
+    );
+    const [dialog] = findAll(rendered, (el) => el.props.role === "dialog");
+    const buttonRef = button.props.ref as { current: unknown };
+    const dialogRef = dialog.props.ref as { current: unknown };
+    buttonRef.current = trigger;
+    dialogRef.current = sheet;
+    return null;
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      );
+    });
+    const [dialog] = findAll(rendered, (el) => el.props.role === "dialog");
+    expect(dialog.props["aria-modal"]).toBe(true);
+    expect(sheet.focus).toHaveBeenCalledOnce();
+    const key = dialog.props.onKeyDown as (event: unknown) => void;
+    const preventDefault = vi.fn();
+    key({ key: "Tab", currentTarget: sheet, target: close, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(close.focus).toHaveBeenCalledOnce();
+    const blur = dialog.props.onBlur as (event: unknown) => void;
+    blur({ currentTarget: sheet, relatedTarget: {} });
+    expect(sheet.focus).toHaveBeenCalledTimes(2);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    const [backdrop] = findAll(
+      rendered,
+      (el) => el.props.className === "model-popover-backdrop",
+    );
+    await act(async () => (backdrop.props.onClick as () => void)());
+    expect(trigger.focus).toHaveBeenCalledOnce();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  } finally {
+    await act(async () => root.unmount());
   }
 });

@@ -101,6 +101,7 @@ export function ContextMenu({
   onClose(): void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [active, setActive] = useState(-1);
   const activeRef = useRef(-1);
@@ -120,8 +121,16 @@ export function ContextMenu({
     const first = nextEnabledIndex(items, -1, 1);
     activeRef.current = first;
     setActive(first);
-    rootRef.current?.focus({ preventScroll: true });
   }, [items]);
+
+  // The portal starts hidden until its position has been measured.
+  const visible = pos !== null;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const previous = document.activeElement;
+    opener.current = previous instanceof HTMLElement ? previous : null;
+    rootRef.current?.focus({ preventScroll: true });
+  }, [visible]);
 
   const rowCount = rows.length;
   useLayoutEffect(() => {
@@ -170,16 +179,25 @@ export function ContextMenu({
   }, []);
 
   useEffect(() => {
+    const closeFromKeyboard = () => {
+      const previous = opener.current;
+      if (
+        previous?.isConnected &&
+        rootRef.current?.contains(document.activeElement)
+      )
+        previous.focus({ preventScroll: true });
+      closeRef.current();
+    };
     const onKey = (event: KeyboardEvent) => {
       const list = itemsRef.current;
       switch (event.key) {
         case "Escape":
           event.preventDefault();
           event.stopPropagation();
-          closeRef.current();
+          closeFromKeyboard();
           return;
         case "Tab":
-          closeRef.current();
+          closeFromKeyboard();
           return;
         case "ArrowDown":
           event.preventDefault();
@@ -202,7 +220,7 @@ export function ContextMenu({
           event.preventDefault();
           const chosen = list[activeRef.current];
           if (chosen && !chosen.disabled) {
-            closeRef.current();
+            closeFromKeyboard();
             chosen.onSelect();
           }
           return;

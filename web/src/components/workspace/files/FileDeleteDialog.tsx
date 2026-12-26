@@ -1,4 +1,5 @@
 /** Permanent delete confirmation modal for FilesPanel. */
+import { useRef } from "react";
 import { hostPath, type UserFileEntry } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
 import { ActionDialog } from "../../actions/ActionDialog";
@@ -17,9 +18,11 @@ export function FileDeleteDialog({
   onConfirm(): void;
 }) {
   const { t } = useT();
+  const cancel = useRef<HTMLButtonElement>(null);
   return (
     <ActionDialog
       title={t("Delete {name}", { name: entry.name })}
+      initialFocus={cancel}
       onClose={busy ? undefined : onClose}
     >
       <p>
@@ -33,14 +36,12 @@ export function FileDeleteDialog({
         {baseCwd ? hostPath(baseCwd, entry.path) : entry.path}
       </code>
       <footer>
-        <button type="button" disabled={busy} onClick={onClose}>
+        <button ref={cancel} type="button" disabled={busy} onClick={onClose}>
           {t("Cancel")}
         </button>
         <button
           type="button"
           className="danger"
-          // biome-ignore lint/a11y/noAutofocus: explicit delete confirmation dialog
-          autoFocus
           disabled={busy}
           onClick={onConfirm}
         >

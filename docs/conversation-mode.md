@@ -470,6 +470,11 @@ System-service installation and remote access remain separate explicit operation
 `/cadence-history [run-id]` provides readonly diagnostics without model calls or service startup; see [History and diagnostics](history.md).
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
 The message box starts at one line and grows as you type unless you set its height manually.
+Open the command palette with **Ctrl+K** (**Cmd+K** on macOS).
+Use **Tab** and **Shift+Tab** to move between controls, **Left** and **Right** on the tabs to switch search areas, and **Up** and **Down** in the search field to choose a result.
+**Enter** opens it; **Escape** closes the palette.
+In the model picker, use the scope tabs to switch between the filtered and full lists.
+**Tab** moves focus rather than switching lists.
 On mobile, the composer has two rows: model and Cadence controls above, attachments, text and Send below.
 Each running workflow appears as a collapsed row in the conversation with its own **Stop** button.
 Tap the row for progress and subagents; no monitoring panel is pinned above the keyboard.

@@ -66,6 +66,7 @@ vi.mock("react", async (original) => {
       hooks.cells[index] ??= { value: { current: initial } };
       return hooks.cells[index].value;
     },
+    useId: () => "picker",
     useMemo: memo,
     useCallback: (fn: unknown, deps: readonly unknown[]) =>
       memo(() => fn, deps),

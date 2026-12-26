@@ -4,6 +4,7 @@
  * one explicit choice; a saved preference is only displayed here, and Send
  * alone installs it. Nothing here probes a provider or starts work. */
 import {
+  type FocusEvent,
   type KeyboardEvent,
   useCallback,
   useEffect,
@@ -17,6 +18,7 @@ import {
   FiRefreshCw,
   FiSearch,
   FiSliders,
+  FiX,
 } from "react-icons/fi";
 import { decodeModelSelector } from "../../../../src/service-contract.ts";
 import { isComposingEvent } from "../../app/use-app-shortcuts";
@@ -25,12 +27,14 @@ import type {
   ModelCatalogRead,
 } from "../../client/use-model-catalog";
 import { useT } from "../../i18n/locale";
+import { DRAWER_BREAKPOINT } from "../../layout/workspace-layout";
 import type {
   ModelCandidate,
   ModelCatalog,
   ModelSelector,
   ServiceClient,
 } from "../../types";
+import { containTab, useTabPanel } from "../ui/dialog-keyboard";
 import {
   renderModelPickerList,
   renderModelPickerNotes,
@@ -127,6 +131,7 @@ export function ModelPicker({
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState(false);
   const lastOpenSignal = useRef(openSignal);
   const lastCloseSignal = useRef(closeSignal);
   const [error, setError] = useState("");
@@ -139,6 +144,7 @@ export function ModelPicker({
   );
   const [recentKeys, setRecentKeys] = useState<string[]>(readRecentModelKeys);
   const wasOpen = useRef(false);
+  const dismissed = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const thinkingTrigger = useRef<HTMLButtonElement>(null);
@@ -194,6 +200,7 @@ export function ModelPicker({
   }, [open, locked]);
 
   const closeThinking = useCallback((focus = true) => {
+    dismissed.current = true;
     setThinkingOpen(false);
     setError("");
     if (focus) thinkingTrigger.current?.focus({ preventScroll: true });
@@ -202,12 +209,15 @@ export function ModelPicker({
   const close = useCallback(
     (focus = true, reason?: "chosen") => {
       const wasThinking = thinkingOpen;
+      // A late model reply must not move focus back after a desktop exit.
+      const restoreFocus = focus && !dismissed.current;
+      dismissed.current = true;
       setThinkingOpen(false);
       if (open || reason) setOpen(false, reason);
       setExpandedKey(null);
       setFilter("");
       setError("");
-      if (focus) {
+      if (restoreFocus) {
         (wasThinking
           ? (thinkingTrigger.current ?? trigger.current)
           : trigger.current
@@ -218,6 +228,18 @@ export function ModelPicker({
     },
     [open, thinkingOpen, setOpen],
   );
+  const onPopoverBlur = (event: FocusEvent<HTMLDivElement>) => {
+    // Calling focus() from close() also fires blur synchronously. That must
+    // never turn a "chosen" dismissal into cancellation of a waiting Send.
+    if (dismissed.current || event.currentTarget.contains(event.relatedTarget))
+      return;
+    if (mobileSheet) {
+      event.currentTarget.focus({ preventScroll: true });
+    } else if (event.relatedTarget) {
+      if (thinkingOpen) closeThinking(false);
+      else close(false);
+    }
+  };
   const openMeta = useRef({
     ready,
     loading,
@@ -226,6 +248,16 @@ export function ModelPicker({
     close,
   });
   openMeta.current = { ready, loading, catalogError, reread, close };
+  useEffect(() => {
+    if (!open && !thinkingOpen) return;
+    dismissed.current = false;
+    // Match the scrim in responsive.css, including rotation while open.
+    const media = window.matchMedia?.(`(max-width: ${DRAWER_BREAKPOINT}px)`);
+    const update = () => setMobileSheet(!!media?.matches);
+    update();
+    media?.addEventListener?.("change", update);
+    return () => media?.removeEventListener?.("change", update);
+  }, [open, thinkingOpen]);
   useEffect(() => {
     if (!open) {
       wasOpen.current = false;
@@ -240,17 +272,15 @@ export function ModelPicker({
       if (meta.ready && !meta.loading && !meta.catalogError) {
         meta.reread(true, { background: true });
       }
-      const mobileSheet =
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia(
-          "(max-width: 900px), ((pointer: coarse) and (hover: none))",
-        ).matches;
-      if (!mobileSheet) {
-        (filterInput.current ?? popover.current)?.focus({
-          preventScroll: true,
-        });
-      }
+      // Focus the sheet itself on small/touch screens to avoid summoning
+      // the software keyboard before the user chooses to search.
+      const avoidKeyboard = window.matchMedia?.(
+        `(max-width: ${DRAWER_BREAKPOINT}px), ((pointer: coarse) and (hover: none))`,
+      ).matches;
+      (avoidKeyboard
+        ? popover.current
+        : (filterInput.current ?? popover.current)
+      )?.focus({ preventScroll: true });
       list.current
         ?.querySelector<HTMLElement>(".model-item.current")
         ?.scrollIntoView?.({ block: "nearest" });
@@ -311,6 +341,7 @@ export function ModelPicker({
   const activeScope: "all" | "scoped" = hasScope
     ? (scopeOverride ?? "scoped")
     : "all";
+  const scopeTabs = useTabPanel(activeScope);
   const { recentEntries, groups } = useMemo(
     () =>
       groupCatalogModels(catalog, trimmedFilter, recentKeys, {
@@ -447,25 +478,20 @@ export function ModelPicker({
         "button[role=option]:not(:disabled)",
       ) ?? []),
     ] as HTMLButtonElement[];
-  const onPopoverKey = (event: KeyboardEvent) => {
-    if (isComposingEvent(event)) return;
+  const onPopoverKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || isComposingEvent(event)) return;
     if (event.key === "Escape") {
+      event.preventDefault();
       event.stopPropagation();
       close();
       return;
     }
-    if (!browsable) return;
-    const active = document.activeElement as HTMLElement | null;
-    if (
-      event.key === "Tab" &&
-      !event.shiftKey &&
-      hasScope &&
-      active === filterInput.current
-    ) {
-      event.preventDefault();
-      setScopeOverride(activeScope === "scoped" ? "all" : "scoped");
+    if (event.key === "Tab") {
+      if (mobileSheet) containTab(event);
       return;
     }
+    if (!browsable) return;
+    const active = document.activeElement as HTMLElement | null;
     if (
       event.key === "Enter" &&
       trimmedFilter &&
@@ -592,8 +618,12 @@ export function ModelPicker({
     currentEntry.eligibility === "candidate" &&
     hasThinkingChoices(currentEntry);
 
-  const onThinkingMenuKey = (event: KeyboardEvent) => {
+  const onThinkingMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isComposingEvent(event)) return;
+    if (mobileSheet && event.key === "Tab") {
+      containTab(event);
+      return;
+    }
     if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
@@ -636,6 +666,9 @@ export function ModelPicker({
         aria-label={t("Model: {model}", { model: buttonText })}
         aria-haspopup="dialog"
         aria-expanded={open}
+        onMouseDown={(event) => {
+          if (open) event.preventDefault();
+        }}
         title={
           locked
             ? (lockReason ?? t("Wait for reply to finish."))
@@ -680,6 +713,9 @@ export function ModelPicker({
           aria-label={`${t("Change thinking level")}: ${t(LEVEL_LABELS[shown.thinking])}`}
           aria-haspopup="menu"
           aria-expanded={thinkingOpen}
+          onMouseDown={(event) => {
+            if (thinkingOpen) event.preventDefault();
+          }}
           aria-busy={pending || undefined}
           title={t("Change thinking level")}
           onClick={() => {
@@ -702,7 +738,7 @@ export function ModelPicker({
             tabIndex={-1}
             aria-label={t("Close")}
             className="model-popover-backdrop"
-            onClick={() => closeThinking(false)}
+            onClick={() => closeThinking()}
           />
           <div
             ref={thinkingPopover}
@@ -711,6 +747,7 @@ export function ModelPicker({
             role="menu"
             aria-label={t("Thinking")}
             onKeyDown={onThinkingMenuKey}
+            onBlur={onPopoverBlur}
           >
             <div className="model-thinking">
               <span className="model-thinking-label" aria-hidden="true">
@@ -759,16 +796,28 @@ export function ModelPicker({
             tabIndex={-1}
             aria-label={t("Close")}
             className="model-popover-backdrop"
-            onClick={() => close(false)}
+            onClick={() => close()}
           />
           <div
             ref={popover}
             tabIndex={-1}
             className="model-popover"
             role="dialog"
+            aria-modal={mobileSheet || undefined}
             aria-label={t("Choose a model")}
             onKeyDown={onPopoverKey}
+            onBlur={onPopoverBlur}
           >
+            {mobileSheet && (
+              <button
+                type="button"
+                className="ghost icon"
+                aria-label={t("Close")}
+                onClick={() => close()}
+              >
+                <FiX aria-hidden="true" />
+              </button>
+            )}
             {awaitingSend && (
               <p className="model-popover-lead accent">
                 {t("Choose a model to send.")}
@@ -829,8 +878,7 @@ export function ModelPicker({
                   >
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={activeScope === "scoped"}
+                      {...scopeTabs.tab("scoped")}
                       className={activeScope === "scoped" ? "active" : ""}
                       onClick={() => setScopeOverride("scoped")}
                     >
@@ -838,48 +886,56 @@ export function ModelPicker({
                     </button>
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={activeScope === "all"}
+                      {...scopeTabs.tab("all")}
                       className={activeScope === "all" ? "active" : ""}
                       onClick={() => setScopeOverride("all")}
                     >
                       {t("All models")}
                     </button>
                     <span className="model-scope-hint" aria-hidden="true">
-                      Tab
+                      ← →
                     </span>
                   </div>
                 )}
-                {renderModelPickerList({
-                  t,
-                  listRef: list,
-                  loading,
-                  catalog,
-                  trimmedFilter,
-                  recentEntries,
-                  groups,
-                  current,
-                  activeExpandedKey,
-                  firstFilteredKey,
-                  selectionEnabled,
-                  pending,
-                  locked,
-                  switchingChoice,
-                  inScopedView: activeScope === "scoped",
-                  onShowAll:
-                    activeScope === "scoped"
-                      ? () => setScopeOverride("all")
-                      : undefined,
-                  onChoose: (entry, level) => void choose(entry, level),
-                  onOptionClick,
-                })}
+                <div
+                  {...(hasScope ? scopeTabs.panel : undefined)}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    minHeight: 0,
+                  }}
+                >
+                  {renderModelPickerList({
+                    t,
+                    listRef: list,
+                    loading,
+                    catalog,
+                    trimmedFilter,
+                    recentEntries,
+                    groups,
+                    current,
+                    activeExpandedKey,
+                    firstFilteredKey,
+                    selectionEnabled,
+                    pending,
+                    locked,
+                    switchingChoice,
+                    inScopedView: activeScope === "scoped",
+                    onShowAll:
+                      activeScope === "scoped"
+                        ? () => setScopeOverride("all")
+                        : undefined,
+                    onChoose: (entry, level) => void choose(entry, level),
+                    onOptionClick,
+                  })}
+                </div>
                 {onOpenSettings && (
                   <div className="model-popover-footer">
                     <button
                       type="button"
                       className="model-settings-link"
                       onClick={() => {
-                        close(false);
+                        close();
                         onOpenSettings();
                       }}
                     >

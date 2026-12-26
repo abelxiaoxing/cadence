@@ -2269,3 +2269,128 @@ it("retains a readable live run on transient failure but purges it on access ref
     f.close();
   }
 });
+
+function focusWorkspace() {
+  const f = workspace(2);
+  class FocusNode extends HostNode {
+    get isConnected() {
+      return f.doc.documentElement.contains(this);
+    }
+    select() {
+      this.setSelectionRange(0, this.value.length);
+    }
+    showModal() {
+      // Native opening focuses the first button, overriding earlier focus.
+      this.all("button")[0].focus();
+    }
+    close() {
+      this.blur();
+    }
+  }
+  vi.stubGlobal("HTMLElement", HostNode);
+  vi.stubGlobal("Node", HostNode);
+  vi.spyOn(f.doc, "createElement").mockImplementation(
+    (tag) => new FocusNode(f.doc, tag.toUpperCase()),
+  );
+  return f;
+}
+
+it("returns chat search to its original opener across repeated shortcuts and IME Escape", () => {
+  const f = focusWorkspace();
+  try {
+    f.draw();
+    const composer = f.textarea();
+    composer.focus();
+    Object.assign(f.props, { searchRequest: 1 });
+    f.draw();
+    const bar = f.container.one(".chat-search-bar");
+    const [query, tools] = bar.all("input");
+    expect(f.doc.activeElement).toBe(query);
+    f.fire(query, "focusin");
+    f.fire(query, "keydown", { key: "Escape", isComposing: true });
+    f.fire(query, "focusout");
+    expect(f.container.one(".chat-search-bar")).toBe(bar);
+    tools.focus();
+    Object.assign(f.props, { searchRequest: 2 });
+    f.draw();
+    expect(f.doc.activeElement).toBe(query);
+    tools.focus();
+    f.fire(tools, "keydown", { key: "Escape" });
+    expect(f.doc.activeElement).toBe(composer);
+    expect(f.container.all(".chat-search-bar")).toHaveLength(0);
+
+    const trigger = f.container.one(".conversation-actions").all("button")[0];
+    trigger.focus();
+    f.fire(trigger, "click");
+    const close = f.container.one(".chat-search-bar").lastChild;
+    if (!close) throw Error("missing close button");
+    close.focus();
+    f.fire(close, "click");
+    expect(f.doc.activeElement).toBe(trigger);
+  } finally {
+    f.close();
+  }
+});
+
+it("restores file menu focus only on keyboard dismissal and focuses Cancel after native delete opening", async () => {
+  const f = focusWorkspace();
+  const body = f.doc.createElement("body");
+  f.doc.documentElement.appendChild(body);
+  Object.assign(f.doc, { body });
+  const files = createUserFilesClient(() => undefined);
+  vi.spyOn(files, "list").mockResolvedValue({
+    path: "",
+    absPath: "/project",
+    parent: null,
+    limited: false,
+    entries: ["alpha", "beta"].map((name) => ({
+      name,
+      path: name,
+      directory: false,
+    })),
+  });
+  const key = (key: string) => {
+    act(() => {
+      f.doc.dispatchEvent(Object.assign(new Event("keydown"), { key }));
+    });
+  };
+  try {
+    await act(async () => {
+      f.root.render(
+        <FilesPanel
+          cwd="/project"
+          home="/project"
+          filesClient={files}
+          onReference={source.no}
+        />,
+      );
+    });
+    const [trigger, other] = f.container.all(".file-attach.more");
+    f.fire(trigger, "click");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(other.getAttribute("aria-expanded")).toBe("false");
+    expect(f.doc.activeElement).toBe(body.one(".ctx-menu"));
+    key("Escape");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(f.doc.activeElement).toBe(trigger);
+
+    f.fire(trigger, "click");
+    other.focus();
+    act(() => {
+      f.doc.dispatchEvent(new Event("mousedown"));
+    });
+    expect(body.all(".ctx-menu")).toHaveLength(0);
+    expect(f.doc.activeElement).toBe(other);
+
+    f.fire(trigger, "click");
+    key("End");
+    key("Enter");
+    const cancel = f.container.one("dialog").one("footer").all("button")[0];
+    expect(cancel.textContent).toBe("Cancel");
+    expect(f.doc.activeElement).toBe(cancel);
+    f.fire(cancel, "click");
+    expect(f.doc.activeElement).toBe(trigger);
+  } finally {
+    f.close();
+  }
+});

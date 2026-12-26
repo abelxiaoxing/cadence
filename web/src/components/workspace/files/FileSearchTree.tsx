@@ -67,6 +67,7 @@ export function SearchTreeRows({
   onOpenDir,
   onOpenFile,
   onReference,
+  menuPath,
   onOpenButtonMenu,
   onStartRename,
   onRenameChange,
@@ -85,6 +86,7 @@ export function SearchTreeRows({
   onOpenDir(path: string): void;
   onOpenFile(path: string): void;
   onReference?(path: string): void;
+  menuPath?: string;
   onOpenButtonMenu?(
     event: MouseEvent<HTMLButtonElement>,
     target: FileMenuTarget,
@@ -184,6 +186,7 @@ export function SearchTreeRows({
                     })}
                     title={t("More actions")}
                     aria-haspopup="menu"
+                    aria-expanded={menuPath === entry.path}
                     onClick={(event) =>
                       onOpenButtonMenu(event, { kind: "dir", entry })
                     }
@@ -244,6 +247,7 @@ export function SearchTreeRows({
                     })}
                     title={t("More actions")}
                     aria-haspopup="menu"
+                    aria-expanded={menuPath === entry.path}
                     onClick={(event) =>
                       onOpenButtonMenu(event, { kind: "file", entry })
                     }
@@ -267,6 +271,7 @@ export function SearchTreeRows({
                 onOpenDir={onOpenDir}
                 onOpenFile={onOpenFile}
                 onReference={onReference}
+                menuPath={menuPath}
                 onOpenButtonMenu={onOpenButtonMenu}
                 onStartRename={onStartRename}
                 onRenameChange={onRenameChange}

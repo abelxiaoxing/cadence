@@ -1,15 +1,23 @@
 /* Adapted from pi-web-ui Dialog.tsx confirm/input/select presentation.
  * MIT (c) 2026 xing-shuyin. Native dialog replaces extension response/appSend. */
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { FiX } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
 export function ActionDialog({
   title,
   children,
+  initialFocus,
   onClose,
 }: {
   title: string;
   children: ReactNode;
+  initialFocus?: RefObject<HTMLElement | null>;
   /** Omitted while the dialog must stay open, such as during a restart. */
   onClose?: () => void;
 }) {
@@ -22,12 +30,13 @@ export function ActionDialog({
     const previous = document.activeElement,
       dialog = ref.current;
     dialog?.showModal();
+    initialFocus?.current?.focus({ preventScroll: true });
     return () => {
       dialog?.close();
       if (previous instanceof HTMLElement && previous.isConnected)
         previous.focus({ preventScroll: true });
     };
-  }, []);
+  }, [initialFocus]);
   return (
     <dialog
       ref={ref}

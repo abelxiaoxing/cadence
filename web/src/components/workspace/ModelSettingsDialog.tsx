@@ -34,6 +34,7 @@ import {
   sameModel,
   scoreModelSearch,
 } from "../actions/model-picker-helpers";
+import { useTabPanel } from "../ui/dialog-keyboard";
 
 type Tier = "strong" | "balanced" | "fast";
 
@@ -96,6 +97,7 @@ export function ModelSettingsDialog({
   const { t } = useT();
   const useLiveOwner = Boolean(actionsReady && client);
   const [tab, setTab] = useState<"roles" | "catalog">("roles");
+  const settingsTabs = useTabPanel(tab);
   const [catalog, setCatalog] = useState<ModelCatalogView | null>(null);
   const [catalogEpoch, setCatalogEpoch] = useState<string | null>(null);
   const [settings, setSettings] = useState<{
@@ -574,11 +576,14 @@ export function ModelSettingsDialog({
   return (
     <ActionDialog title={t("Model & role settings")} onClose={onClose}>
       <div className="model-settings-dialog">
-        <div className="model-settings-tabs" role="tablist">
+        <div
+          className="model-settings-tabs"
+          role="tablist"
+          aria-label={t("Model & role settings")}
+        >
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === "roles"}
+            {...settingsTabs.tab("roles")}
             className={tab === "roles" ? "active" : ""}
             onClick={() => setTab("roles")}
           >
@@ -586,8 +591,7 @@ export function ModelSettingsDialog({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === "catalog"}
+            {...settingsTabs.tab("catalog")}
             className={tab === "catalog" ? "active" : ""}
             onClick={() => setTab("catalog")}
           >
@@ -607,11 +611,13 @@ export function ModelSettingsDialog({
         )}
 
         {loading && !settings ? (
-          <p className="model-empty" role="status">
-            {t("Reading models…")}
-          </p>
+          <div {...settingsTabs.panel}>
+            <p className="model-empty" role="status">
+              {t("Reading models…")}
+            </p>
+          </div>
         ) : tab === "roles" ? (
-          <div className="model-settings-body">
+          <div className="model-settings-body" {...settingsTabs.panel}>
             <p className="model-settings-lead">
               {t(
                 "Leave any role unset to follow the current conversation model.",
@@ -716,7 +722,7 @@ export function ModelSettingsDialog({
             </div>
           </div>
         ) : (
-          <div className="model-settings-body">
+          <div className="model-settings-body" {...settingsTabs.panel}>
             <div className="catalog-sdk-bar">
               <div className="catalog-sdk-meta">
                 <strong>{t("Pi runtime")}</strong>
@@ -787,7 +793,7 @@ export function ModelSettingsDialog({
                 <h4>{t("Pi scoped models")}</h4>
                 <p className="role-card-desc">
                   {t(
-                    "Synced from Pi's enabledModels (/scoped-models). The WebUI picker defaults to these models; press Tab in the filter box to switch to all models.",
+                    "Synced from Pi's enabledModels (/scoped-models). The WebUI picker defaults to these models; select All models to see the full catalog.",
                   )}
                 </p>
                 <div className="catalog-favorites-list">
@@ -815,7 +821,7 @@ export function ModelSettingsDialog({
                   <h4>{t("Cadence favorites (Scoped list)")}</h4>
                   <p className="role-card-desc">
                     {t(
-                      "Star models you switch between often to filter the model picker with Tab in the filter box.",
+                      "Star models you switch between often to filter the model picker by favorites.",
                     )}
                   </p>
                   <label className="model-filter">

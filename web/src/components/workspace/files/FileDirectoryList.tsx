@@ -30,6 +30,7 @@ export function FileDirectoryList({
   onRenameChange,
   onRenameSubmit,
   onRenameCancel,
+  menuPath,
   onOpenButtonMenu,
 }: {
   listing?: UserFileListing;
@@ -47,6 +48,7 @@ export function FileDirectoryList({
   onRenameChange(value: string): void;
   onRenameSubmit(): void;
   onRenameCancel(): void;
+  menuPath?: string;
   onOpenButtonMenu(
     event: MouseEvent<HTMLButtonElement>,
     target: FileMenuTarget,
@@ -156,6 +158,7 @@ export function FileDirectoryList({
               })}
               title={t("More actions")}
               aria-haspopup="menu"
+              aria-expanded={menuPath === entry.path}
               onClick={(event) =>
                 onOpenButtonMenu(event, {
                   kind: entry.directory ? "dir" : "file",
