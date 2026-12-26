@@ -54,7 +54,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   color: var(--text);
   position: relative;
   /* Content-card tier of the shared glass language; the dense surfaces inside
@@ -295,7 +295,6 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  opacity: 0.85;
 }
 .rtr-bar i {
   display: block;
@@ -339,7 +338,6 @@
   height: 10px;
   border-radius: 0;
   background: var(--tl-model);
-  opacity: 0.85;
   cursor: pointer;
 }
 .rtr-blk.lane-input {
@@ -370,7 +368,8 @@
 }
 @keyframes rtr-blink {
   50% {
-    opacity: 0.35;
+    /* Keep running bars distinct from the track even at minimum intensity. */
+    opacity: 0.85;
   }
 }
 .rtr-bd {

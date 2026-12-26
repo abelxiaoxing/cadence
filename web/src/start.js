@@ -2,21 +2,29 @@
 // observe failure of its versioned module graph after a service replacement.
 // Never handle runtime exceptions, API failures, lazy chunks or user commands.
 (() => {
-  // Apply an explicitly saved theme override before stylesheet/module mount
-  // to prevent a flash of the opposite system color scheme. Guarded for
-  // restricted storage and minimal VM test sandboxes.
+  // Match the dark CSS default before mount, including retired preferences.
   try {
-    if (
-      typeof localStorage !== "undefined" &&
-      document?.documentElement?.dataset
-    ) {
-      const savedTheme = localStorage.getItem("cadence-theme");
-      if (savedTheme === "light" || savedTheme === "dark") {
-        document.documentElement.dataset.theme = savedTheme;
+    const saved = localStorage.getItem("cadence-theme");
+    const theme = saved === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    if (theme === "light") {
+      const syncThemeColor = () => {
+        const meta = document.querySelector?.('meta[name="theme-color"]');
+        if (meta && document.documentElement.dataset.theme === "light") {
+          meta.content = "#e5f0e7";
+        }
+      };
+      const meta = document.querySelector?.('meta[name="theme-color"]');
+      if (meta) {
+        meta.content = "#e5f0e7";
+      } else if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", syncThemeColor, {
+          once: true,
+        });
       }
     }
   } catch {
-    /* storage or documentElement unavailable */
+    /* Storage unavailable: the stylesheet already defaults to dark. */
   }
   const marker = "cadence:startup-reload";
   const entryBuild = (target) =>

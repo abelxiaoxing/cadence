@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import type { ErrorCode } from "../../../src/service-contract.ts";
 import { zh } from "./zh";
 
 export type Locale = "en" | "zh";
@@ -33,7 +34,18 @@ export function translate(locale: Locale, text: string, vars?: Vars): string {
       )
     : template;
 }
-const ERROR_TEXT: Readonly<Record<string, MessageKey>> = {
+const ERROR_TEXT: Readonly<Record<ErrorCode, MessageKey>> = {
+  invalid: "Invalid request.",
+  oversize: "Request too large.",
+  unauthenticated: "Sign-in required",
+  forbidden: "Access denied.",
+  "expired-grant": "Confirmation expired. Confirm again.",
+  "consumed-grant": "Confirmation already used. Confirm again.",
+  quarantine: "Service state could not be verified.",
+  "registry-locked": "Project list busy. Try again shortly.",
+  "recording-exhausted": "Not enough space to record history.",
+  "receipt-inconclusive":
+    "Result unconfirmed. Check the status before retrying.",
   unavailable: "Service unavailable.",
   conflict: "Another operation is in progress.",
   stale: "State changed; refresh and try again.",
@@ -47,7 +59,9 @@ const ERROR_TEXT: Readonly<Record<string, MessageKey>> = {
 /** A bare public error code gets a short readable sentence. Any other text
  * passes through unchanged. */
 export function describeError(t: Translator["t"], text: string): string {
-  const key = Object.hasOwn(ERROR_TEXT, text) ? ERROR_TEXT[text] : undefined;
+  const key = Object.hasOwn(ERROR_TEXT, text)
+    ? ERROR_TEXT[text as ErrorCode]
+    : undefined;
   return key ? t(key) : text;
 }
 /** A translated sentence with nodes (code spans) at its `{name}` marks. */

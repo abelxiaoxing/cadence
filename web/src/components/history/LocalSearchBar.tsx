@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { isComposingEvent } from "../../app/use-app-shortcuts";
 import {
   collectRanges,
   scrollRangeIntoView,
@@ -14,6 +13,7 @@ import {
 } from "../../history/search-page";
 import { useT } from "../../i18n/locale";
 import { revealCodeMatch } from "../rich/Markdown";
+import { isComposingEvent } from "../ui/keyboard";
 
 export function LocalSearchBar({
   container,

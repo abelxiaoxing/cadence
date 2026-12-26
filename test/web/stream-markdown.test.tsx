@@ -1,13 +1,23 @@
 /* Adapted from pi-web-ui tests/unit/stream-markdown.test.ts @ e8bab487af208bc9a1ab60a821652323f598127f.
  * MIT (c) 2026 xing-shuyin. Pure tests, not browser/device evidence. */
 
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import rehypeRaw from "rehype-raw";
 import { unified } from "unified";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ArtifactPreview } from "../../web/src/components/review/ArtifactPreview";
 import { MarkdownBody } from "../../web/src/components/rich/Markdown";
+import { remarkFileReferences } from "../../web/src/components/rich/remark-file-references";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
+import {
+  parseProjectRelativeFileHref,
+  registerFilePreviewLink,
+  resolveDocumentRelativeFileHref,
+} from "../../web/src/components/workspace/file-preview-context";
+import { LocaleProvider } from "../../web/src/i18n/locale";
 import {
   CORE_LANGUAGES,
   isExtraLanguage,
@@ -331,6 +341,45 @@ it("exposes the recorded fence language and separate keyboard fold/copy actions 
   expect(html.match(/data-field-chrome="" class="code-num"/g)).toHaveLength(2);
   expect(html).not.toMatch(/<(pre|code)[^>]*data-field-chrome/);
   expect(html.indexOf("code-caption")).toBeLessThan(html.indexOf("<pre"));
+  expect(html).toContain('aria-label="Line numbers"');
+  expect(html).toContain('aria-label="Expand for reading"');
+});
+
+it("folds long fences while retaining the tail for in-field search", () => {
+  const text = `\`\`\`diff\n${"+added\n".repeat(40)}-last\n\`\`\``;
+  const html = ordinaryHtml(text, true);
+  expect(html).toContain('data-folded="true"');
+  expect(html).toContain("Show all 41 lines");
+  expect(html).toContain("-last");
+  expect(ordinaryHtml(text, false)).toBe(html);
+});
+
+it("only promotes complete project file tokens outside links and code blocks", () => {
+  const text = [
+    "见：src/a.ts:23，`lib/b.js#L7` and main.py:4:2.",
+    "`web/src/app/use-app-shortcuts.ts:31-70` src/b.ts:10-2",
+    "../src/a.ts:4 /repo/src/a.ts:5 https://example.org/x.ts:1 auth.json:1 src/a.ts:0",
+    "`run src/a.ts:4` [lib/b.js:5](https://example.org)",
+    "```txt\nsrc/a.ts:8\n```",
+  ].join("\n\n");
+  const tree = unified().use(remarkFileReferences).runSync(fromMarkdown(text));
+  const refs = tree.children.flatMap((node) =>
+    node.type === "paragraph"
+      ? node.children.flatMap((child) =>
+          child.type === "link" && !child.url ? [child.data?.hProperties] : [],
+        )
+      : [],
+  );
+  expect(refs).toEqual([
+    { dataFileReference: "src/a.ts:23" },
+    { dataFileReference: "lib/b.js#L7" },
+    { dataFileReference: "main.py:4:2" },
+    { dataFileReference: "web/src/app/use-app-shortcuts.ts:31-70" },
+  ]);
+  // No preview provider: keep the original text, not a dead action or URL.
+  expect(renderToStaticMarkup(<MarkdownBody text={text} projectLinks />)).toBe(
+    renderToStaticMarkup(<MarkdownBody text={text} />),
+  );
 });
 
 it("highlights core languages synchronously and loads secondary languages on demand", async () => {
@@ -420,3 +469,473 @@ it.each(["raw", "markdown", "diff"] as const)(
     }
   },
 );
+
+class FakeDomNode extends EventTarget {
+  nodeType: number;
+  tagName: string;
+  nodeName: string;
+  ownerDocument: FakeDomDocument;
+  parentNode: FakeDomNode | null = null;
+  childNodes: FakeDomNode[] = [];
+  attributes = new Map<string, string>();
+  nodeValue: string | null = null;
+  style: Record<string, string> = {};
+  open = false;
+  showModalCalls = 0;
+  closeCalls = 0;
+
+  constructor(doc: FakeDomDocument, nodeType: number, name: string) {
+    super();
+    this.ownerDocument = doc;
+    this.nodeType = nodeType;
+    this.tagName = name;
+    this.nodeName = name;
+  }
+
+  get className() {
+    return this.attributes.get("class") ?? "";
+  }
+  set className(value: string) {
+    this.attributes.set("class", value);
+  }
+  get textContent(): string {
+    if (this.nodeType === 3) return this.nodeValue ?? "";
+    return this.childNodes.map((child) => child.textContent).join("");
+  }
+  set textContent(value: string) {
+    this.childNodes = [];
+    if (value) this.appendChild(this.ownerDocument.createTextNode(value));
+  }
+  get firstChild(): FakeDomNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeDomNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+  }
+  get isConnected(): boolean {
+    let cur: FakeDomNode | null = this;
+    while (cur) {
+      if (cur === this.ownerDocument.documentElement) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, String(value));
+  }
+  setAttributeNS(_ns: string | null, name: string, value: string) {
+    this.attributes.set(name, String(value));
+  }
+  getAttribute(name: string) {
+    return this.attributes.get(name) ?? null;
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+  appendChild(child: FakeDomNode) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore(child: FakeDomNode, before: FakeDomNode | null) {
+    if (!before) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = this.childNodes.indexOf(before);
+    child.parentNode = this;
+    if (index < 0) this.childNodes.push(child);
+    else this.childNodes.splice(index, 0, child);
+    return child;
+  }
+  removeChild(child: FakeDomNode) {
+    const index = this.childNodes.indexOf(child);
+    if (index >= 0) this.childNodes.splice(index, 1);
+    child.parentNode = null;
+    return child;
+  }
+  showModal() {
+    this.open = true;
+    this.showModalCalls += 1;
+    this.attributes.set("open", "");
+  }
+  close() {
+    this.open = false;
+    this.closeCalls += 1;
+    this.attributes.delete("open");
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  hasClass(cls: string): boolean {
+    return this.className.split(/\s+/).includes(cls);
+  }
+  findAll(predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
+    const out: FakeDomNode[] = [];
+    const visit = (node: FakeDomNode) => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.childNodes) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+  click() {
+    let top: FakeDomNode = this;
+    while (top.parentNode && top.parentNode !== this.ownerDocument.body) {
+      top = top.parentNode;
+    }
+    const dispatcher =
+      top.parentNode === this.ownerDocument.body &&
+      top !== this.ownerDocument.host
+        ? this.ownerDocument.body
+        : top;
+    const event = new Event("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "target", { value: this });
+    dispatcher.dispatchEvent(event);
+  }
+}
+
+class FakeDomDocument extends EventTarget {
+  nodeType = 9;
+  documentElement: FakeDomNode;
+  body: FakeDomNode;
+  host: FakeDomNode;
+  activeElement: FakeDomNode | null = null;
+  title = "";
+  defaultView: unknown;
+  constructor() {
+    super();
+    this.documentElement = new FakeDomNode(this, 1, "HTML");
+    this.body = new FakeDomNode(this, 1, "BODY");
+    this.documentElement.appendChild(this.body);
+    this.host = this.createElement("div");
+    this.body.appendChild(this.host);
+  }
+  createElement(tag: string) {
+    return new FakeDomNode(this, 1, tag.toUpperCase());
+  }
+  createElementNS(_ns: string, tag: string) {
+    return new FakeDomNode(this, 1, tag.toUpperCase());
+  }
+  createTextNode(text: string) {
+    const node = new FakeDomNode(this, 3, "#text");
+    node.nodeValue = text;
+    return node;
+  }
+  createComment(text: string) {
+    const node = new FakeDomNode(this, 8, "#comment");
+    node.nodeValue = text;
+    return node;
+  }
+}
+
+let unmountDom: (() => void) | undefined;
+afterEach(() => {
+  unmountDom?.();
+  unmountDom = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function mountMarkdown(node: ReactNode) {
+  const doc = new FakeDomDocument();
+  const win = Object.assign(new EventTarget(), {
+    document: doc,
+    HTMLIFrameElement: class {},
+    location: new URL("http://localhost/app"),
+  });
+  doc.defaultView = win;
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("HTMLElement", FakeDomNode);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(doc.host as unknown as HTMLElement);
+  act(() => {
+    root.render(<LocaleProvider initial="en">{node}</LocaleProvider>);
+  });
+  const unmount = () => {
+    act(() => root.unmount());
+    if (unmountDom === unmount) unmountDom = undefined;
+  };
+  unmountDom = unmount;
+  return { doc, host: doc.host, unmount };
+}
+
+describe("file reference validation and line bounds", () => {
+  it("rejects IP:port, host:port, numeric versions, and container image refs while preserving real files", () => {
+    const falsePositives = [
+      "127.0.0.1:8080",
+      "0.0.0.0:3000",
+      "example.com:8080",
+      "api.openai.com:443",
+      "site.org:80",
+      "cdn.net:443",
+      "registry.io:5000",
+      "preview.dev:5173",
+      "portal.app:3000",
+      "printer.local:631",
+      "db.internal:5432",
+      "v1.2.3:80",
+      "ghcr.io/org/repo:1",
+      "docker.io/library/node:22",
+      "localhost/org/repo:1",
+    ];
+    for (const bad of falsePositives) {
+      expect(parseProjectRelativeFileHref(bad), bad).toBeNull();
+    }
+
+    const prose = `Listen on ${falsePositives.join(" ")} and org/repo:1.`;
+    const tree = unified()
+      .use(remarkFileReferences)
+      .runSync(fromMarkdown(prose));
+    const refs = tree.children.flatMap((node) =>
+      node.type === "paragraph"
+        ? node.children.flatMap((child) =>
+            child.type === "link" && !child.url
+              ? [child.data?.hProperties]
+              : [],
+          )
+        : [],
+    );
+    expect(refs).toEqual([]);
+
+    // Valid files still auto-link across extensions, dotfiles, and extensionless build files.
+    const validTokens = [
+      "src/app.ts:42",
+      "App.tsx:10-20",
+      "Makefile:5",
+      "Dockerfile:12",
+      ".env.example:3",
+      ".env.local:3",
+      "web/src/styles/layout.css#L10-L20",
+      "src/types.d.ts:1",
+      "src/main.c:4",
+      "include/app.h:8",
+      "scripts/run.mjs:2",
+      "package.json:1",
+      "README.md:3",
+      "ci/pipeline.yml:9",
+      "docker/Dockerfile:12",
+    ];
+    const validTree = unified()
+      .use(remarkFileReferences)
+      .runSync(fromMarkdown(validTokens.join(" ")));
+    const validRefs = validTree.children.flatMap((node) =>
+      node.type === "paragraph"
+        ? node.children.flatMap((child) =>
+            child.type === "link" && !child.url
+              ? [
+                  (child.data?.hProperties as { dataFileReference?: string })
+                    ?.dataFileReference,
+                ]
+              : [],
+          )
+        : [],
+    );
+    expect(validRefs).toEqual(validTokens);
+
+    // Explicit Markdown links keep supporting extensionless paths under directories.
+    expect(parseProjectRelativeFileHref("scripts/build")).toEqual({
+      path: "scripts/build",
+    });
+  });
+
+  it("rejects reversed #L ranges, zero lines/columns, and safe-integer overflows without fallthrough", () => {
+    for (const invalid of [
+      "src/a.ts#L30-L23",
+      "src/a.ts#L30-23",
+      "src/a.ts:30-23",
+      "src/a.ts:0",
+      "src/a.ts#L0",
+      "src/a.ts:0-5",
+      "src/a.ts#L0-L5",
+      "src/a.ts:10:0",
+      "src/a.ts#L10C0",
+      "src/a.ts#L10C5-L10C3",
+      "src/a.ts:99999999999999999999",
+      "src/a.ts#L99999999999999999999",
+      "src/a.ts:1-99999999999999999999",
+      "src/a.ts#L1-L99999999999999999999",
+      "src/a.ts:1:99999999999999999999",
+      "src/a.ts#L1C99999999999999999999",
+      "src/a.ts:10:20:30",
+      "src/a.ts:10-",
+      "src/a.ts:10#L20",
+    ]) {
+      expect(parseProjectRelativeFileHref(invalid), invalid).toBeNull();
+      expect(
+        resolveDocumentRelativeFileHref(`../${invalid}`, "docs/guide.md"),
+        `doc:${invalid}`,
+      ).toBeNull();
+    }
+
+    expect(parseProjectRelativeFileHref("src/a.ts#L10-L20")).toEqual({
+      path: "src/a.ts",
+      line: 10,
+    });
+    expect(parseProjectRelativeFileHref("src/a.ts#L10-10")).toEqual({
+      path: "src/a.ts",
+      line: 10,
+    });
+    expect(parseProjectRelativeFileHref("src/a.ts#L10C5-L12C2")).toEqual({
+      path: "src/a.ts",
+      line: 10,
+    });
+    expect(
+      resolveDocumentRelativeFileHref("../src/a.ts#L10-L20", "docs/guide.md"),
+    ).toEqual({
+      path: "src/a.ts",
+      line: 10,
+    });
+  });
+
+  it("renders explicit and auto-linked .md-file-link pills without doubled or dropped line ranges and dispatches clicks", () => {
+    const open = vi.fn();
+    const stop = registerFilePreviewLink({ baseCwd: "/repo", open });
+    let unmount: (() => void) | undefined;
+    try {
+      const md = [
+        "[src/a.ts:10-20](src/a.ts:10-20)",
+        "[src/a.ts:10:5](src/a.ts:10:5)",
+        "[src/a.ts#L10](src/a.ts#L10)",
+        "[src/a.ts#L10-L20](src/a.ts#L10-L20)",
+        "[src/a.ts#L10C5](src/a.ts#L10C5)",
+        "[src/a.ts#L10C5-L20C8](src/a.ts#L10C5-L20C8)",
+        "[foo](src/a.ts:10-20)",
+        "[bar](src/a.ts:10:5)",
+        "[baz](src/a.ts#L10-L20)",
+        "Check src/app.ts:42, `App.tsx:10-20`, Makefile:5, Dockerfile:12, .env.example:3, web/src/styles/layout.css#L10-L20 and ghcr.io/org/repo:1 and 127.0.0.1:8080 and example.com:8080 and api.openai.com:443 and v1.2.3:80.",
+        "[bad](src/a.ts:0) [rev](src/a.ts#L30-L23) [big](src/a.ts:99999999999999999999)",
+      ].join("\n\n");
+
+      const mounted = mountMarkdown(
+        <MarkdownBody text={md} projectLinks turnCwd="/repo/sub" />,
+      );
+      unmount = mounted.unmount;
+      const { host } = mounted;
+
+      // Container image refs, IP:port, host:port and version strings stay verbatim in prose.
+      expect(host.textContent).toContain("ghcr.io/org/repo:1");
+      expect(host.textContent).toContain("127.0.0.1:8080");
+      expect(host.textContent).toContain("example.com:8080");
+      expect(host.textContent).toContain("api.openai.com:443");
+      expect(host.textContent).toContain("v1.2.3:80");
+      // Invalid explicit links stay unavailable instead of turning into buttons.
+      expect(host.textContent).toContain("bad [link unavailable]");
+      expect(host.textContent).toContain("rev [link unavailable]");
+      expect(host.textContent).toContain("big [link unavailable]");
+
+      const buttons = host.findAll(
+        (node) => node.tagName === "BUTTON" && node.hasClass("md-file-link"),
+      );
+      expect(buttons.map((btn) => btn.textContent)).toEqual([
+        "src/a.ts:10-20",
+        "src/a.ts:10:5",
+        "src/a.ts#L10",
+        "src/a.ts#L10-L20",
+        "src/a.ts#L10C5",
+        "src/a.ts#L10C5-L20C8",
+        "foo:10-20",
+        "bar:10:5",
+        "baz:10-20",
+        "app.ts:42",
+        "App.tsx:10-20",
+        "Makefile:5",
+        "Dockerfile:12",
+        ".env.example:3",
+        "layout.css:10-20",
+      ]);
+
+      // Explicit link title preserves full range.
+      expect(buttons[6].getAttribute("title")).toBe(
+        "src/a.ts:10-20 · Open file",
+      );
+
+      // Clicking both explicit and auto-linked .md-file-link buttons invokes previewLink.open.
+      act(() => {
+        buttons[0].click();
+        buttons[6].click();
+        buttons[9].click();
+        buttons[14].click();
+      });
+      expect(open).toHaveBeenCalledTimes(4);
+      expect(open).toHaveBeenNthCalledWith(
+        1,
+        "src/a.ts",
+        "/repo/sub",
+        10,
+        undefined,
+      );
+      expect(open).toHaveBeenNthCalledWith(
+        2,
+        "src/a.ts",
+        "/repo/sub",
+        10,
+        undefined,
+      );
+      expect(open).toHaveBeenNthCalledWith(
+        3,
+        "src/app.ts",
+        "/repo/sub",
+        42,
+        undefined,
+      );
+      expect(open).toHaveBeenNthCalledWith(
+        4,
+        "web/src/styles/layout.css",
+        "/repo/sub",
+        10,
+        undefined,
+      );
+    } finally {
+      unmount?.();
+      stop();
+    }
+  });
+
+  it("opens and closes the .technical-reader dialog via ReadingButton on fenced code blocks", () => {
+    const { doc, host } = mountMarkdown(
+      <MarkdownBody text={"```ts\nconst answer = 42;\n```"} />,
+    );
+    const expandBtn = host.findAll(
+      (node) => node.tagName === "BUTTON" && node.hasClass("reading-expand"),
+    )[0];
+    expect(expandBtn).toBeDefined();
+    expandBtn.focus();
+
+    expect(
+      doc.body.findAll((node) => node.hasClass("technical-reader")),
+    ).toHaveLength(0);
+
+    act(() => {
+      expandBtn.click();
+    });
+
+    const dialog = doc.body.findAll(
+      (node) => node.tagName === "DIALOG" && node.hasClass("action-dialog"),
+    )[0];
+    expect(dialog).toBeDefined();
+    expect(dialog.showModalCalls).toBe(1);
+    const reader = dialog.findAll((node) =>
+      node.hasClass("technical-reader"),
+    )[0];
+    expect(reader).toBeDefined();
+    expect(reader.textContent).toContain("const answer = 42;");
+
+    const closeBtn = dialog.findAll(
+      (node) => node.tagName === "BUTTON" && node.hasClass("dialog-close"),
+    )[0];
+    expect(closeBtn).toBeDefined();
+
+    act(() => {
+      closeBtn.click();
+    });
+
+    expect(dialog.closeCalls).toBe(1);
+    expect(
+      doc.body.findAll((node) => node.hasClass("technical-reader")),
+    ).toHaveLength(0);
+    expect(doc.activeElement).toBe(expandBtn);
+  });
+});

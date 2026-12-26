@@ -10,7 +10,6 @@ import {
   useState,
 } from "react";
 import { FiSearch } from "react-icons/fi";
-import { isComposingEvent } from "../../app/use-app-shortcuts";
 import { searchRequest } from "../../history/search-request";
 import { emptySearchWindow } from "../../history/search-summary";
 import { describeError, useT } from "../../i18n/locale";
@@ -21,6 +20,7 @@ import type {
   ServiceClient,
 } from "../../types";
 import { ActionDialog } from "../actions/ActionDialog";
+import { isComposingEvent } from "../ui/keyboard";
 import { Coverage } from "./Coverage";
 export function GlobalSearchModal({
   client,

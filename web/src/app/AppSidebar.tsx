@@ -44,7 +44,6 @@ export function AppSidebar({
   chatActivityLoading = false,
   chatId,
   onSelectChat,
-  onSearchMessages,
   actionCurrent,
   historyActionsUnavailable,
   onConversationsChanged,
@@ -99,7 +98,6 @@ export function AppSidebar({
   chatActivityLoading?: boolean;
   chatId: string | null;
   onSelectChat(id?: string): void;
-  onSearchMessages?(seedQuery?: string): void;
   actionCurrent(): boolean;
   historyActionsUnavailable: string;
   onConversationsChanged(id: string): void;
@@ -183,7 +181,6 @@ export function AppSidebar({
       conversationId={chatId}
       onConversation={onSelectChat}
       onNewConversation={onNewConversation}
-      onSearchMessages={onSearchMessages}
       actionCurrent={actionCurrent}
       actionsUnavailable={historyActionsUnavailable}
       onConversationsChanged={onConversationsChanged}

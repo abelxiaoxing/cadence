@@ -19,13 +19,11 @@ import {
 import {
   ActivityList,
   type ActivityListProps,
-  activityKey,
 } from "../../web/src/components/workspace/ActivityList";
-import {
-  TaskSidebar,
-  useHistoryDiscovery,
-} from "../../web/src/components/workspace/TaskSidebar";
+import { useHistoryDiscovery } from "../../web/src/components/workspace/sidebar/use-history-discovery";
+import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import { activityKey } from "../../web/src/navigation/project-activity";
 
 import { transport } from "./fixtures";
 

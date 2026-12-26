@@ -122,7 +122,7 @@ export function AppStatusBar({
       />
       {activity && <ContextStatus usage={activity.context} />}
       {activity && <CacheStatus cache={activity.cache} />}
-      {/* A stopped or not-started service observes no execution: its footer
+      {/* A stopped or not-started service observes no execution: its status
           states no reply it cannot read. */}
       {chatId &&
         !executionStopped &&

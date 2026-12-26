@@ -18,6 +18,13 @@
 .app[data-prism-stage="active"] > .prism-stage-canvas {
   opacity: 1;
 }
+.app:has(
+    .chat-workspace:not([data-entry="new"]) > .chat-welcome .prism-crystal-slot
+  )
+  > .prism-stage-canvas {
+  opacity: 0;
+  transition-duration: 420ms;
+}
 
 @media (max-width: 900px), (prefers-reduced-motion: reduce),
   (forced-colors: active) {
@@ -31,7 +38,7 @@
   ) {
   /* Keep the compact 64px static <Crystal /> until WebGL2 compiles and paints
    * its first frame, then expand the transparent interactive hit target. */
-  .chat-workspace[data-entry="new"]
+  .chat-workspace[data-entry]
     > .chat-welcome
     > .empty-logo.prism-crystal-slot[data-prism-ready="true"] {
     position: relative;
@@ -50,7 +57,7 @@
     -webkit-user-select: none;
   }
 
-  .chat-workspace[data-entry="new"]
+  .chat-workspace[data-entry]
     > .chat-welcome
     > .empty-logo.prism-crystal-slot[data-prism-ready="true"]
     > svg {
@@ -62,26 +69,6 @@
     > .chat-welcome
     > .empty-logo.prism-crystal-slot[data-prism-dragging="true"] {
     cursor: grabbing;
-  }
-
-  /* Calibrated rim-light optical spectrum tokens for both Alabaster and Obsidian. */
-  .app[data-prism-stage="active"] {
-    --prism-rim-core: light-dark(
-      rgba(255, 255, 255, 0.98),
-      rgba(206, 224, 252, 0.62)
-    );
-    --prism-rim-cyan: light-dark(
-      rgba(92, 168, 255, 0.56),
-      rgba(116, 174, 245, 0.42)
-    );
-    --prism-rim-violet: light-dark(
-      rgba(138, 134, 245, 0.44),
-      rgba(142, 140, 238, 0.32)
-    );
-    --prism-rim-warm: light-dark(
-      rgba(245, 194, 156, 0.36),
-      rgba(232, 196, 170, 0.2)
-    );
   }
 
   /* Synchronized specular highlight sweeping along the glass composer's top rim.
@@ -110,12 +97,12 @@
         transparent 78%
       );
     -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     -webkit-mask-composite: xor;
     mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     mask-composite: exclude;
     opacity: var(--prism-composer-p, 0);
     transition: opacity 120ms linear;
@@ -152,12 +139,12 @@
         transparent 78%
       );
     -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     -webkit-mask-composite: xor;
     mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     mask-composite: exclude;
     opacity: var(--prism-left-p, 0);
     transition: opacity 120ms linear;
@@ -186,12 +173,12 @@
         transparent 78%
       );
     -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     -webkit-mask-composite: xor;
     mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      linear-gradient(currentColor 0 0) content-box,
+      linear-gradient(currentColor 0 0);
     mask-composite: exclude;
     opacity: var(--prism-right-p, 0);
     transition: opacity 120ms linear;

@@ -3,8 +3,7 @@
  * WriteCodeView. MIT (c) 2026 xing-shuyin.
  * Cadence: the body of an opened `edit` or `write` tool card, built from the
  * call's recorded arguments. It says what the call asked for and is never
- * compared with the file. No split or raw view, fullscreen portal, open-file
- * bridge or streaming state. Copy uses the complete requested write body. */
+ * compared with the file. Copy uses the complete requested write body. */
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { FiAlertCircle, FiFileText } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
@@ -21,6 +20,7 @@ import type {
 } from "../../rich/file-diff";
 
 import { CopyButton } from "../rich/CopyButton";
+import { ReadingButton } from "../rich/ReadingButton";
 import {
   resolvePreviewTarget,
   useFilePreviewLink,
@@ -202,55 +202,13 @@ export function FileChangeCard({
       return lines.map((l) => (l.type === "del" ? delHl?.[d++] : addHl?.[a++]));
     });
   }, [hlRevision, data.language, shown]);
-  return (
-    <div className={`file-diff-card${failed ? " is-err" : ""}`}>
-      <div className="file-diff-toolbar">
-        <div className="file-diff-info">
-          <FiFileText className="file-diff-file-icon" aria-hidden="true" />
-          {previewPath && previewLink ? (
-            <button
-              type="button"
-              className="file-diff-path file-diff-path-link"
-              title={data.filePath}
-              onClick={() => previewLink.open(data.filePath, turnCwd)}
-            >
-              {data.filePath}
-            </button>
-          ) : (
-            <span className="file-diff-path" title={data.filePath}>
-              {data.filePath || t("No path recorded")}
-            </span>
-          )}
-          {data.language !== "plaintext" && (
-            <span className="file-diff-lang">{data.language}</span>
-          )}
-          <span
-            className="file-diff-stat-badge"
-            title={t("{added} lines added, {removed} removed", {
-              added: data.additions,
-              removed: data.deletions,
-            })}
-          >
-            <span className="add">+{data.additions}</span>
-            {!data.isWrite && <span className="del">-{data.deletions}</span>}
-          </span>
-        </div>
-        <span className="file-diff-claim">
-          {failed && <FiAlertCircle aria-hidden="true" />}
-          {failed
-            ? t("Failed")
-            : data.isWrite
-              ? t("Requested content")
-              : t("Requested change")}
-        </span>
-        {data.isWrite && (
-          <CopyButton
-            text={data.content}
-            className="write-copy"
-            label={`${t("Copy full recorded content")} · ${t("Requested content")}`}
-          />
-        )}
-      </div>
+  const claim = failed
+    ? t("Failed")
+    : data.isWrite
+      ? t("Requested content")
+      : t("Requested change");
+  const body = (
+    <>
       <div className="file-diff-body">
         {total === 0 ? (
           <div className="diff-empty-tip">{t("No lines recorded.")}</div>
@@ -310,6 +268,61 @@ export function FileChangeCard({
           </button>
         </p>
       )}
+    </>
+  );
+  return (
+    <div className={`file-diff-card${failed ? " is-err" : ""}`}>
+      <div className="file-diff-toolbar">
+        <div className="file-diff-info">
+          <FiFileText className="file-diff-file-icon" aria-hidden="true" />
+          {previewPath && previewLink ? (
+            <button
+              type="button"
+              className="file-diff-path file-diff-path-link"
+              title={data.filePath}
+              onClick={() => previewLink.open(data.filePath, turnCwd)}
+            >
+              {data.filePath}
+            </button>
+          ) : (
+            <span className="file-diff-path" title={data.filePath}>
+              {data.filePath || t("No path recorded")}
+            </span>
+          )}
+          {data.language !== "plaintext" && (
+            <span className="file-diff-lang">{data.language}</span>
+          )}
+          <span
+            className="file-diff-stat-badge"
+            title={t("{added} lines added, {removed} removed", {
+              added: data.additions,
+              removed: data.deletions,
+            })}
+          >
+            <span className="add">+{data.additions}</span>
+            {!data.isWrite && <span className="del">-{data.deletions}</span>}
+          </span>
+        </div>
+        <span className="file-diff-claim">
+          {failed && <FiAlertCircle aria-hidden="true" />}
+          {claim}
+        </span>
+        {data.isWrite && (
+          <CopyButton
+            text={data.content}
+            className="write-copy"
+            label={`${t("Copy full recorded content")} · ${t("Requested content")}`}
+          />
+        )}
+        {total > 0 && (
+          <ReadingButton
+            title={`${claim} · ${data.filePath || t("No path recorded")}`}
+          >
+            {body}
+          </ReadingButton>
+        )}
+      </div>
+      {body}
     </div>
   );
 }

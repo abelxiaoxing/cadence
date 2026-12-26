@@ -10,10 +10,7 @@ import type {
 } from "../../src/service/contracts/workbench.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { CadenceModeButton } from "../../web/src/components/workspace/CadenceModeButton";
-import {
-  ChatComposer,
-  type ChatComposerProps,
-} from "../../web/src/components/workspace/ChatComposer";
+import type { ChatComposerProps } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
@@ -103,7 +100,7 @@ afterEach(() => {
 });
 
 it.each(["en", "zh"] as const)(
-  "%s: the mode toggle renders a Cadence pill switch with next-Send tooltips, unknown stays disabled",
+  "%s: the mode selector stages only a change of mode; unknown stays unselected and disabled",
   async (locale) => {
     const click = vi.fn();
     const render = (active: boolean, armed: boolean, known = true) =>
@@ -128,11 +125,17 @@ it.each(["en", "zh"] as const)(
       const html = render(active, armed);
       expect(html).toContain(`class="mode-toggle ${cls}"`);
       expect(html).toContain('aria-label="Cadence"');
-      expect(html).toContain(`aria-pressed="${pressed}"`);
-      expect(html).toContain('title="Cadence"');
+      expect(html).toContain(
+        `<fieldset class="composer-mode" aria-label="${chinese ? "下次发送的模式" : "Mode for next send"}"`,
+      );
+      expect(html).toContain(
+        `class="mode-chat" aria-pressed="${pressed === "false"}"`,
+      );
+      expect(html).toContain(`>${chinese ? "对话" : "Chat"}</button>`);
+      expect(html).toContain(`aria-label="Cadence" aria-pressed="${pressed}"`);
+      expect(html).toContain(chinese ? "直到你主动退出" : "until you exit");
       expect(html).toContain('class="mode-toggle-icon"');
       expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
-      expect(html).toContain('<span class="mode-switch" aria-hidden="true">');
       expect(html).not.toMatch(/disabled=/);
     }
     const neutral = chinese
@@ -148,7 +151,8 @@ it.each(["en", "zh"] as const)(
       expect(html).toContain(
         '<span class="mode-toggle-label">Cadence</span></button>',
       );
-      expect(html).not.toMatch(/aria-pressed=|class="mode-switch"/);
+      expect(html).toContain('class="mode-chat" disabled=""');
+      expect(html).not.toContain("aria-pressed=");
     }
     expect(click).not.toHaveBeenCalled();
     if (locale === "en") {
@@ -164,7 +168,12 @@ it.each(["en", "zh"] as const)(
         ownerDocument: new EventTarget(),
       });
       const root = createRoot(container as unknown as HTMLElement);
-      let tree!: ReactElement;
+      let tree!: ReactElement<{
+        children: ReactElement<{ onClick?(): void }>[];
+      }>;
+      const selectBoth = () => {
+        for (const button of tree.props.children) button.props.onClick?.();
+      };
       function Probe({ active, armed }: { active: boolean; armed: boolean }) {
         tree = CadenceModeButton({
           active,
@@ -184,6 +193,9 @@ it.each(["en", "zh"] as const)(
           ),
         );
         expect(renderToStaticMarkup(tree)).not.toContain("data-transition=");
+        selectBoth();
+        expect(click).toHaveBeenCalledTimes(1);
+        expect(tree.props.children[0].props.onClick).toBeUndefined();
         await act(async () =>
           root.render(
             <LocaleProvider initial="en">
@@ -192,6 +204,9 @@ it.each(["en", "zh"] as const)(
           ),
         );
         expect(renderToStaticMarkup(tree)).toContain('data-transition="enter"');
+        selectBoth();
+        expect(click).toHaveBeenCalledTimes(2);
+        expect(tree.props.children[1].props.onClick).toBeUndefined();
         await act(async () => {
           vi.advanceTimersByTime(460);
         });
@@ -217,27 +232,12 @@ it.each(["en", "zh"] as const)(
 );
 
 function composer(tree: ReturnType<typeof ChatWorkspace>) {
-  const dock = Children.toArray(tree.props.children)
-    .flatMap((el) => {
-      if (!isValidElement(el) || el.type !== ChatComposerDock) return [el];
-      const out = (el.type as (p: unknown) => React.ReactNode)(el.props);
-      return isValidElement<{ children?: React.ReactNode }>(out) &&
-        typeof out.type === "symbol"
-        ? Children.toArray(out.props.children)
-        : [out];
-    })
-    .find(
-      (el) =>
-        isValidElement<{ className?: string }>(el) &&
-        el.props.className === "composer-dock",
-    );
-  if (!isValidElement<{ children: React.ReactNode }>(dock))
-    throw Error("missing dock");
-  const editor = Children.toArray(dock.props.children).find(
-    (el) => isValidElement(el) && el.type === ChatComposer,
+  const dock = Children.toArray(tree.props.children).find(
+    (el) => isValidElement(el) && el.type === ChatComposerDock,
   );
-  if (!isValidElement<ChatComposerProps>(editor)) throw Error("missing editor");
-  return editor.props;
+  if (!isValidElement<{ composerProps: ChatComposerProps }>(dock))
+    throw Error("missing dock");
+  return dock.props.composerProps;
 }
 
 function modeToggle(enabled: boolean) {

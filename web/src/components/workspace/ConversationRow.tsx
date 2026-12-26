@@ -9,10 +9,11 @@ import {
   FiArchive,
   FiArrowLeft,
   FiCheck,
+  FiClock,
   FiEdit2,
-  FiMessageSquare,
+  FiMoreHorizontal,
   FiRotateCcw,
-  FiTerminal,
+  FiStar,
   FiX,
 } from "react-icons/fi";
 import {
@@ -20,10 +21,6 @@ import {
   CONVERSATION_NAME_CHARS,
 } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
-import {
-  isComposingEvent,
-  isPostCompositionEnter,
-} from "../../app/use-app-shortcuts";
 import {
   archiveCommand,
   type ConversationCommand,
@@ -36,6 +33,7 @@ import type { useConversationHistory } from "../../client/use-conversation-histo
 import { type MessageKey, useT } from "../../i18n/locale";
 import { dismissToasts, notify } from "../../layout/toasts";
 import { rowTime } from "../../navigation/time-groups";
+import { isComposingEvent, isPostCompositionEnter } from "../ui/keyboard";
 
 export type RowAction = "rename" | "archive" | "unarchive";
 /** What stays with a row: the request in flight, or an outcome that is not
@@ -152,6 +150,11 @@ export function useConversationCommands(
  * actions cannot be requested now; they are then shown disabled. */
 export function ConversationRow({
   chat,
+  displayTitle,
+  favorite,
+  waiting,
+  unread,
+  onFavorite,
   selected,
   state = "",
   tone = "",
@@ -167,6 +170,11 @@ export function ConversationRow({
   // Without a summary there is no observed origin, modification time or action.
   chat: Pick<ChatSummary, "id" | "title"> &
     Partial<Pick<ChatSummary, "origin" | "archived" | "updatedAt">>;
+  displayTitle?: string;
+  favorite?: boolean;
+  waiting?: boolean;
+  unread?: boolean;
+  onFavorite?(): void;
   selected: boolean;
   /** Preserve an independently observed reply outcome. */
   state?: string;
@@ -188,13 +196,13 @@ export function ConversationRow({
   const [draft, setDraft] = useState<string | null>(null);
   const editing = draft !== null;
   const field = useRef<HTMLInputElement>(null);
-  const renameButton = useRef<HTMLButtonElement>(null);
+  const options = useRef<HTMLElement>(null);
   const refocus = useRef(false);
   useEffect(() => {
     const input = field.current;
     if (!editing || !input) {
       // A rename ended from the keyboard returns focus to where it began.
-      if (refocus.current) renameButton.current?.focus({ preventScroll: true });
+      if (refocus.current) options.current?.focus({ preventScroll: true });
       refocus.current = false;
       return;
     }
@@ -221,22 +229,13 @@ export function ConversationRow({
       : chat.origin === "webui"
         ? t("Started in the WebUI")
         : undefined;
-  const icon = (
-    <span
-      className="session-icon"
-      role="img"
-      aria-hidden={origin ? undefined : true}
-      aria-label={origin}
-      title={origin}
-    >
-      {chat.origin === "terminal" ? (
-        <FiTerminal aria-hidden="true" />
-      ) : (
-        <FiMessageSquare aria-hidden="true" />
-      )}
-    </span>
-  );
   const disabled = !!unavailable || !!row?.pending;
+  const actions = !!onArchive || !!onFavorite;
+  const closeOptions = () => {
+    const menu = options.current?.closest("details");
+    if (menu) menu.open = false;
+    options.current?.focus({ preventScroll: true });
+  };
   const commit = () => {
     if (draft === null || disabled) return;
     const name = conversationName(draft);
@@ -273,7 +272,6 @@ export function ConversationRow({
         }}
       >
         <div className={`session-item renaming${selected ? " active" : ""}`}>
-          {icon}
           <input
             ref={field}
             className="session-rename-input"
@@ -314,9 +312,12 @@ export function ConversationRow({
       </form>
     );
   const liveState = activityState ?? (activityLabel ? "live" : undefined);
+  const favoriteLabel = onFavorite
+    ? t(favorite ? "Remove from favorites" : "Add to favorites")
+    : undefined;
   return (
     <div
-      className={`conversation-row${onArchive ? " has-actions" : ""}${pendingLabel ? " pending" : ""}`}
+      className={`conversation-row${actions ? " has-actions" : ""}${pendingLabel ? " pending" : ""}`}
     >
       <button
         type="button"
@@ -331,9 +332,45 @@ export function ConversationRow({
         onClick={onOpen}
         title={chat.title}
       >
-        {icon}
+        {origin && <span className="visually-hidden">{origin}</span>}
+        {activityLabel && (
+          <span
+            className={`status-dot ${liveState === "stale" ? "busy" : "live"} history-activity-mark`}
+            role="img"
+            aria-label={activityLabel}
+            title={activityLabel}
+          />
+        )}
+        {waiting && (
+          <span
+            className="history-waiting"
+            role="img"
+            aria-label={t("Waiting for your decision")}
+            title={t("Waiting for your decision")}
+          >
+            <FiClock aria-hidden="true" />
+          </span>
+        )}
+        {unread && (
+          <span
+            className="status-dot history-unread"
+            role="img"
+            aria-label={t("Unread reply")}
+            title={t("Unread reply")}
+          />
+        )}
+        {favorite && (
+          <span
+            className="history-favorite"
+            role="img"
+            aria-label={t("Favorite conversation")}
+            title={t("Favorite conversation")}
+          >
+            <FiStar aria-hidden="true" />
+          </span>
+        )}
         <span className="session-info">
-          <span className="session-title">{chat.title}</span>
+          <span className="session-title">{displayTitle ?? chat.title}</span>
           {state && (
             <span className={`session-sub session-state ${tone}`}>{state}</span>
           )}
@@ -343,14 +380,8 @@ export function ConversationRow({
             <span className="working-spin" aria-hidden="true" />
             <span className="visually-hidden">{pendingLabel}</span>
           </span>
-        ) : activityLabel ? (
-          <span
-            className={`status-dot ${liveState === "stale" ? "busy" : "live"} history-activity-mark`}
-            role="img"
-            aria-label={activityLabel}
-            title={activityLabel}
-          />
         ) : (
+          !activityLabel &&
           chat.updatedAt !== undefined &&
           chat.updatedAt > 0 && (
             <time
@@ -363,41 +394,92 @@ export function ConversationRow({
           )
         )}
       </button>
-      {onArchive && (
-        <span className="session-actions">
-          {onRename && (
-            <button
-              ref={renameButton}
-              type="button"
-              className="session-action"
-              disabled={disabled}
-              title={unavailable || t("Rename")}
-              aria-description={unavailable || undefined}
-              aria-label={t("Rename {title}", { title: chat.title })}
-              onClick={() => setDraft(chat.title)}
-            >
-              <FiEdit2 aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="session-action"
-            disabled={disabled}
-            title={unavailable || t(chat.archived ? "Unarchive" : "Archive")}
-            aria-description={unavailable || undefined}
-            aria-label={t(
-              chat.archived ? "Unarchive {title}" : "Archive {title}",
-              { title: chat.title },
-            )}
-            onClick={() => onArchive(!chat.archived)}
+      {actions && (
+        <details
+          className="session-options"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              event.currentTarget.open = false;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.stopPropagation();
+            closeOptions();
+          }}
+        >
+          <summary
+            ref={options}
+            aria-label={t("Conversation actions for {title}", {
+              title: chat.title,
+            })}
+            title={t("More actions")}
           >
-            {chat.archived ? (
-              <FiRotateCcw aria-hidden="true" />
-            ) : (
-              <FiArchive aria-hidden="true" />
+            <FiMoreHorizontal aria-hidden="true" />
+          </summary>
+          <span className="session-actions">
+            {onFavorite && (
+              <button
+                type="button"
+                className="session-action"
+                title={favoriteLabel}
+                aria-label={favoriteLabel}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  closeOptions();
+                  onFavorite();
+                }}
+              >
+                <FiStar
+                  aria-hidden="true"
+                  fill={favorite ? "currentColor" : "none"}
+                />
+              </button>
             )}
-          </button>
-        </span>
+            {onRename && (
+              <button
+                type="button"
+                className="session-action"
+                disabled={disabled}
+                title={unavailable || t("Rename")}
+                aria-description={unavailable || undefined}
+                aria-label={t("Rename {title}", { title: chat.title })}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  closeOptions();
+                  setDraft(chat.title);
+                }}
+              >
+                <FiEdit2 aria-hidden="true" />
+              </button>
+            )}
+            {onArchive && (
+              <button
+                type="button"
+                className="session-action"
+                disabled={disabled}
+                title={
+                  unavailable || t(chat.archived ? "Unarchive" : "Archive")
+                }
+                aria-description={unavailable || undefined}
+                aria-label={t(
+                  chat.archived ? "Unarchive {title}" : "Archive {title}",
+                  { title: chat.title },
+                )}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  closeOptions();
+                  onArchive(!chat.archived);
+                }}
+              >
+                {chat.archived ? (
+                  <FiRotateCcw aria-hidden="true" />
+                ) : (
+                  <FiArchive aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </span>
+        </details>
       )}
       {unknownNote && (
         <p className="session-note" role="alert">

@@ -163,7 +163,7 @@ it("groups listed conversations by local day and filters them by title, reading 
     "3 Mar 2025",
   );
 });
-it("conversation rows are a title and a time; origin is the icon's name and a state line appears only when it says something", () => {
+it("conversation rows keep origin accessible without repeated icons and disclose only real activity and outcomes", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 10, 10, 12));
   const chat = (
@@ -238,14 +238,14 @@ it("conversation rows are a title and a time; origin is the icon's name and a st
   expect(html).not.toContain(">completed<");
   expect(html).not.toContain("Ordinary");
   expect(html).not.toContain("Ready for conversation");
-  // Where it started is the icon's accessible name (Live reply + Done today).
+  expect(history).not.toContain('class="session-icon"');
   expect(
-    history.match(/role="img" aria-label="Started in the WebUI"/g),
+    history.match(/class="visually-hidden">Started in the WebUI</g),
   ).toHaveLength(2);
   expect(history).toMatch(
-    /role="img" aria-label="Started in the terminal" title="Started in the terminal">.*Broke yesterday/,
+    /class="visually-hidden">Started in the terminal<.*Broke yesterday/,
   );
-  // A running row carries its distinct emerald running styling and trailing mark.
+  // The running mark does not replace the selected state.
   const liveRow = history.match(
     /<button\b[^>]*title="Live reply"[^>]*>.*?<\/button>/s,
   )?.[0];
@@ -429,7 +429,8 @@ it("pins a direct owner's reply by roster membership until settlement, independe
     expect(above).not.toContain(reply.title);
     expect(history).toContain(liveRow);
     expect(history).toContain('aria-label="Working"');
-    expect(history).not.toContain('class="session-actions"');
+    expect(history).not.toMatch(/aria-label="(?:Rename|Archive) Direct reply"/);
+    expect(history).toContain('aria-label="Add to favorites"');
     expect(history.match(/title="Direct reply"/g)).toHaveLength(1);
   }
   const outcome = 'class="session-sub session-state failed">failed</span>';
@@ -794,7 +795,9 @@ it("keeps off-page, archived, unwritten and unlinked activity discoverable witho
   expect(html).toContain(
     `title="Show workflow progress · ${orphan.goal} · ${orphan.id}"`,
   );
-  expect(html.match(/aria-label="Started in the WebUI"/g)).toHaveLength(2);
+  expect(
+    html.match(/class="visually-hidden">Started in the WebUI</g),
+  ).toHaveLength(2);
   expect(html).not.toMatch(/aria-label="(Archive|Rename) Conversation/);
   expect(html).not.toContain("No conversations yet.");
   const stale = historyView({

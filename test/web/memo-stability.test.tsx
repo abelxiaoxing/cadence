@@ -2,7 +2,6 @@ import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
-import { AppNotificationAction } from "../../web/src/app/AppNotifications";
 import { EMPTY_ACTIVE_RUNS } from "../../web/src/app/use-app-connection";
 import { useAppRosters } from "../../web/src/app/use-app-rosters";
 import { useFilePreview } from "../../web/src/app/use-file-preview";
@@ -150,62 +149,40 @@ it("useAppRosters.onDiagnostics deduplicates identical errors while invoking the
     })),
   });
   const access = new ObservationAccess();
-  const conn = {
-    api: { client },
+  const source = {
+    handoffs: 0,
+    client,
     access,
-    entryRevoked: false,
-    execution: {
-      readiness: "running",
-      value: { epoch: "e1", workspaceId: "ws1", status: "running" },
-      refresh: vi.fn(),
-    },
-    independent: false,
-    executionStopped: false,
-    executionEpoch: "e1",
-    observeExecution: false,
-    workspace: {
-      attached: false,
-      workspace: undefined,
-      stream: undefined,
-      attachmentVersion: 1,
-      allocationSignal: new AbortController().signal,
-      epoch: "e1",
-      refresh: vi.fn(),
-    },
-    expectedWorkspace: "ws1",
+    attachmentVersion: 1,
+    allocationSignal: new AbortController().signal,
+    observeChats: false,
+    observeWorkflows: false,
+    historyAllowed: true,
+    rosterScope: "ws1",
+    modelEpoch: "e1",
     wrongWorkspace: false,
-    projectError: undefined,
-    viewerError: undefined,
     projectObserved: true,
     signInRequired: false,
     conversationAvailable: true,
-    retained: { refresh: vi.fn() },
-    chatWorkspace: { current: "ws1" },
-    activeRuns: EMPTY_ACTIVE_RUNS,
-    observationFresh: true,
+    connectionFailed: false,
+    connectionBusy: false,
+    connectionReady: true,
     allocated: () => true,
-    actions: { current: { depart: vi.fn() } },
+    refresh: () => true,
     chatKey: "p1:chat-1",
     readSelected: () => true,
-    connecting: false,
-  } as unknown as Parameters<typeof useAppRosters>[0]["conn"];
+  };
   const nav = {
-    detached: false,
     chatId: "chat-1",
     freshChatId: null,
     newConversationCwd: "/project",
-    reported: undefined,
-    currentChatLocation: undefined,
-    agent: null,
-    scope: null,
-    taskTitle: "",
-    scopeTitle: "",
-    setError: vi.fn(),
-  } as unknown as Parameters<typeof useAppRosters>[0]["nav"];
+    filesConversationId: "files",
+    historyTitle: "",
+  };
 
   let rosters!: ReturnType<typeof useAppRosters>;
   function Probe() {
-    rosters = useAppRosters({ conn, nav });
+    rosters = useAppRosters({ source, nav });
     return null;
   }
   const root = headlessRoot();
@@ -220,7 +197,7 @@ it("useAppRosters.onDiagnostics deduplicates identical errors while invoking the
     const oldRetry = vi.fn();
     const newRetry = vi.fn();
     await act(async () =>
-      rosters.onDiagnostics({
+      rosters.chat.onDiagnostics({
         context: "unavailable",
         head: undefined,
         prepareOnly: false,
@@ -232,9 +209,9 @@ it("useAppRosters.onDiagnostics deduplicates identical errors while invoking the
     const firstIssues = rosters.chatIssues;
     expect(firstIssues?.context).toBe("unavailable");
 
-    // Simulates Disconnect -> Reconnect remounting ChatWorkspace with same errors.
+    // A remounted ChatWorkspace reports the same errors with a new retry handle.
     await act(async () =>
-      rosters.onDiagnostics({
+      rosters.chat.onDiagnostics({
         context: "unavailable",
         head: undefined,
         prepareOnly: false,
@@ -295,119 +272,6 @@ it("groupCatalogModels pins eligible recent entries only when unfiltered and gro
   expect(
     filtered.groups.map(([p, rows]) => [p, rows.map((r) => r.model)]),
   ).toEqual([["beta", ["m3"]]]);
-});
-
-it("AppNotificationAction keeps notification opt-in state local to its leaf", async () => {
-  const storage = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      storage.set(key, value);
-    },
-    removeItem: (key: string) => {
-      storage.delete(key);
-    },
-  });
-  const MockNotification = Object.assign(vi.fn(), {
-    permission: "granted" as NotificationPermission,
-    requestPermission: vi.fn(async () => "granted" as NotificationPermission),
-  });
-  vi.stubGlobal("Notification", MockNotification);
-
-  let parentRenders = 0;
-  let buttonEl: Record<string, unknown> | undefined;
-  const attrs = new Map<string, string>();
-  function Parent() {
-    parentRenders++;
-    return (
-      <AppNotificationAction
-        signInRequired={false}
-        busy={false}
-        projectLabel="cadence"
-      />
-    );
-  }
-
-  vi.stubGlobal("window", {
-    location: new URL("http://localhost/app"),
-    HTMLIFrameElement: class {},
-  });
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const makeNode = (
-    ownerDocument: Record<string, unknown>,
-    tag: string,
-  ): Record<string, unknown> => {
-    const node = Object.assign(new EventTarget(), {
-      nodeType: 1,
-      tagName: tag.toUpperCase(),
-      style: {},
-      setAttribute(name: string, value: string) {
-        if (tag === "button") attrs.set(name, String(value));
-      },
-      removeAttribute(name: string) {
-        if (tag === "button") attrs.delete(name);
-      },
-      appendChild(child: unknown) {
-        return child;
-      },
-      insertBefore(child: unknown) {
-        return child;
-      },
-      removeChild(child: unknown) {
-        return child;
-      },
-      ownerDocument,
-    }) as unknown as Record<string, unknown>;
-    if (tag === "button") buttonEl = node;
-    return node;
-  };
-  const doc = Object.assign(new EventTarget(), {
-    nodeType: 9,
-    documentElement: {},
-    title: "",
-    createElement(tag: string) {
-      return makeNode(doc, tag);
-    },
-    createElementNS(_ns: string, tag: string) {
-      return makeNode(doc, tag);
-    },
-    createTextNode(text: string) {
-      return { nodeType: 3, nodeValue: text, ownerDocument: doc };
-    },
-  }) as unknown as Record<string, unknown>;
-  vi.stubGlobal("document", doc);
-  const container = makeNode(doc, "div");
-  const root = createRoot(container as unknown as HTMLElement);
-
-  try {
-    await act(async () =>
-      root.render(
-        <LocaleProvider initial="en">
-          <Parent />
-        </LocaleProvider>,
-      ),
-    );
-    expect(parentRenders).toBe(1);
-    expect(buttonEl).toBeDefined();
-    expect(attrs.get("aria-pressed")).toBe("false");
-
-    const propsKey = Object.keys(buttonEl ?? {}).find((key) =>
-      key.startsWith("__reactProps$"),
-    );
-    expect(propsKey).toBeDefined();
-    const buttonProps = (buttonEl?.[propsKey as string] ?? {}) as {
-      onClick?: () => void;
-    };
-    await act(async () => {
-      buttonProps.onClick?.();
-    });
-    expect(storage.get("cadence-notifications")).toBe("1");
-    expect(attrs.get("aria-pressed")).toBe("true");
-    // Toggling notifications must never re-render the parent shell.
-    expect(parentRenders).toBe(1);
-  } finally {
-    await act(async () => root.unmount());
-  }
 });
 
 it("lazyComponent preserves child mount identity and internal state across parent re-renders after async resolution", async () => {

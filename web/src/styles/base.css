@@ -90,7 +90,7 @@ code {
   color: var(--code-text);
   border: 1px solid var(--code-border);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   line-height: 1.5;
 }
 :where(p, dd, small, li) {
@@ -99,7 +99,7 @@ code {
 :where(small) {
   display: block;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
 }
 :where(h1, h2, h3, h4) {
   margin: 10px 0 6px;
@@ -110,18 +110,18 @@ code {
   font-size: 15px;
 }
 :where(h3) {
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   color: var(--text);
 }
 :where(h4) {
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
 }
 :where(dl) {
   display: grid;
   grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
   gap: 3px 12px;
   margin: 6px 0;
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
 }
 :where(dt) {
   color: var(--text-faint);
@@ -132,7 +132,7 @@ code {
 }
 :where(details) {
   margin: 6px 0;
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
 }
 :where(summary) {
   cursor: pointer;
@@ -155,14 +155,14 @@ code {
   background: var(--chip-bg, var(--bg-elev2));
   color: var(--text-dim);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
   line-height: 1.3;
   text-align: center;
   cursor: pointer;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    color 0.15s;
+    border-color var(--motion-hover),
+    background-color var(--motion-hover),
+    color var(--motion-hover);
 }
 :where(button:hover:not(:disabled)) {
   color: var(--text);
@@ -171,7 +171,23 @@ code {
 }
 :where(button:disabled) {
   cursor: not-allowed;
-  opacity: 0.45;
+  color: var(--text-faint);
+  border-color: var(--border-soft);
+  background: var(--glow-025);
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: user motion preference takes precedence over component styles */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: stop infinite loaders without removing their static shape */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: user motion preference takes precedence over component styles */
+    transition-duration: 0s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: avoid scrolling animations throughout the workspace */
+    scroll-behavior: auto !important;
+  }
 }
 :where(button:active:not(:disabled)) {
   transform: translateY(1px);
@@ -218,7 +234,7 @@ code {
   background: var(--inputbox-bg);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   line-height: 1.45;
   outline: none;
   transition:
@@ -265,7 +281,7 @@ code {
   gap: 4px;
   margin: 8px 0;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
 }
 :where(label:has(input[type="checkbox"])) {
   flex-direction: row;

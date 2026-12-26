@@ -20,8 +20,8 @@ import {
   type DesignDraft,
   selectDesign,
 } from "../../../../src/service/contracts/design.ts";
-import { formatShortcutHint } from "../../app/use-app-shortcuts";
 import { useT } from "../../i18n/locale";
+import { formatShortcutHint } from "../ui/keyboard";
 import { stored } from "./chat/types";
 
 export type DesignPlacement =
@@ -133,6 +133,7 @@ export function DesignCard({
   onReview,
   requestStatus,
   requestFailed,
+  onRetry,
   onEdit,
 }: {
   draft: DesignDraft;
@@ -144,6 +145,7 @@ export function DesignCard({
   onReview(view: DesignReview | "closed"): void;
   requestStatus?: string;
   requestFailed?: boolean;
+  onRetry?(): void;
   onEdit(answers: DesignAnswer[]): Promise<DesignSave>;
 }) {
   const { t } = useT();
@@ -182,6 +184,9 @@ export function DesignCard({
   const locked = disabled || savingAnswer;
   const answer = draft.answers.find((a) => a.question === q.id);
   const typed = Object.hasOwn(custom, q.id) ? custom[q.id] : undefined;
+  const editing = questions.some(
+    (row) => Object.hasOwn(custom, row.id) && custom[row.id] !== undefined,
+  );
   const multiple = questions.length > 1;
   const count = multiple ? `${index + 1} / ${questions.length}` : "";
   const foldLabel = t(
@@ -487,6 +492,19 @@ export function DesignCard({
             {notice && (
               <p role={error || requestFailed ? "alert" : "status"}>{notice}</p>
             )}
+            {requestFailed && onRetry && !readOnly && !draft.submitted && (
+              <button
+                type="button"
+                disabled={locked || editing}
+                onClick={(event) => {
+                  if (event?.detail > 1 || saving.current) return;
+                  focusCard();
+                  onRetry();
+                }}
+              >
+                {t("Retry sending choices")}
+              </button>
+            )}
             <fieldset
               className="design-options"
               aria-labelledby={`${bodyId}-title`}
@@ -554,14 +572,7 @@ export function DesignCard({
               {unanswered(draft) && (
                 <button
                   type="button"
-                  disabled={
-                    locked ||
-                    questions.some(
-                      (row) =>
-                        Object.hasOwn(custom, row.id) &&
-                        custom[row.id] !== undefined,
-                    )
-                  }
+                  disabled={locked || editing}
                   onClick={(event) => {
                     if (!(event?.detail > 1)) void save(draft.answers, true);
                   }}

@@ -2053,7 +2053,7 @@ it.each(["en", "zh"] as const)(
     const header = required(
       elements<{ className?: string; children: ReactNode }>(
         f.draw().tree,
-        "header",
+        "div",
       ).find((el) => el.props.className === "conversation-header"),
     );
     const badge = required(
@@ -3839,7 +3839,9 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
     return tree;
   };
   const headerOf = (tree: ReactNode) =>
-    elements<ComponentProps<"header">>(tree, "header")[0];
+    elements<ComponentProps<"div">>(tree, "div").find(
+      (el) => el.props.className === "conversation-header",
+    );
   const messagesWrapOf = (tree: ReactNode) =>
     required(
       elements<ComponentProps<"div">>(tree, "div").find(

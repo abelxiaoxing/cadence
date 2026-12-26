@@ -196,6 +196,7 @@ describe("file change card", () => {
     expect(html).toContain('<span class="del">-3</span>');
     expect(html).toContain('title="2 lines added, 3 removed"');
     expect(html).toContain("Requested change");
+    expect(html).toContain('aria-label="Expand for reading"');
     expect(html.match(/class="diff-hunk-header"/g)).toHaveLength(2);
     expect(html).toContain("Replacement 2 of 2: 2 lines for 1");
     // Each line names its side with a sign, not only a colour.

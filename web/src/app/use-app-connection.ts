@@ -8,22 +8,19 @@ import {
   useSyncExternalStore,
 } from "react";
 import { abortScope } from "../../../src/abort-scope.ts";
-import type {
-  ExecutionPreparation,
-  ProjectEntry,
-} from "../../../src/service/contracts/gateway.ts";
-import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
+import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import {
   type ActiveRuns,
   canonicalJson,
   publicError,
 } from "../../../src/service-contract.ts";
 import { type BrowserClient, browserClient } from "../client/browser";
-import type { PreparationProgress } from "../client/conversation-send";
 import type { GatewayStreamClient } from "../client/gateway-stream";
 import { refusedAccess } from "../client/observation-read";
-import { ObservationAccess } from "../client/observer";
-import { type CommandObservation, mergeObservation } from "../client/receipts";
+import {
+  ObservationAccess,
+  type WorkbenchStreamClient,
+} from "../client/observer";
 import type { ModelAvailability } from "../client/use-model-catalog";
 import { useProjectObservation } from "../client/use-project-observation";
 import { useWorkspace } from "../client/use-workspace";
@@ -35,8 +32,37 @@ import {
 import type { ViewerTicket } from "../components/workspace/ChatWorkspace";
 import { accessRevoked } from "../components/workspace/WorkspaceNotice";
 import { useT } from "../i18n/locale";
-import type { useAppNavigation } from "./use-app-navigation";
+import type { ViewSelection } from "./use-app-navigation";
 import { useLegacyTaskConnection } from "./use-legacy-task-connection";
+import { useRunCancellation } from "./use-run-cancellation";
+import { type PrepareProject, useSendHandoff } from "./use-send-handoff";
+
+/** Roster reads and retry can neither prepare Send nor acquire an attachment. */
+export interface RosterSource {
+  client: BrowserClient["client"];
+  access: ObservationAccess;
+  stream?: WorkbenchStreamClient;
+  allocationSignal?: AbortSignal;
+  attachmentVersion: number;
+  observeChats: boolean;
+  observeWorkflows: boolean;
+  historyAllowed: boolean;
+  rosterScope: string | null;
+  modelEpoch?: string;
+  rootLabel?: string;
+  wrongWorkspace: boolean;
+  projectObserved: boolean;
+  signInRequired: boolean;
+  conversationAvailable: boolean;
+  handoffs: number;
+  chatKey: string;
+  readSelected(): boolean;
+  allocated(epoch?: string): boolean;
+  refresh(): boolean;
+  connectionFailed: boolean;
+  connectionBusy: boolean;
+  connectionReady: boolean;
+}
 
 export const EMPTY_ACTIVE_RUNS: readonly Extract<
   ActiveRuns,
@@ -60,22 +86,26 @@ export function useAppConnection({
   entryObservation,
   gatewayStream,
   onPrepareExecution,
-  nav,
+  selection: nav,
+  view: { lifetime, navigation },
 }: {
   provided?: BrowserClient;
   project?: ProjectEntry;
   projectAccess?: ObservationAccess;
   entryObservation?: { pending: boolean; error?: string; refresh(): void };
   gatewayStream?: GatewayStreamClient;
-  onPrepareExecution?(
-    purpose: ExecutionPreparation,
-    signal: AbortSignal,
-    location?: ConversationLocation,
-    progress?: PreparationProgress,
-  ): Promise<string>;
-  nav: ReturnType<typeof useAppNavigation>;
+  onPrepareExecution?: PrepareProject;
+  selection: ViewSelection;
+  view: { lifetime: ViewLifetime; navigation: { readonly current: number } };
 }) {
   const { t } = useT();
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [api] = useState(() => provided ?? browserClient(project?.id));
   const [localAccess] = useState(() => new ObservationAccess());
   const access = projectAccess ?? localAccess;
@@ -140,7 +170,7 @@ export function useAppConnection({
   const workspace = useWorkspace(
     api,
     nav.taskId ? { kind: "task", id: nav.taskId } : null,
-    !nav.detached && observeExecution,
+    observeExecution,
     executionEpoch,
     access,
   );
@@ -154,7 +184,6 @@ export function useAppConnection({
       (read) => read && read.workspaceId !== expectedWorkspace,
     );
   const attached =
-    !nav.detached &&
     !entryObservation?.pending &&
     !entryError &&
     observeExecution &&
@@ -203,23 +232,9 @@ export function useAppConnection({
     accessRevoked(projectError) ||
     accessRevoked(viewerError);
   const conversationAvailable =
-    !nav.detached &&
-    !signInRequired &&
-    !!(workspace.workspace || projectObserved);
+    !signInRequired && !!(workspace.workspace || projectObserved);
 
-  const {
-    retained,
-    viewerHistoryWorkspace,
-    historyClient,
-    historyKey,
-    taskObservation,
-    historyError,
-    snapshotSeq,
-    historyPlaceholder,
-    seed,
-    searchSeed,
-    runs,
-  } = useLegacyTaskConnection({
+  const history = useLegacyTaskConnection({
     api,
     project,
     access,
@@ -251,32 +266,12 @@ export function useAppConnection({
   }, [chatWorkspace]);
   const draftNamespace = project ? `checkout:${project.path}` : chatWorkspace;
 
-  const [receipts, setReceipts] = useState<CommandObservation[]>([]);
-  const [canceling, setCanceling] = useState(() => new Set<string>());
-  const { mounted, lifetime, navigation } = nav;
-  const setReceipt = useCallback(
-    (value: CommandObservation) => {
-      if (!mounted.current) return;
-      setReceipts((previous) => {
-        const index = previous.findIndex(
-          (item) => item.commandId === value.commandId,
-        );
-        if (index < 0) return [...previous, value];
-        return previous.map((item, i) =>
-          i === index ? mergeObservation(item, value) : item,
-        );
-      });
-    },
-    [mounted],
-  );
-
   const viewIdentity = canonicalJson({
     taskId: nav.taskId,
     chatId: nav.chatId,
     leaf: nav.activitySelection.leaf ?? null,
     scope: nav.scope,
     selectedSnapshot: nav.selectedSnapshot ?? null,
-    detached: nav.detached,
     signInRequired,
     project: project?.id ?? null,
     selectedEpoch: project?.epoch ?? null,
@@ -302,7 +297,7 @@ export function useAppConnection({
     !workspace.error &&
     workspace.transportStatus === "current" &&
     (nav.taskId
-      ? taskObservation?.connection === "current"
+      ? history.taskObservation?.connection === "current"
       : !workspace.observation);
   const observationFresh = executionReady && viewerFresh;
 
@@ -314,7 +309,7 @@ export function useAppConnection({
       mounted.current &&
       lifetime.current(resultTicket) &&
       !access.signal.aborted,
-    [mounted, lifetime, resultTicket, access],
+    [lifetime, resultTicket, access],
   );
   const allocated = useCallback(
     (epoch?: string) =>
@@ -331,17 +326,15 @@ export function useAppConnection({
     : executionStopped
       ? t("Send a message to enable.")
       : t("Unavailable");
-  const [actions] = useState(() => ({ current: new ViewLifetime() }));
-  const actionId = useViewTicket(actions.current, String(actionsReady), access);
+  const [actions] = useState(() => new ViewLifetime());
+  const actionId = useViewTicket(actions, String(actionsReady), access);
   const ticket = useMemo<ViewerTicket>(
     () => ({
       allocation: renderedSignal,
       epoch: workspace.epoch,
       attached: allocated,
       current: () =>
-        actionsReady &&
-        actions.current.current(actionId) &&
-        allocated(workspace.epoch),
+        actionsReady && actions.current(actionId) && allocated(workspace.epoch),
     }),
     [
       renderedSignal,
@@ -353,191 +346,35 @@ export function useAppConnection({
     ],
   );
 
-  const latestRoster = useRef(roster);
-  useLayoutEffect(() => {
-    latestRoster.current = roster;
-  }, [roster]);
-  // Only the explicit operation that requested a new observation may receive
-  // its committed action ticket. Older handlers retain their original signal.
-  const claim = useRef<{
-    epoch: string;
-    previous?: AbortSignal;
-    accept(ticket: ViewerTicket): void;
-  }>(undefined);
-  useLayoutEffect(() => {
-    const request = claim.current;
-    if (
-      request &&
-      request.epoch === ticket.epoch &&
-      request.previous !== ticket.allocation &&
-      ticket.current()
-    )
-      request.accept(ticket);
-  }, [ticket]);
-
-  const { reconnect, whenReady } = workspace;
-  const prepared = useRef(execution.prepared);
-  useLayoutEffect(() => {
-    prepared.current = execution.prepared;
-  }, [execution.prepared]);
-  const prepareSend = useMemo(
-    () =>
-      onPrepareExecution && !signInRequired
-        ? async (
-            signal: AbortSignal,
-            location?: ConversationLocation,
-            progress?: PreparationProgress,
-          ) => {
-            access.check();
-            if (
-              signal.aborted ||
-              !viewCurrent() ||
-              !actions.current.current(actionId) ||
-              renderedSignal?.aborted ||
-              handoffs ||
-              claim.current
-            )
-              throw new Error("stale");
-            const selected = navigation.current;
-            const markPrepared = prepared.current;
-            const departed = () =>
-              signal.aborted ||
-              !mounted.current ||
-              navigation.current !== selected;
-            lifetime.depart();
-            setHandoffs((count) => count + 1);
-            try {
-              const epoch = await onPrepareExecution(
-                "send",
-                signal,
-                location,
-                progress,
-              );
-              access.check();
-              if (departed()) throw access.waitError(signal, "stale");
-              markPrepared(epoch);
-              const observation = reconnect();
-              await whenReady(epoch, signal, observation);
-              access.check();
-              if (departed()) throw access.waitError(signal, "stale");
-              // whenReady observes service data, not a React commit. Release
-              // the handoff in finally and wait within the same caller deadline.
-              return new Promise<ViewerTicket>((resolve, reject) => {
-                const clear = () => {
-                  claim.current = undefined;
-                  signal.removeEventListener("abort", stop);
-                  access.signal.removeEventListener("abort", stop);
-                };
-                const stop = () => {
-                  clear();
-                  reject(access.waitError(signal, "stale"));
-                };
-                signal.addEventListener("abort", stop, { once: true });
-                access.signal.addEventListener("abort", stop, { once: true });
-                claim.current = {
-                  epoch,
-                  previous: renderedSignal,
-                  accept(next) {
-                    clear();
-                    resolve(next);
-                  },
-                };
-              }).then(async (next) => {
-                // Pin the committed allocation through the final observer check.
-                if (departed() || !next.current())
-                  throw access.waitError(signal, "stale");
-                await whenReady(epoch, signal, observation);
-                if (departed() || !next.current())
-                  throw access.waitError(signal, "stale");
-                return next;
-              });
-            } finally {
-              setHandoffs((count) => count - 1);
-            }
-          }
-        : undefined,
-    [
-      onPrepareExecution,
-      signInRequired,
-      access,
-      viewCurrent,
-      actions,
-      actionId,
-      renderedSignal,
-      handoffs,
-      navigation,
-      mounted,
-      lifetime,
-      reconnect,
-      whenReady,
-    ],
-  );
-
-  const result = (value: CommandObservation) => {
-    setReceipt(value);
-    if (value.receipt && viewCurrent()) {
-      actions.current.depart();
-      workspace.refresh();
-    }
-  };
-  const cancel = (runId: string) => {
-    const original = activeRuns.find((run) => run.runId === runId);
-    const latest = latestRoster.current;
-    if (
-      !original ||
-      !allocated(original.epoch) ||
-      latest?.status !== "complete" ||
-      latest.epoch !== original.epoch ||
-      !latest.runs.some(
-        (run) =>
-          run.runId === runId &&
-          run.taskId === original.taskId &&
-          run.operationId === original.operationId &&
-          run.epoch === original.epoch,
-      ) ||
-      canceling.has(runId)
-    )
-      return;
-    const commandId = crypto.randomUUID();
-    const epoch = original.epoch;
-    setCanceling((prev) => new Set(prev).add(runId));
-    setReceipt({
-      commandId,
-      error: t("Stopping…"),
-    });
-    void api.client
-      .cancel({ commandId, epoch, runId })
-      .then((reply) => {
-        if (reply.kind === "error")
-          console.warn("[cadence] cancel failed:", reply.error);
-        result(
-          reply.kind === "ok"
-            ? { commandId, receipt: reply.value }
-            : {
-                commandId,
-                error: t("Cancel status unconfirmed."),
-              },
-        );
-      })
-      .catch(() => {
-        console.warn("[cadence] cancel uncertain:", { commandId, runId });
-        setReceipt({
-          commandId,
-          error: t("Cancel status unconfirmed."),
-        });
-      })
-      .finally(() => {
-        // This locks only the in-flight request, not the run's settlement. A
-        // refusal/lost reply must not remove explicit safety stop authority.
-        // Retain the receipt; another click is explicit, never an automatic retry.
-        if (nav.mounted.current)
-          setCanceling((previous) => {
-            const next = new Set(previous);
-            next.delete(runId);
-            return next;
-          });
-      });
-  };
+  const refreshWorkspace = workspace.refresh;
+  const refreshAfterCancel = useCallback(() => {
+    actions.depart();
+    refreshWorkspace();
+  }, [actions, refreshWorkspace]);
+  const stop = useRunCancellation({
+    client: api.client,
+    roster,
+    mounted,
+    allocated,
+    viewCurrent,
+    refresh: refreshAfterCancel,
+  });
+  const prepareSend = useSendHandoff({
+    onPrepareExecution: signInRequired ? undefined : onPrepareExecution,
+    access,
+    ticket,
+    viewCurrent,
+    actions,
+    actionId,
+    navigation,
+    mounted,
+    lifetime,
+    handoffs,
+    setHandoffs,
+    markPrepared: execution.prepared,
+    reconnect: workspace.reconnect,
+    whenReady: workspace.whenReady,
+  });
 
   const chatKey = JSON.stringify([
     project?.id,
@@ -560,7 +397,7 @@ export function useAppConnection({
       !access.signal.aborted &&
       navigation.current === navTicket &&
       chatLifetime.current(chatTicket),
-    [mounted, navigation, chatLifetime, chatTicket, navTicket, access],
+    [navigation, chatLifetime, chatTicket, navTicket, access],
   );
 
   // One read capability for the current project, access and navigation. It is
@@ -617,55 +454,91 @@ export function useAppConnection({
     [modelStatus, modelEpoch, workspace.attachmentVersion],
   );
 
-  return {
-    api,
+  const observing = !signInRequired && workspace.attached;
+  const rosterSource: RosterSource = {
+    client: api.client,
     access,
-    entryError,
-    entryRevoked,
-    execution,
-    independent,
-    executionStopped,
-    executionEpoch,
-    observeExecution,
-    workspace,
-    handoffs,
-    expectedWorkspace,
+    stream: workspace.stream,
+    allocationSignal: renderedSignal,
+    attachmentVersion: workspace.attachmentVersion,
+    observeChats: observing && !!workspace.workspace,
+    observeWorkflows: observing && observeExecution,
+    historyAllowed: !signInRequired && !executionStopped && !independent,
+    rosterScope: project
+      ? (expectedWorkspace ?? (wrongWorkspace ? null : chatWorkspace))
+      : chatWorkspace,
+    modelEpoch: executionEpoch ?? workspace.epoch,
+    rootLabel: workspace.workspace?.rootLabel,
     wrongWorkspace,
-    attached,
-    projectError,
-    viewerError,
     projectObserved,
     signInRequired,
     conversationAvailable,
-    retained,
-    viewerHistoryWorkspace,
-    historyClient,
-    historyKey,
-    chatWorkspace,
-    draftNamespace,
-    taskObservation,
-    runs,
-    historyError,
-    snapshotSeq,
-    historyPlaceholder,
-    seed,
-    searchSeed,
-    activeRuns,
-    observationFresh,
-    allocated,
-    actionsReady,
-    historyActionsUnavailable,
-    actions,
-    ticket,
-    prepareSend,
-    receipts,
-    setReceipt,
-    canceling,
-    cancel,
+    handoffs,
     chatKey,
     readSelected,
+    allocated,
+    refresh() {
+      if (!readSelected() || entryRevoked) return false;
+      actions.depart();
+      entryObservation?.refresh();
+      history.retained.refresh();
+      if (observeExecution) refreshWorkspace();
+      execution.refresh();
+      return true;
+    },
+    connectionFailed: !!(signInRequired || projectError || viewerError),
+    connectionBusy: !!(
+      activeRuns.length ||
+      entryObservation?.pending ||
+      connecting
+    ),
+    connectionReady: observationFresh && !executionStopped && !independent,
+  };
+
+  return {
+    client: api.client,
+    ticket,
     runReader,
-    connecting,
-    modelAvailability,
+    stream: workspace.stream,
+    workspace: workspace.workspace,
+    activeRuns,
+    activeRunsProjection: roster,
+    history,
+    rosterSource,
+    stop,
+    status: {
+      entryError,
+      readiness: execution.readiness,
+      execution: execution.value,
+      independent,
+      executionStopped,
+      wrongWorkspace,
+      attached,
+      workspaceAttached: workspace.attached,
+      projectError,
+      viewerError,
+      projectObserved,
+      signInRequired,
+      conversationAvailable,
+      observationFresh,
+      actionsReady,
+      historyActionsUnavailable,
+      connecting,
+      preparing: handoffs > 0,
+    },
+    chat: {
+      chatKey,
+      draftNamespace,
+      client: api.client,
+      access,
+      viewer: ticket,
+      readSelected,
+      modelAvailability,
+      runReader,
+      prepareForSend: prepareSend,
+      available: conversationAvailable,
+      canInterrupt: attached,
+      workbenchStream: runStream,
+    },
   };
 }

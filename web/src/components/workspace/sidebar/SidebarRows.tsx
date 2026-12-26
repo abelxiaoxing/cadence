@@ -8,10 +8,10 @@ import type { ChatSummary } from "../../../../../src/service/contracts/workbench
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import { unsettled } from "../../../client/conversation-reader";
 import type { Translator } from "../../../i18n/locale";
+import { activityKey } from "../../../navigation/project-activity";
 import {
   type ActivityListProps,
   ActivityRow,
-  activityKey,
   SessionWorkDetails,
 } from "../ActivityList";
 import {
@@ -84,6 +84,11 @@ export function renderWorkflowSidebarRow({
 }
 
 export function renderConversationSidebarRow({
+  displayTitle,
+  waiting,
+  unread,
+  favorite,
+  onFavorite,
   t,
   tx,
   id,
@@ -111,6 +116,11 @@ export function renderConversationSidebarRow({
   tx: Translator["tx"];
   id: string;
   chat?: ChatSummary;
+  displayTitle?: string;
+  waiting: boolean;
+  unread: boolean;
+  favorite: boolean;
+  onFavorite?(): void;
   conversationId?: string | null;
   flows?: readonly WorkflowRun[];
   reports?: readonly Activity[];
@@ -162,6 +172,11 @@ export function renderConversationSidebarRow({
     >
       <ConversationRow
         chat={label}
+        displayTitle={displayTitle}
+        waiting={waiting}
+        unread={unread}
+        favorite={favorite}
+        onFavorite={onFavorite}
         selected={id === conversationId}
         activityLabel={activityLabel}
         activityState={activityState}

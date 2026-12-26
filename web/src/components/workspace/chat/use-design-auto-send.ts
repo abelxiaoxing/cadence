@@ -1,6 +1,12 @@
-/** Consumes a one-shot local DesignCard completion receipt and submits its
- * serialized design answers via synchronous beginSend, tracking refusal state. */
-import { type RefObject, useEffect, useRef, useState } from "react";
+/** Only a local final-answer receipt can start a Design Send. A refusal
+ * keeps that receipt available for an explicit retry, never an effect replay. */
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   designMessage,
   reviseDesign,
@@ -9,9 +15,14 @@ import {
   type CadenceConversation,
   DESIGN_MESSAGE_BYTES,
 } from "../../../../../src/service/contracts/workbench.ts";
-import { useT } from "../../../i18n/locale";
-import type { Lifecycle } from "./send-lifecycle";
+import { describeError, useT } from "../../../i18n/locale";
+import type { Lifecycle, SendEvent } from "./send-lifecycle";
 import type { DesignRequest } from "./use-chat-workflow";
+
+interface DesignAttempt {
+  request: DesignRequest;
+  command: string | null;
+}
 
 export function useDesignAutoSend({
   designRequest,
@@ -20,6 +31,7 @@ export function useDesignAutoSend({
   now,
   lifecycle,
   awaitingModel,
+  apply,
   refuse,
   submitDesignMessage,
 }: {
@@ -29,85 +41,90 @@ export function useDesignAutoSend({
   now: RefObject<Lifecycle>;
   lifecycle: Lifecycle;
   awaitingModel: boolean;
+  apply(event: SendEvent): boolean;
   refuse(text: string): void;
   /** Synchronously admits the design message send; returns commandId or null. */
   submitDesignMessage: RefObject<(text: string) => string | null>;
 }) {
   const { t } = useT();
-  const consumed = useRef<DesignRequest>(undefined);
-  const [designAttempt, setDesignAttempt] = useState<{
-    request: DesignRequest;
-    command: string;
-    failed: boolean;
-  }>();
-
-  useEffect(() => {
-    if (!designRequest || consumed.current === designRequest) return;
-    consumed.current = designRequest;
-    let command = "";
-    if (
-      designRequest.current() &&
-      designRequest.revision === state?.revision &&
-      canSend &&
-      !now.current.active
-    ) {
-      const { draft } = designRequest;
-      try {
-        const message = designMessage(
-          reviseDesign(draft, draft.answers, true),
-          DESIGN_MESSAGE_BYTES,
-        );
-        command = submitDesignMessage.current(message) ?? "";
-      } catch (err) {
-        refuse(
-          err instanceof Error ? err.message : t("Failed to send choices."),
-        );
-      }
-    }
-    setDesignAttempt({ request: designRequest, command, failed: !command });
-  }, [
-    designRequest,
-    state?.revision,
-    canSend,
-    now,
-    refuse,
-    submitDesignMessage,
-    t,
-  ]);
-
+  const latest = useRef<DesignAttempt>(undefined);
+  const [attempt, setAttempt] = useState<DesignAttempt>();
+  const [refusal, rememberRefusal] = useState<string>();
   const requestHere =
     !!designRequest &&
-    state?.design?.id === designRequest.draft.id &&
+    state?.enabled === true &&
+    state.revision === designRequest.revision &&
+    state.design?.id === designRequest.draft.id &&
     state.design.revision === designRequest.draft.revision &&
     !state.design.submitted;
-  const designCommand = designAttempt?.command;
-  const refusedDesign = lifecycle.undelivered.some(
-    (row) => row.commandId === designCommand && row.undelivered === "failed",
+
+  const submit = useCallback(
+    (request: DesignRequest, retry?: DesignAttempt) => {
+      if (retry && latest.current !== retry) return;
+      const next: DesignAttempt = { request, command: null };
+      // Consume even a blocked automatic attempt. Eligibility returning later
+      // must not submit it. Retire a retry button synchronously on admission.
+      latest.current = next;
+      if (requestHere && canSend && !now.current.active && request.current()) {
+        const { draft } = request;
+        try {
+          const message = designMessage(
+            reviseDesign(draft, draft.answers, true),
+            DESIGN_MESSAGE_BYTES,
+          );
+          next.command = submitDesignMessage.current(message);
+        } catch (err) {
+          refuse(
+            describeError(t, err instanceof Error ? err.message : "invalid"),
+          );
+        }
+      }
+      if (retry?.command) {
+        if (next.command) apply({ type: "echo-retired", id: retry.command });
+        else next.command = retry.command;
+      }
+      setAttempt(next);
+    },
+    [requestHere, canSend, now, submitDesignMessage, apply, refuse, t],
   );
-  // Put back may retire the refusal row, but a later unrelated receipt is
-  // never evidence that this request failed. Remember only positive evidence.
+
   useEffect(() => {
-    if (refusedDesign && designAttempt && !designAttempt.failed)
-      setDesignAttempt({ ...designAttempt, failed: true });
-  }, [refusedDesign, designAttempt]);
+    if (designRequest && latest.current?.request !== designRequest)
+      submit(designRequest);
+  }, [designRequest, submit]);
+
+  const command = attempt?.command;
+  const refused =
+    !!command &&
+    lifecycle.undelivered.some(
+      (row) => row.commandId === command && row.undelivered === "failed",
+    );
+  // Put back may retire the refusal row; neither that nor a later unrelated
+  // receipt can turn an uncertain command into a retryable one.
+  useEffect(() => {
+    if (refused && command) rememberRefusal(command);
+  }, [refused, command]);
 
   const designFailed =
     requestHere &&
-    !!designAttempt &&
-    designAttempt.request === designRequest &&
-    (designAttempt.failed || refusedDesign);
+    attempt?.request === designRequest &&
+    (!command || refused || refusal === command);
+  const retryDesign =
+    designFailed && canSend && !lifecycle.active && designRequest.current()
+      ? () => submit(designRequest, attempt)
+      : undefined;
   const designStatus = !requestHere
     ? undefined
     : designFailed
-      ? t("Failed to send choices.")
+      ? t("Choices saved, but not sent.")
       : lifecycle.active?.phase === "unknown" &&
-          lifecycle.active.commandId === designCommand
+          lifecycle.active.commandId === command
         ? lifecycle.active.error
-        : awaitingModel && lifecycle.active?.commandId === designCommand
+        : awaitingModel && lifecycle.active?.commandId === command
           ? t("Choose a model to send.")
           : designRequest.draft.next === "discuss"
             ? t("Sending your choices…")
             : t("Starting implementation…");
 
-  return { designFailed, designStatus };
+  return { designFailed, designStatus, retryDesign };
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { act, StrictMode, useEffect } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -8,21 +8,15 @@ import {
   exportConversationMarkdown,
   formatConversationMarkdown,
 } from "../../web/src/client/conversation-export";
-import type {
-  LoadedTurn,
-  TurnSource,
-} from "../../web/src/client/conversation-reader";
-import { ToolStep } from "../../web/src/components/workspace/ChatSteps";
-import { ChatTurnView } from "../../web/src/components/workspace/ChatTurnView";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { useChatTools } from "../../web/src/components/workspace/chat/use-chat-tools";
+import { useImageDrop } from "../../web/src/components/workspace/chat/use-image-drop";
 import { FileChangeCard } from "../../web/src/components/workspace/FileChangeCard";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { currentToasts, dismissToast } from "../../web/src/layout/toasts";
 import { hasAnsiEscape, parseAnsiSegments } from "../../web/src/rich/ansi";
 import { highlightCodeLines } from "../../web/src/rich/code-highlight";
 import { parseFileMutationArgs } from "../../web/src/rich/file-diff";
-import { SEARCH_HIGHLIGHT_NAME } from "../../web/src/rich/search-highlight";
 import { transport } from "./fixtures";
 
 describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
@@ -125,7 +119,7 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
     expect(md).toContain("All tests pass.");
   });
 
-  it("defers search jump until an unloaded earlier turn arrives and reports Markdown export errors", async () => {
+  it("reports Markdown export errors when an earlier turn cannot be loaded", async () => {
     for (const toast of currentToasts()) dismissToast(toast.id);
     const doc = Object.assign(new EventTarget(), {
       documentElement: { lang: "en" },
@@ -142,36 +136,12 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
       location: { href: "http://127.0.0.1/" },
       HTMLIFrameElement: class {},
     });
-    const showFrom = vi.fn();
-    const setJump = vi.fn();
     const reader = {
       workbenchRead: vi.fn().mockRejectedValue(new Error("unavailable")),
     };
-    let api: ReturnType<typeof useChatTools> | undefined;
-    const turn0: LoadedTurn = {
-      ordinal: 0,
-      header: {
-        id: "t0",
-        status: "completed",
-        notice: "",
-        omitted: { thinking: false, media: false, other: false },
-        steps: 1,
-        stable: 1,
-        entry: "e0",
-        parent: null,
-        at: 1,
-      },
-      steps: [],
-      detail: async () => ({ text: "", args: "" }),
-    };
-    const turn5: LoadedTurn = {
-      ...turn0,
-      ordinal: 5,
-      header: { ...turn0.header, id: "t5", entry: "e5" },
-    };
     const alive = { current: true };
-    function Probe({ turns }: { turns: readonly LoadedTurn[] }) {
-      const value = useChatTools({
+    function Probe({ exportRequest }: { exportRequest: number }) {
+      useChatTools({
         id: "c1",
         branch: null,
         title: "Chat",
@@ -180,64 +150,25 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
         hidden: false,
         alive,
         reader,
-        count: 6,
-        turns,
-        searchRequest: 0,
-        exportRequest: 0,
-        showFrom,
-        setJump,
-      });
-      useEffect(() => {
-        api = value;
+        count: 1,
+        turns: [],
+        exportRequest,
       });
       return null;
     }
     const root = createRoot(host as unknown as Element);
+    const draw = (exportRequest: number) =>
+      act(async () => {
+        root.render(
+          <LocaleProvider initial="en">
+            <Probe exportRequest={exportRequest} />
+          </LocaleProvider>,
+        );
+      });
     try {
-      await act(async () => {
-        root.render(
-          <LocaleProvider initial="en">
-            <Probe turns={[turn5]} />
-          </LocaleProvider>,
-        );
-      });
-      expect(api).toBeDefined();
-      // Jump to an unloaded earlier turn: showFrom runs immediately, setJump waits.
-      await act(async () => {
-        api?.handleSelectSearchHit(
-          {
-            conversationId: "c1",
-            title: "Chat",
-            updatedAt: 1,
-            leaf: null,
-            turnId: "t0",
-            ordinal: 0,
-            role: "assistant",
-            snippet: "found",
-            matchStart: 0,
-            matchEnd: 5,
-          },
-          "found",
-        );
-      });
-      expect(showFrom).toHaveBeenCalledWith(0);
-      expect(setJump).not.toHaveBeenCalled();
-      // Once the earlier turn arrives in turns, setJump fires cleanly.
-      await act(async () => {
-        root.render(
-          <LocaleProvider initial="en">
-            <Probe turns={[turn0, turn5]} />
-          </LocaleProvider>,
-        );
-      });
-      expect(setJump).toHaveBeenCalledWith({ id: "t0" });
-
-      // Export failure surfaces an error toast instead of failing silently.
-      await act(async () => {
-        api?.handleExportMarkdown();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await draw(0);
+      expect(reader.workbenchRead).not.toHaveBeenCalled();
+      await draw(1);
       expect(
         currentToasts().some(
           (toast) =>
@@ -248,233 +179,6 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
       alive.current = false;
       await act(async () => root.unmount());
       for (const toast of currentToasts()) dismissToast(toast.id);
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("expands ToolStep past 400 lines for search hits and keeps ChatTurnView search highlight StrictMode-safe with async MutationObserver refresh", async () => {
-    // 1. ToolStep expands past 400 lines when forceOpen + searchQuery hits line 460.
-    const longOut = Array.from({ length: 600 }, (_, i) =>
-      i === 459 ? "line-460-target-needle" : `line-${i + 1}`,
-    ).join("\n");
-    const toolTurn: TurnSource = {
-      header: {
-        id: "t-tool",
-        status: "completed",
-        notice: "",
-        omitted: { thinking: false, media: false, other: false },
-        steps: 1,
-        stable: 1,
-        entry: "e-tool",
-        parent: null,
-        at: 1,
-      },
-      steps: [
-        {
-          id: "call_1",
-          role: "tool",
-          name: "bash",
-          target: "run-long",
-          text: "",
-          error: false,
-          clipped: false,
-          parts: 1,
-          state: "completed",
-        },
-      ],
-      detail: async () => ({ text: longOut, args: '{"command":"run-long"}' }),
-    };
-
-    const highlights = new Map<string, unknown>();
-    const highlightSet = vi.fn((name: string, val: unknown) => {
-      highlights.set(name, val);
-    });
-    const highlightDelete = vi.fn((name: string) => highlights.delete(name));
-    const observerHolder: { cb: (() => void) | null } = { cb: null };
-    const observerDisconnect = vi.fn();
-    class FakeMutationObserver {
-      constructor(cb: () => void) {
-        observerHolder.cb = cb;
-      }
-      observe() {}
-      disconnect = observerDisconnect;
-    }
-    class FakeHighlight {
-      readonly ranges: Range[];
-      constructor(...ranges: Range[]) {
-        this.ranges = ranges;
-      }
-    }
-
-    let textContent = "Reading…";
-    const fakeTextNode = {
-      get nodeValue() {
-        return textContent;
-      },
-      parentElement: { closest: () => null },
-    };
-    const fakeDoc = Object.assign(new EventTarget(), {
-      documentElement: { lang: "en" },
-      title: "",
-      createTreeWalker: () => {
-        let done = false;
-        return {
-          nextNode() {
-            if (done) return null;
-            done = true;
-            return fakeTextNode;
-          },
-        };
-      },
-      createRange: () => ({
-        start: 0,
-        end: 0,
-        startContainer: fakeTextNode,
-        setStart(_n: unknown, s: number) {
-          this.start = s;
-        },
-        setEnd(_n: unknown, e: number) {
-          this.end = e;
-        },
-      }),
-    });
-    const fakeStepEl = {
-      ownerDocument: fakeDoc,
-      scrollIntoView: vi.fn(),
-    };
-    const fakeHost = Object.assign(new EventTarget(), {
-      nodeType: 1,
-      tagName: "DIV",
-      ownerDocument: fakeDoc,
-    });
-    vi.useFakeTimers();
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("document", fakeDoc);
-    vi.stubGlobal("window", {
-      location: { href: "http://127.0.0.1/" },
-      HTMLIFrameElement: class {},
-    });
-    vi.stubGlobal("CSS", {
-      highlights: { set: highlightSet, delete: highlightDelete },
-      escape: (v: string) => v,
-    });
-    vi.stubGlobal("Highlight", FakeHighlight);
-    vi.stubGlobal("MutationObserver", FakeMutationObserver);
-
-    let toolTree: unknown = null;
-    function ToolProbe() {
-      toolTree = ToolStep({
-        turn: toolTurn,
-        index: 0,
-        step: toolTurn.steps[0],
-        forceOpen: true,
-        searchQuery: "target-needle",
-      });
-      return null;
-    }
-    const toolRoot = createRoot(fakeHost as unknown as Element);
-    try {
-      await act(async () => {
-        toolRoot.render(
-          <LocaleProvider initial="en">
-            <ToolProbe />
-          </LocaleProvider>,
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      const collectText = (node: unknown): string => {
-        if (typeof node === "string") return node;
-        if (Array.isArray(node)) return node.map(collectText).join("");
-        if (node && typeof node === "object" && "props" in node) {
-          return collectText(
-            (node as { props?: { children?: unknown } }).props?.children,
-          );
-        }
-        return "";
-      };
-      const renderedText = collectText(toolTree);
-      expect(renderedText).toContain("line-460-target-needle");
-      expect(renderedText).not.toContain("line-599");
-    } finally {
-      await act(async () => toolRoot.unmount());
-    }
-
-    // 2. ChatTurnView under StrictMode runs highlight cleanly, observes async
-    // arrival past 60ms, and cleans up CSS.highlights on unmount.
-    const RenderTurn = (
-      ChatTurnView as unknown as {
-        type: (props: Parameters<typeof ChatTurnView>[0]) => unknown;
-      }
-    ).type;
-    let turnTree: unknown = null;
-    function TurnProbe({ ticket }: { ticket: number }) {
-      turnTree = RenderTurn({
-        turn: toolTurn,
-        searchReveal: {
-          ticket,
-          ordinal: 0,
-          turnId: "t-tool",
-          role: "tool",
-          stepId: "call_1",
-          toolName: "bash",
-          query: "target-needle",
-        },
-      });
-      // Wire the captured replyBody ref to return fakeStepEl for querySelector.
-      const section = turnTree as {
-        props?: { children?: unknown };
-      } | null;
-      const walk = (node: unknown) => {
-        if (!node || typeof node !== "object") return;
-        if (Array.isArray(node)) {
-          for (const item of node) walk(item);
-          return;
-        }
-        const el = node as {
-          props?: {
-            className?: string;
-            children?: unknown;
-            ref?: { current?: unknown };
-          };
-          ref?: { current?: unknown };
-        };
-        const refObj = el.props?.ref ?? el.ref;
-        if (el.props?.className === "msg-body" && refObj && "current" in refObj)
-          refObj.current = { querySelector: () => fakeStepEl };
-        walk(el.props?.children);
-      };
-      walk(section);
-      return null;
-    }
-    const turnRoot = createRoot(fakeHost as unknown as Element);
-    try {
-      await act(async () => {
-        turnRoot.render(
-          <StrictMode>
-            <LocaleProvider initial="en">
-              <TurnProbe ticket={1} />
-            </LocaleProvider>
-          </StrictMode>,
-        );
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(70);
-      });
-      // At 60ms detail still says "Reading…", so MutationObserver is armed.
-      expect(highlights.has(SEARCH_HIGHLIGHT_NAME)).toBe(false);
-      expect(observerHolder.cb).not.toBeNull();
-      // Async detail arrives later -> observer refreshes highlight & disconnects.
-      textContent = "output with target-needle inside";
-      observerHolder.cb?.();
-      expect(highlights.has(SEARCH_HIGHLIGHT_NAME)).toBe(true);
-      expect(observerDisconnect).toHaveBeenCalled();
-      await act(async () => turnRoot.unmount());
-      expect(highlightDelete).toHaveBeenCalledWith(SEARCH_HIGHLIGHT_NAME);
-      expect(highlights.has(SEARCH_HIGHLIGHT_NAME)).toBe(false);
-    } finally {
-      await act(async () => turnRoot.unmount());
-      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });
@@ -931,5 +635,204 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
     expect(markdown).toContain("Earlier steps in this turn could not be read");
     expect(markdown).not.toContain("very long clipped thinking");
     expect(stats).toEqual({ truncatedSteps: 0, incompleteTurns: 1 });
+  });
+
+  it("useChatTools ignores exportRequest when centerEntry, count=0, or hidden, then exports once eligible", async () => {
+    for (const toast of currentToasts()) dismissToast(toast.id);
+    const doc = Object.assign(new EventTarget(), {
+      documentElement: { lang: "en" },
+      title: "",
+    });
+    const host = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: doc,
+    });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", {
+      location: { href: "http://127.0.0.1/" },
+      HTMLIFrameElement: class {},
+    });
+    const reader = {
+      workbenchRead: vi.fn().mockRejectedValue(new Error("unavailable")),
+    };
+    const alive = { current: true };
+    function Probe(props: {
+      centerEntry: boolean;
+      count: number;
+      hidden: boolean;
+      exportRequest: number;
+    }) {
+      useChatTools({
+        id: "c1",
+        branch: null,
+        title: "Chat",
+        available: true,
+        alive,
+        reader,
+        turns: [],
+        ...props,
+      });
+      return null;
+    }
+    const root = createRoot(host as unknown as Element);
+    const draw = (props: {
+      centerEntry: boolean;
+      count: number;
+      hidden: boolean;
+      exportRequest: number;
+    }) =>
+      act(async () => {
+        root.render(
+          <LocaleProvider initial="en">
+            <Probe {...props} />
+          </LocaleProvider>,
+        );
+      });
+    try {
+      await draw({
+        centerEntry: true,
+        count: 1,
+        hidden: false,
+        exportRequest: 0,
+      });
+      // Ignored on centerEntry.
+      await draw({
+        centerEntry: true,
+        count: 1,
+        hidden: false,
+        exportRequest: 1,
+      });
+      expect(reader.workbenchRead).not.toHaveBeenCalled();
+
+      // Ignored when count === 0.
+      await draw({
+        centerEntry: false,
+        count: 0,
+        hidden: false,
+        exportRequest: 2,
+      });
+      expect(reader.workbenchRead).not.toHaveBeenCalled();
+
+      // Ignored when hidden === true.
+      await draw({
+        centerEntry: false,
+        count: 1,
+        hidden: true,
+        exportRequest: 3,
+      });
+      expect(reader.workbenchRead).not.toHaveBeenCalled();
+
+      // Fires once centerEntry=false, count>0, hidden=false and exportRequest increments.
+      await draw({
+        centerEntry: false,
+        count: 1,
+        hidden: false,
+        exportRequest: 4,
+      });
+      expect(reader.workbenchRead).toHaveBeenCalledTimes(1);
+    } finally {
+      alive.current = false;
+      await act(async () => root.unmount());
+      for (const toast of currentToasts()) dismissToast(toast.id);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("useImageDrop clears drag state on external dragleave, non-image dragleave, and window blur/drop", async () => {
+    const doc = Object.assign(new EventTarget(), {
+      documentElement: { lang: "en" },
+      title: "",
+    });
+    const host = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: doc,
+    });
+    const win = Object.assign(new EventTarget(), {
+      location: { href: "http://127.0.0.1/" },
+      HTMLIFrameElement: class {},
+    });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", win);
+
+    const addImages = vi.fn();
+    let dropState!: ReturnType<typeof useImageDrop>;
+    function Probe({ locked = false }: { locked?: boolean }) {
+      dropState = useImageDrop(locked, addImages);
+      return null;
+    }
+    const root = createRoot(host as unknown as Element);
+    const imageDrag = {
+      dataTransfer: {
+        types: ["Files"],
+        items: [{ kind: "file", type: "image/png" }],
+      },
+    } as unknown as React.DragEvent<HTMLElement>;
+    const insideChild = {};
+    const containerEl = {
+      contains: (node: unknown) => node === insideChild,
+    } as unknown as HTMLElement;
+
+    try {
+      await act(async () => {
+        root.render(<Probe />);
+      });
+
+      // Nested enters (depth 2) followed by dragleave to outside relatedTarget resets immediately.
+      await act(async () => {
+        dropState.handlers.onDragEnter(imageDrag);
+        dropState.handlers.onDragEnter(imageDrag);
+      });
+      expect(dropState.fileDragOver).toBe(true);
+      await act(async () => {
+        dropState.handlers.onDragLeave({
+          currentTarget: containerEl,
+          relatedTarget: null,
+          dataTransfer: { types: [], items: [] },
+        } as unknown as React.DragEvent<HTMLElement>);
+      });
+      expect(dropState.fileDragOver).toBe(false);
+
+      // Dragleave inside container with scrubbed/non-image dataTransfer still decrements depth cleanly.
+      await act(async () => {
+        dropState.handlers.onDragEnter(imageDrag);
+      });
+      expect(dropState.fileDragOver).toBe(true);
+      await act(async () => {
+        dropState.handlers.onDragLeave({
+          currentTarget: containerEl,
+          relatedTarget: insideChild,
+          dataTransfer: { types: [], items: [] },
+        } as unknown as React.DragEvent<HTMLElement>);
+      });
+      expect(dropState.fileDragOver).toBe(false);
+
+      // Window blur clears stranded overlay.
+      await act(async () => {
+        dropState.handlers.onDragEnter(imageDrag);
+        dropState.handlers.onDragEnter(imageDrag);
+      });
+      expect(dropState.fileDragOver).toBe(true);
+      await act(async () => {
+        win.dispatchEvent(new Event("blur"));
+      });
+      expect(dropState.fileDragOver).toBe(false);
+
+      // Window drop clears stranded overlay.
+      await act(async () => {
+        dropState.handlers.onDragEnter(imageDrag);
+      });
+      expect(dropState.fileDragOver).toBe(true);
+      await act(async () => {
+        win.dispatchEvent(new Event("drop"));
+      });
+      expect(dropState.fileDragOver).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });

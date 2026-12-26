@@ -1,11 +1,6 @@
-/** Document tab title sync and isolated opt-in redacted desktop notifications.
- * Keeping notification toggle state in this leaf avoids re-rendering `App`
- * when toggling background alerts. */
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { FiBell, FiBellOff } from "react-icons/fi";
+/** Background events are opt-out through the browser's site permissions. */
+import { useEffect, useRef } from "react";
 import { useT } from "../i18n/locale";
-
-const NOTIFICATIONS_STORAGE_KEY = "cadence-notifications";
 
 export function useDocumentTitle({
   signInRequired,
@@ -56,7 +51,7 @@ export function useDocumentTitle({
   ]);
 }
 
-export const AppNotificationAction = memo(function AppNotificationAction({
+export function useBackgroundNotifications({
   signInRequired,
   attention,
   busy,
@@ -68,29 +63,22 @@ export const AppNotificationAction = memo(function AppNotificationAction({
   projectLabel: string;
 }) {
   const { t } = useT();
-  const [notifyEnabled, setNotifyEnabled] = useState(() => {
-    try {
-      return localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const activeNotificationsRef = useRef(new Set<Notification>());
-
-  // Close any open desktop notifications immediately on 401/403 revocation.
+  const active = useRef(new Set<Notification>());
   useEffect(() => {
-    if (!signInRequired) return;
-    for (const note of activeNotificationsRef.current) {
-      try {
-        note.close();
-      } catch {
-        /* Already closed. */
+    if (signInRequired) return;
+    const notes = active.current;
+    // Signing out or leaving this project retires its notification handlers.
+    return () => {
+      for (const note of notes) {
+        try {
+          note.close();
+        } catch {
+          /* Notification may already be dismissed. */
+        }
       }
-    }
-    activeNotificationsRef.current.clear();
+      notes.clear();
+    };
   }, [signInRequired]);
-
-  // Optional background desktop notifications (generic redacted copy only).
   const prevNotifyStateRef = useRef<{
     attention?: "design";
     busy: boolean;
@@ -99,7 +87,6 @@ export const AppNotificationAction = memo(function AppNotificationAction({
     const prev = prevNotifyStateRef.current;
     prevNotifyStateRef.current = { attention, busy };
     if (
-      !notifyEnabled ||
       signInRequired ||
       typeof document === "undefined" ||
       !document.hidden ||
@@ -118,57 +105,16 @@ export const AppNotificationAction = memo(function AppNotificationAction({
         projectLabel ? `Cadence · ${projectLabel}` : "Cadence",
         { body },
       );
-      activeNotificationsRef.current.add(note);
+      active.current.add(note);
       note.onclick = () => {
         window.focus();
         note.close();
       };
       note.onclose = () => {
-        activeNotificationsRef.current.delete(note);
+        active.current.delete(note);
       };
     } catch {
       /* Notification delivery is optional. */
     }
-  }, [notifyEnabled, signInRequired, attention, busy, projectLabel, t]);
-
-  const toggleNotifications = useCallback(() => {
-    if (typeof Notification === "undefined") return;
-    if (notifyEnabled) {
-      setNotifyEnabled(false);
-      try {
-        localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "0");
-      } catch {}
-      return;
-    }
-    const enable = () => {
-      setNotifyEnabled(true);
-      try {
-        localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
-      } catch {}
-    };
-    if (Notification.permission === "granted") {
-      enable();
-    } else if (Notification.permission !== "denied") {
-      void Notification.requestPermission().then((perm) => {
-        if (perm === "granted") enable();
-      });
-    }
-  }, [notifyEnabled]);
-
-  if (typeof Notification === "undefined") return null;
-  return (
-    <button
-      type="button"
-      aria-pressed={notifyEnabled}
-      aria-label={t("Desktop notifications")}
-      onClick={toggleNotifications}
-    >
-      {notifyEnabled ? (
-        <FiBell aria-hidden="true" />
-      ) : (
-        <FiBellOff aria-hidden="true" />
-      )}
-      <span>{t("Desktop notifications")}</span>
-    </button>
-  );
-});
+  }, [signInRequired, attention, busy, projectLabel, t]);
+}

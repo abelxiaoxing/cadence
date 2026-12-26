@@ -108,12 +108,12 @@ export function useComposerMenus({
       return;
     }
     const abort = new AbortController();
-    setFuzzyState((prev) => ({
-      ...prev,
+    setFuzzyState({
       query: fuzzyQuery,
+      entries: [],
+      limited: false,
       loading: true,
-      error: undefined,
-    }));
+    });
     const timer = setTimeout(() => {
       void searchFiles(fuzzyQuery, abort.signal)
         .then((res) => {

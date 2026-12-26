@@ -1,3 +1,5 @@
+// Load vendor styles before the workspace overrides in the single CSS bundle.
+import "katex/dist/katex.min.css";
 import { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { cleanBuildQuery, restoreLoginReturn } from "./client/project-route";

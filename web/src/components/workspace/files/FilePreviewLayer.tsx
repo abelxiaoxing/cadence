@@ -2,8 +2,8 @@
  * under it stays mounted but inert; the file tree stays usable, so another
  * row replaces this file without closing the layer. */
 import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
-import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import type { UserFileReadResult } from "../../../client/user-files";
+import { isComposingEvent } from "../../ui/keyboard";
 import { FilePreview } from "./FilePreview";
 
 /** The row's button for a still-listed file: where keyboard focus returns. */

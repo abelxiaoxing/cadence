@@ -14,6 +14,14 @@
   gap: 8px;
 }
 
+.chat-workspace[data-entry]:not([data-entry="new"]) > .chat-welcome {
+  position: absolute;
+  top: 50%;
+  transform: translateY(calc(-50% - 44px));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 420ms ease-out;
+}
 /* Precision optical scanline: only shown after the grace period when a
  * conversation read is genuinely taking time. Zero layout height. */
 .chat-workspace[data-entry] > .chat-messages-wrap[data-reading]::before {
@@ -198,7 +206,7 @@
   border: 0;
   justify-content: flex-end;
 }
-.composer-toolbar > .mode-toggle {
+.composer-toolbar > .composer-mode {
   margin-inline-start: auto;
 }
 .composer-toolbar > .composer-mobile-sep + .composer-delivery {
@@ -219,7 +227,7 @@
   border-radius: 12px;
   background: var(--bg-elev);
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: var(--workspace-item-size);
   font-weight: 500;
 }
 .mobile-welcome-folder > svg {
@@ -250,7 +258,7 @@
     background: transparent;
     padding: 0;
     color: var(--text-dim);
-    font-size: 13px;
+    font-size: var(--workspace-control-size);
   }
 }
 @media (min-width: 901px) {

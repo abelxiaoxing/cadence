@@ -1,11 +1,8 @@
 /** Inline create/rename input row used inside the file list and search tree. */
 import { type ReactNode, useEffect, useRef } from "react";
 import { FiCheck, FiX } from "react-icons/fi";
-import {
-  isComposingEvent,
-  isPostCompositionEnter,
-} from "../../../app/use-app-shortcuts";
 import { useT } from "../../../i18n/locale";
+import { isComposingEvent, isPostCompositionEnter } from "../../ui/keyboard";
 
 export function InlineNameForm({
   icon,

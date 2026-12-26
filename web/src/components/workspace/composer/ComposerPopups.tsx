@@ -140,7 +140,9 @@ export function ComposerMentionMenu({
                 ? `@${folder}`
                 : t("Files in the conversation folder")}
           </span>
-          <span>{t("Enter inserts the path · Esc closes")}</span>
+          {activeRow && !loading && !error && (
+            <span>{t("Enter inserts the path · Esc closes")}</span>
+          )}
         </div>
         {error ? (
           <p className="mention-menu-note" role="alert">

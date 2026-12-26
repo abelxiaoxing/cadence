@@ -14,7 +14,7 @@ import { useRetainedTaskWorkspace } from "../client/use-retained-task-workspace"
 import type { useWorkspace } from "../client/use-workspace";
 import { useT } from "../i18n/locale";
 import type { ListRequest, ReadCursor } from "../types";
-import type { useAppNavigation } from "./use-app-navigation";
+import type { ViewSelection } from "./use-app-navigation";
 
 export const EMPTY_RUNS: readonly RunProjection[] = Object.freeze([]);
 
@@ -38,7 +38,7 @@ export function useLegacyTaskConnection({
   api: BrowserClient;
   project?: ProjectEntry;
   access: ObservationAccess;
-  nav: ReturnType<typeof useAppNavigation>;
+  nav: Pick<ViewSelection, "taskId" | "scope" | "selectedSnapshot" | "detail">;
   execution: ReturnType<typeof useProjectObservation>;
   workspace: ReturnType<typeof useWorkspace>;
   independent: boolean;
@@ -54,7 +54,7 @@ export function useLegacyTaskConnection({
   const { t, tx } = useT();
 
   const retained = useRetainedTaskWorkspace(
-    independent && !nav.detached && !signInRequired ? project?.id : undefined,
+    independent && !signInRequired ? project?.id : undefined,
     nav.taskId,
     execution.value?.workspaceId,
     execution.value?.epoch,
@@ -73,7 +73,7 @@ export function useLegacyTaskConnection({
   const historyClient = retained.history?.client ?? api.client;
   const historyKey = `${independent ? "retained" : "viewer"}:${project?.id ?? "direct"}:${historyWorkspace?.epoch ?? ""}:${historyWorkspace?.storeId ?? ""}`;
 
-  const isLegacyTask = nav.route.kind === "legacy-task";
+  const isLegacyTask = nav.taskId !== null;
 
   // Scope/epoch selection can change before the previous observer's cleanup.
   // Never borrow another task's snapshot (including just its watermark).

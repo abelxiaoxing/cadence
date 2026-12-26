@@ -1,11 +1,7 @@
 /** Shared types and pure helpers for ChatWorkspace hooks and subcomponents. */
 import type { RefObject } from "react";
 import type { ConversationLocation } from "../../../../../src/service/contracts/models.ts";
-import type {
-  ChatCache,
-  ChatSearchHit,
-  ChatSearchRole,
-} from "../../../../../src/service/contracts/workbench.ts";
+import type { ChatCache } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
 import type { ContextUsage } from "../../../client/context-usage";
@@ -157,23 +153,6 @@ export interface ChatActs {
 
 export type ChatActsRef = RefObject<ChatActs>;
 
-export interface SearchRevealTarget {
-  readonly ticket: number;
-  readonly ordinal: number;
-  readonly turnId: string;
-  readonly role: ChatSearchRole;
-  readonly stepId?: string;
-  readonly toolName?: string;
-  readonly query: string;
-}
-
-export interface PendingSearchJump {
-  readonly conversationId: string;
-  readonly hit: ChatSearchHit;
-  readonly query: string;
-  readonly ticket: number;
-}
-
 export interface ChatWorkspaceProps {
   client: ServiceClient;
   id: string;
@@ -184,13 +163,8 @@ export interface ChatWorkspaceProps {
   freshNew?: boolean;
   /** Incremented when an explicit New conversation click asks to focus the editor. */
   focusRequest?: number;
-  /** Incremented by Command Palette to open the in-conversation search bar. */
-  searchRequest?: number;
-  /** Incremented by Command Palette to export the current branch as Markdown. */
+  /** Increment to export the current branch as Markdown. */
   exportRequest?: number;
-  /** Optional jump target from cross-conversation full-text search. */
-  pendingSearchJump?: PendingSearchJump;
-  onSearchJumpConsumed?(ticket: number): void;
   activitySelected?: boolean;
   onLocation?(location: ConversationLocation): void;
   onActivity?(activity: ConversationActivity): void;

@@ -289,9 +289,44 @@ export function useChatScroll({
     return () => cancelAnimationFrame(frame);
   }, [jump, getElement]);
 
+  const dock = useRef<HTMLDivElement>(null);
+  // The island overlays the scrollport. Only the transcript tail needs clearance.
+  useLayoutEffect(() => {
+    const island = dock.current;
+    const pane = island?.parentElement;
+    if (!pane || !island || hidden || centerEntry) return;
+    const measure = () => {
+      pane.style.setProperty("--island-height", island.offsetHeight + "px");
+      keepEnd();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(island);
+    return () => {
+      observer.disconnect();
+      pane.style.removeProperty("--island-height");
+    };
+  }, [hidden, centerEntry, keepEnd]);
+  // Preserve the mounted prism through its short fade, never a hidden view.
+  const [stage, setStage] = useState(false);
+  useLayoutEffect(() => {
+    if (!dock.current || hidden || centerEntry) {
+      setStage(
+        !!dock.current &&
+          !hidden &&
+          centerEntry &&
+          window.matchMedia(
+            "(min-width: 901px) and (prefers-reduced-motion: no-preference)",
+          ).matches,
+      );
+      return;
+    }
+    if (!stage) return;
+    const timer = setTimeout(() => setStage(false), 420);
+    return () => clearTimeout(timer);
+  }, [hidden, centerEntry, stage]);
   // Animate from the editor's actual last position, not a guessed viewport
   // midpoint. Layout itself stays final (including the scroll/follow area).
-  const dock = useRef<HTMLDivElement>(null);
   const entryTop = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = dock.current;
@@ -312,7 +347,7 @@ export function useChatScroll({
         if (Math.abs(delta) > 1)
           el.animate?.(
             [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
-            { duration: 240, easing: "ease-out" },
+            { duration: 360, easing: "cubic-bezier(.2,.8,.2,1)" },
           );
       }
     }
@@ -363,6 +398,7 @@ export function useChatScroll({
     textarea,
     scroll,
     dock,
+    leaving: stage && !centerEntry,
     away,
     hasNewWhileAway,
     keepEnd,

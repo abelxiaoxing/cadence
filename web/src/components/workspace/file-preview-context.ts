@@ -84,6 +84,61 @@ const KNOWN_EXTENSIONLESS_FILES = new Set([
   "vagrantfile",
 ]);
 
+const IPV4_RE = /^\d+(?:\.\d+){3}$/;
+const FILE_EXT_RE = /\.([A-Za-z0-9]{1,12})$/;
+const WEB_HOST_TLDS = new Set([
+  "com",
+  "org",
+  "net",
+  "io",
+  "dev",
+  "app",
+  "local",
+  "internal",
+  "edu",
+  "gov",
+  "localhost",
+  "lan",
+  "arpa",
+]);
+
+function extractFileExt(name: string): string | null {
+  const match = FILE_EXT_RE.exec(name);
+  if (!match || !/[A-Za-z]/.test(match[1])) return null;
+  return match[1].toLowerCase();
+}
+
+function isWebHostnameSegment(segment: string): boolean {
+  const lower = segment.toLowerCase();
+  if (lower === "localhost" || IPV4_RE.test(lower)) return true;
+  if (lower.startsWith(".")) return false;
+  const ext = extractFileExt(lower);
+  return ext !== null && WEB_HOST_TLDS.has(ext);
+}
+
+function parsePositiveSafeInt(digits: string): number | null {
+  const value = Number.parseInt(digits, 10);
+  return value >= 1 && Number.isSafeInteger(value) ? value : null;
+}
+
+function splitTrailingColonSuffix(
+  pathPart: string,
+): { base: string; suffix: string } | null {
+  let i = pathPart.length;
+  while (i > 0) {
+    const ch = pathPart.charCodeAt(i - 1);
+    if ((ch >= 48 && ch <= 57) || ch === 58 || ch === 45) i--;
+    else break;
+  }
+  if (i === pathPart.length) return null;
+  const colonIdx = pathPart.indexOf(":", i);
+  if (colonIdx < 0) return null;
+  return {
+    base: pathPart.slice(0, colonIdx),
+    suffix: pathPart.slice(colonIdx),
+  };
+}
+
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -103,7 +158,11 @@ export interface ParsedProjectFileHref {
 
 function parseProjectFileHrefInternal(
   rawHref: string,
-  opts: { hostFilePath?: string; allowSectionAnchor?: boolean },
+  opts: {
+    hostFilePath?: string;
+    allowSectionAnchor?: boolean;
+    autoLink?: boolean;
+  },
 ): ParsedProjectFileHref | null {
   const trimmed = rawHref.trim();
   if (!trimmed || hasControlChar(trimmed)) return null;
@@ -124,10 +183,28 @@ function parseProjectFileHrefInternal(
   if (hashIdx >= 0) {
     const frag = pathPart.slice(hashIdx + 1);
     pathPart = pathPart.slice(0, hashIdx);
-    const lineMatch = /^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i.exec(frag);
+    const lineMatch = /^L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C(\d+))?)?$/i.exec(frag);
     if (lineMatch) {
-      const parsed = Number.parseInt(lineMatch[1], 10);
-      if (parsed >= 1 && Number.isSafeInteger(parsed)) line = parsed;
+      const parsed = parsePositiveSafeInt(lineMatch[1]);
+      if (parsed === null) return null;
+      let startCol: number | null = null;
+      if (lineMatch[2] !== undefined) {
+        startCol = parsePositiveSafeInt(lineMatch[2]);
+        if (startCol === null) return null;
+      }
+      if (lineMatch[3] !== undefined) {
+        const end = parsePositiveSafeInt(lineMatch[3]);
+        if (end === null || end < parsed) return null;
+        if (lineMatch[4] !== undefined) {
+          const endCol = parsePositiveSafeInt(lineMatch[4]);
+          if (
+            endCol === null ||
+            (end === parsed && startCol !== null && endCol < startCol)
+          )
+            return null;
+        }
+      }
+      line = parsed;
     } else if (frag) {
       if (!opts.allowSectionAnchor || hasControlChar(frag)) return null;
       anchor = frag;
@@ -142,15 +219,24 @@ function parseProjectFileHrefInternal(
     return null;
   if (/^[A-Za-z]:[\\/]/.test(pathPart)) return null;
 
-  if (line === undefined && anchor === undefined) {
-    const colonMatch = /:(\d+)(?::\d+)?$/.exec(pathPart);
-    if (colonMatch) {
-      const parsed = Number.parseInt(colonMatch[1], 10);
-      if (parsed >= 1 && Number.isSafeInteger(parsed)) {
-        line = parsed;
-        pathPart = pathPart.slice(0, colonMatch.index);
-      }
+  const colonSuffix = splitTrailingColonSuffix(pathPart);
+  if (colonSuffix) {
+    if (line !== undefined || anchor !== undefined) return null;
+    const colonMatch = /^:(\d+)(?::(\d+)|-(\d+))?$/.exec(colonSuffix.suffix);
+    if (!colonMatch) return null;
+    const parsed = parsePositiveSafeInt(colonMatch[1]);
+    if (parsed === null) return null;
+    if (
+      colonMatch[2] !== undefined &&
+      parsePositiveSafeInt(colonMatch[2]) === null
+    )
+      return null;
+    if (colonMatch[3] !== undefined) {
+      const end = parsePositiveSafeInt(colonMatch[3]);
+      if (end === null || end < parsed) return null;
     }
+    line = parsed;
+    pathPart = colonSuffix.base;
   }
 
   let decoded: string;
@@ -215,12 +301,26 @@ function parseProjectFileHrefInternal(
   if (PRIVATE_SEGMENT_RE.test(norm) || PRIVATE_FILE_RE.test(norm)) return null;
 
   const segments = norm.split("/");
+  const first = segments[0];
   const base = segments[segments.length - 1];
-  const looksLikeFile =
-    segments.length > 1 ||
-    /\.[A-Za-z0-9]{1,12}$/.test(base) ||
-    KNOWN_EXTENSIONLESS_FILES.has(base.toLowerCase());
-  if (!looksLikeFile) return null;
+  if (IPV4_RE.test(first)) return null;
+
+  const baseHasFileExt = extractFileExt(base) !== null;
+  const baseIsKnownFile = KNOWN_EXTENSIONLESS_FILES.has(base.toLowerCase());
+
+  if (segments.length === 1) {
+    if (isWebHostnameSegment(base)) return null;
+    if (!baseHasFileExt && !baseIsKnownFile) return null;
+  } else if (opts.autoLink) {
+    if (isWebHostnameSegment(first) || (!baseHasFileExt && !baseIsKnownFile))
+      return null;
+  } else if (
+    isWebHostnameSegment(first) &&
+    !baseHasFileExt &&
+    !baseIsKnownFile
+  ) {
+    return null;
+  }
 
   return {
     path: norm,
@@ -230,9 +330,10 @@ function parseProjectFileHrefInternal(
 }
 
 /** Parse a strictly project-relative Markdown file href (with optional `#L12`,
- * `#L12-L20`, or `:12` / `:12:3` line anchor). Rejects schemes, absolute paths,
- * `..` traversal, non-line section anchors, private state paths, and non-file
- * bare words — both before and after percent-decoding. */
+ * `#L12-L20`, `:12-20`, `:12` or `:12:3` line anchor). Rejects schemes, absolute paths,
+ * `..` traversal, non-line section anchors, private state paths, IP/host/version
+ * literals, out-of-range line numbers, and non-file bare words — both before and
+ * after percent-decoding. */
 export function parseProjectRelativeFileHref(
   rawHref: string,
 ): { path: string; line?: number } | null {
@@ -241,6 +342,18 @@ export function parseProjectRelativeFileHref(
   return parsed.line !== undefined
     ? { path: parsed.path, line: parsed.line }
     : { path: parsed.path };
+}
+
+/** Parse an unquoted prose/inline-code file reference for auto-linking.
+ * Stricter than explicit Markdown links: requires a valid line anchor, a real
+ * file extension or known extensionless filename on the basename, and rejects
+ * domain/registry-prefixed paths such as `ghcr.io/org/repo:1`. */
+export function parseAutoLinkedFileReference(
+  rawRef: string,
+): { path: string; line: number } | null {
+  const parsed = parseProjectFileHrefInternal(rawRef, { autoLink: true });
+  if (!parsed || parsed.line === undefined) return null;
+  return { path: parsed.path, line: parsed.line };
 }
 
 /** Resolve a Markdown file href relative to a known project-relative document

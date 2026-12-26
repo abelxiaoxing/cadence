@@ -1,16 +1,9 @@
 /** Pure shell/sidebar/chat capability derivations and stable overlay preload
  * callbacks extracted from `App.tsx`. */
-import {
-  LazyCommandPalette,
-  LazyProjectPicker,
-  LazyServiceDialog,
-} from "./lazy-views";
+import { LazyProjectPicker, LazyServiceDialog } from "./lazy-views";
 
 export const preloadServiceDialog = () => {
   void LazyServiceDialog.preload();
-};
-export const preloadCommandPalette = () => {
-  void LazyCommandPalette.preload();
 };
 export const preloadProjectPicker = () => {
   void LazyProjectPicker.preload();
@@ -18,7 +11,6 @@ export const preloadProjectPicker = () => {
 
 export interface AppShellCapabilities {
   readonly readyForChatMount: boolean;
-  readonly canSearchChat: boolean;
   readonly canExportChat: boolean;
   readonly activeRunsLoading: boolean;
   readonly chatActivityKnown: boolean;
@@ -66,15 +58,15 @@ export function deriveAppShellCapabilities(input: {
     !!input.chatId &&
     !!input.draftNamespace &&
     (!input.hasProject || input.projectObserved || input.hasCachedChat);
-  const canSearchChat =
+  const canExportChat =
     !input.signInRequired &&
     readyForChatMount &&
     !!input.chatId &&
     !input.hasAgent &&
     input.conversationAvailable &&
     input.hasActivity &&
-    !input.activityCenterEntry;
-  const canExportChat = canSearchChat && (input.activityTurns ?? 0) > 0;
+    !input.activityCenterEntry &&
+    (input.activityTurns ?? 0) > 0;
 
   const noBlockingError =
     !input.wrongWorkspace && !input.projectError && !input.viewerError;
@@ -126,7 +118,6 @@ export function deriveAppShellCapabilities(input: {
 
   return {
     readyForChatMount,
-    canSearchChat,
     canExportChat,
     activeRunsLoading,
     chatActivityKnown,

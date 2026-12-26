@@ -57,12 +57,9 @@ import {
   color,
   contrast,
   declaration,
-  declarationsFor,
   over,
   ruleColor,
   ruleValue,
-  SHEETS,
-  source,
 } from "./workspace-style-checks";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -326,10 +323,6 @@ it("a remembered height is a bounded manual height, anything else is automatic",
 
 const compact = "@media (max-width: 900px) / ";
 const editor = ".chat-composer textarea";
-const rules = declarationsFor([
-  ...SHEETS,
-  source("components/workspace/conversation-entry.css"),
-]);
 
 it("fits a full 16px input line inside each automatic floor without changing the height caps", () => {
   for (const [selector, floor, cap] of [
@@ -368,12 +361,12 @@ it("uses 12px captions on the closed controls, including compact status and reas
     `${compact}.chat-composer .composer-toolbar .model-trigger`,
     `${compact}.chat-composer .composer-toolbar .model-trigger-level`,
   ])
-    expect(ruleValue(selector, "font-size", rules), selector).toBe("12px");
+    expect(ruleValue(selector, "font-size"), selector).toBe("12px");
   expect(ruleValue(".mention-name", "font-size")).toBe("14px");
   expect(declaration(".composer-toolbar", "flex-wrap")).toBe("wrap");
-  expect(
-    declaration(".composer-toolbar .model-trigger", "flex-wrap", rules),
-  ).toBe("wrap");
+  expect(declaration(".composer-toolbar .model-trigger", "flex-wrap")).toBe(
+    "wrap",
+  );
   expect(
     declaration(
       `${compact}.chat-composer .composer-toolbar .model-trigger-text`,
@@ -402,7 +395,7 @@ it.each(["dark", "light"] as const)(
       for (const surface of [base, over(grain, over(grain, base))]) {
         const ratio = (selector: string) =>
           contrast(
-            over(ruleColor(selector, "color", scheme, rules), surface),
+            over(ruleColor(selector, "color", scheme), surface),
             surface,
           );
         expect(ratio(editor)).toBeGreaterThanOrEqual(7);
@@ -463,6 +456,35 @@ const props = (fields: Partial<ChatComposerProps> = {}): ChatComposerProps => ({
   files: { client: new ServiceClient(transport()) },
   ...fields,
 });
+it("keeps Latest and Stop reachable while reading and expands for unfinished work", () => {
+  const draw = (fields: Partial<ChatComposerProps>) =>
+    renderToStaticMarkup(
+      <ChatComposer
+        {...props({
+          reading: { latest: vi.fn(), unread: true, focusRequest: 0 },
+          running: true,
+          canStop: true,
+          ...fields,
+        })}
+      />,
+    );
+  const mini = draw({});
+  expect(mini).toContain('aria-label="Latest messages · Replying"');
+  expect(mini).toContain('aria-label="Stop response"');
+  expect(draw({ running: false })).toContain(
+    'aria-label="Latest messages · New reply"',
+  );
+  for (const fields of [
+    { draft: "draft" },
+    { images: [new File(["a"], "a.png", { type: "image/png" })] },
+    { anchor: <span>Editing</span> },
+    { status: "Reconnect" },
+    { locked: true },
+  ]) {
+    expect(draw(fields)).not.toContain("island-latest");
+  }
+});
+
 it.each([true, false])(
   "keeps design choices outside the chat form (mobile=%s)",
   (mobile) => {
@@ -601,6 +623,24 @@ it("shows the rewrite anchor and actionable Send blocker above the draft", () =>
     /class="composer-anchor">Rewriting a message<\/div>.*<p class="composer-status" role="status">Choose a model<\/p>.*<textarea[^>]*aria-description="Choose a model"/,
   );
   expect(html).toContain('class="ghost icon composer-attach"');
+  expect(html).toMatch(
+    /aria-label="Send"[^>]*aria-description="Choose a model"/,
+  );
+  const busy = composer({
+    running: true,
+    stopBlocked: "Cannot stop yet",
+    cadence: {
+      ...props().cadence,
+      disabled: true,
+      disabledReason: "Wait for reply",
+    },
+  });
+  expect(busy).toMatch(
+    /aria-label="Stop response"[^>]*aria-description="Cannot stop yet"/,
+  );
+  expect(busy).toMatch(
+    /aria-label="Cadence"[^>]*aria-description="Wait for reply"/,
+  );
 });
 
 it("keeps a live region ready while idle and announces progress without a visible row", () => {

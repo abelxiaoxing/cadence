@@ -31,6 +31,7 @@ import {
   AssignmentBoard,
   DeliveryDetails,
   Deviations,
+  WorkflowStepSummary,
 } from "../WorkflowEvidence";
 import { RoleEditor, RoleSummary } from "../WorkflowRoleModels";
 import { WorkflowOutcome } from "./WorkflowLine";
@@ -406,16 +407,6 @@ function WorkflowCardView({
             ))}
         </details>
       )}
-      {run && (
-        <details
-          onToggle={(event) => showDiagnostics(event.currentTarget.open)}
-        >
-          <summary>{t("Timing and runtime")}</summary>
-          {diagnostics && (
-            <pre className="workflow-detail">{workflowDiagnostics(run)}</pre>
-          )}
-        </details>
-      )}
       {run?.quality && (
         <p>
           {t("Quality cleanup")} · {run.quality.changed} {t("changed files")}
@@ -448,9 +439,10 @@ function WorkflowCardView({
                 {t("Earlier workflow steps")}
               </button>
             )}
-            {current && (
+            {current && steps.length > 5 && (
               <button
                 type="button"
+                className="ghost"
                 onClick={() => {
                   const node = rows.current.get(current.id);
                   if (node) {
@@ -536,6 +528,13 @@ function WorkflowCardView({
                   {open && (
                     <div className="workflow-step-body">
                       <code>{step.id}</code>
+                      {step.model && (
+                        <p className="inspector-note">
+                          {t("Model: {model}", {
+                            model: modelLabel(step.model),
+                          })}
+                        </p>
+                      )}
                       {step.expectedRed && <p>{tx(step.status)}</p>}
                       {step.exitCode !== null && (
                         <p>
@@ -579,7 +578,7 @@ function WorkflowCardView({
                         <RetainedStepResult file={result.value} />
                       )}
                       {detail === step.id && result.error && (
-                        <p role="alert">{result.error}</p>
+                        <p role="alert">{describeError(t, result.error)}</p>
                       )}
                     </div>
                   )}
@@ -588,6 +587,17 @@ function WorkflowCardView({
             })}
           </ol>
         </>
+      )}
+      {run && (
+        <details
+          className="workflow-diagnostics"
+          onToggle={(event) => showDiagnostics(event.currentTarget.open)}
+        >
+          <summary>{t("Timing and runtime")}</summary>
+          {diagnostics && (
+            <pre className="workflow-detail">{workflowDiagnostics(run)}</pre>
+          )}
+        </details>
       )}
       {!embedded && active && busy && <p role="status">{t("Stopping…")}</p>}
       {!embedded && active && (
@@ -600,17 +610,19 @@ function WorkflowCardView({
           {t("Cancel workflow — request stop")}
         </button>
       )}
-      <button
-        type="button"
-        className="ghost"
-        onClick={() => {
-          page.refresh();
-          if (before !== undefined) history.refresh();
-          if (detail) result.refresh();
-        }}
-      >
-        {t("Refresh")}
-      </button>
+      {(page.error || history.error || (detail && result.error)) && (
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            if (page.error) page.refresh();
+            if (history.error) history.refresh();
+            if (detail && result.error) result.refresh();
+          }}
+        >
+          {t("Try again")}
+        </button>
+      )}
     </article>
   );
 }
@@ -642,33 +654,5 @@ export function WorkflowAttemptSummary({
         { partial, blocked, failed: count("failed") },
       )}
     </p>
-  );
-}
-
-/** A step's one line: its kind, its assignment or name, and its status. A
- * check a recorded deviation set aside ran and failed and stopped gating
- * acceptance: that is said in words, so it never reads as a check that passed. */
-export function WorkflowStepSummary({
-  run,
-  step,
-}: {
-  run: WorkflowRun;
-  step: WorkflowStep;
-}) {
-  const { t, tx } = useT();
-  return (
-    <>
-      {`${tx(step.kind)} · ${workflowAgentLabel(step.id)} · ${step.model ? `${modelLabel(step.model)} · ` : ""}`}
-      <span
-        className={`workflow-status ${step.expectedRed ? "baseline" : step.status}`}
-      >
-        {tx(stepDisplayState(step))}
-      </span>
-      {checkSetAside(run, step) && (
-        <span className="workflow-set-aside">
-          {t("set aside by a recorded deviation")}
-        </span>
-      )}
-    </>
   );
 }

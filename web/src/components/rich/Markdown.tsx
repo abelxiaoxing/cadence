@@ -12,11 +12,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { FiFileText, FiHash } from "react-icons/fi";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { PluggableList } from "unified";
-import "katex/dist/katex.min.css";
 import { useT } from "../../i18n/locale";
 import "./reading.css";
 import {
@@ -32,6 +32,7 @@ import {
 } from "../../rich/math-katex";
 import remarkBackslashMath from "../../rich/remark-backslash-math";
 import {
+  parseAutoLinkedFileReference,
   parseProjectRelativeFileHref,
   resolveDocumentRelativeFileHref,
   resolvePreviewTarget,
@@ -39,6 +40,8 @@ import {
 } from "../workspace/file-preview-context";
 import { CopyButton } from "./CopyButton";
 import { findAnchorTarget } from "./markdown-anchors";
+import { ReadingButton } from "./ReadingButton";
+import { remarkFileReferences } from "./remark-file-references";
 
 const MarkdownLinkContext = createContext<{
   projectLinks: boolean;
@@ -59,6 +62,7 @@ const MARKDOWN_COMPONENTS = {
 };
 
 const remarkPlugins = [remarkGfm, remarkMath, remarkBackslashMath];
+const projectPlugins = [...remarkPlugins, remarkFileReferences];
 const rehypePlugins: PluggableList = [
   [
     rehypeMathKatex,
@@ -117,7 +121,9 @@ export function MarkdownBody({
   );
   const body = (
     <ReactMarkdown
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={
+        projectLinks && !hostFilePath ? projectPlugins : remarkPlugins
+      }
       remarkRehypeOptions={{
         footnoteLabelProperties: {
           className: ["sr-only"],
@@ -163,7 +169,12 @@ export const Markdown = memo(function Markdown(props: {
     </div>
   );
 });
-function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
+function MdLink({
+  href,
+  children,
+  "data-file-reference": reference,
+  ...props
+}: JSX.IntrinsicElements["a"] & { "data-file-reference"?: string }) {
   const { t } = useT();
   const { projectLinks, turnCwd, hostFilePath } =
     useContext(MarkdownLinkContext);
@@ -211,11 +222,14 @@ function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
       </a>
     );
   }
-  if (projectLinks && href && previewLink) {
+  const destination = reference ?? href;
+  if (projectLinks && destination && previewLink) {
     const parsed =
       hostFilePath !== undefined
-        ? resolveDocumentRelativeFileHref(href, hostFilePath)
-        : parseProjectRelativeFileHref(href);
+        ? resolveDocumentRelativeFileHref(destination, hostFilePath)
+        : reference
+          ? parseAutoLinkedFileReference(destination)
+          : parseProjectRelativeFileHref(destination);
     const anchor =
       parsed && "anchor" in parsed && typeof parsed.anchor === "string"
         ? parsed.anchor
@@ -223,9 +237,13 @@ function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
     const resolved =
       parsed && resolvePreviewTarget(parsed.path, previewLink.baseCwd, turnCwd);
     if (parsed && resolved) {
-      const displayTarget =
+      const lineLabel =
         parsed.line !== undefined
-          ? `${parsed.path}:${parsed.line}`
+          ? extractLineLabel(destination, parsed.line)
+          : undefined;
+      const displayTarget =
+        lineLabel !== undefined
+          ? `${parsed.path}:${lineLabel}`
           : anchor
             ? `${parsed.path}#${anchor}`
             : parsed.path;
@@ -234,15 +252,29 @@ function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
           type="button"
           className="md-file-link"
           title={`${displayTarget} · ${t("Open file")}`}
+          aria-label={t("Open {path}", { path: displayTarget })}
           onClick={() =>
             previewLink.open(parsed.path, turnCwd, parsed.line, anchor)
           }
         >
-          {children}
+          <FiFileText aria-hidden="true" />
+          <span className="md-file-name">
+            {reference ? parsed.path.split("/").pop() : children}
+          </span>
+          {parsed.line !== undefined &&
+            lineLabel !== undefined &&
+            (reference ||
+              !labelIncludesLine(
+                codeText(children),
+                destination,
+                lineLabel,
+                parsed.line,
+              )) && <span className="md-file-line">:{lineLabel}</span>}
         </button>
       );
     }
   }
+  if (reference) return children;
   return (
     <span>
       {children}
@@ -277,20 +309,60 @@ function PlainCodeBlock({
           (children.props as { className?: string }).className ?? "",
         ).match(/(?:^|\s)language-([^\s]+)/)?.[1]
       : undefined;
-  const { t, locale } = useT();
+  const { t } = useT();
   const [expanded, setExpanded] = useState(true);
+  const [showAll, setShowAll] = useState(false);
   const [wrap, setWrap] = useState(false);
-  let offset = 0;
-  const lines = splitCodeLines(inner).map((nodes) => {
-    const key = `code-offset:${offset}`;
-    offset += codeText(nodes).length + 1;
-    return { key, nodes };
-  });
+  const [numbered, setNumbered] = useState(true);
+  const lines = useMemo(() => splitCodeLines(inner), [inner]);
+  const source = useMemo(() => codeText(inner), [inner]);
   const multi = lines.length > 1;
-  const numWidth = multi ? `${String(lines.length).length + 1}ch` : undefined;
+  const long = lines.length > 32;
+  const clipped = long && !showAll;
+  const title = language || t("Code");
+  const numWidth = `${String(lines.length).length + 1}ch`;
   const preClassName = [props.className, wrap ? "is-wrapped" : ""]
     .filter(Boolean)
     .join(" ");
+  const actions = (
+    <>
+      <CopyButton text={source} className="output-copy" />
+      {multi && (
+        <button
+          type="button"
+          aria-label={t("Line numbers")}
+          title={t("Line numbers")}
+          aria-pressed={numbered}
+          onClick={() => setNumbered(!numbered)}
+        >
+          <FiHash aria-hidden="true" />
+        </button>
+      )}
+      <button
+        type="button"
+        className="ghost code-caption-btn"
+        aria-pressed={wrap}
+        onClick={() => setWrap(!wrap)}
+      >
+        {t(wrap ? "No wrap" : "Wrap")}
+      </button>
+    </>
+  );
+  const rows = lines.map((nodes, i) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: logical lines retain their positions as the fence streams
+    <div className="code-line" key={i}>
+      {multi && numbered && (
+        <span
+          data-field-chrome=""
+          className="code-num"
+          style={{ width: numWidth }}
+        >
+          {i + 1}
+        </span>
+      )}
+      <code className="code-line-body hljs">{nodes}</code>
+    </div>
+  ));
   return (
     <div className="codeblock">
       <div data-field-chrome="" className="code-caption">
@@ -300,62 +372,101 @@ function PlainCodeBlock({
           onClick={() => setExpanded(!expanded)}
         >
           <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-          {language || (locale === "zh" ? "代码" : "Code")}
+          {title}
         </button>
-        <CopyButton text={codeText(children)} className="output-copy" />
-        <button
-          type="button"
-          className="ghost code-caption-btn"
-          aria-pressed={wrap}
-          onClick={() => setWrap((v) => !v)}
-        >
-          {t(wrap ? "No wrap" : "Wrap")}
-        </button>
+        {actions}
+        <ReadingButton title={title}>
+          <div className="codeblock">
+            <div className="code-caption">{actions}</div>
+            <pre className={preClassName || undefined}>{rows}</pre>
+          </div>
+        </ReadingButton>
       </div>
       <pre
         {...props}
         className={preClassName || undefined}
         hidden={!expanded}
+        data-folded={clipped || undefined}
         ref={
-          expanded
+          expanded && !clipped
             ? undefined
             : (pre) => {
                 if (!pre) return;
-                folded.set(pre, () => setExpanded(true));
+                folded.set(pre, () => {
+                  setExpanded(true);
+                  setShowAll(true);
+                });
                 return () => {
                   folded.delete(pre);
                 };
               }
         }
       >
-        {lines.map(({ nodes, key }, i) => (
-          <div className="code-line" key={key}>
-            {multi && (
-              <span
-                data-field-chrome=""
-                className="code-num"
-                style={numWidth ? { width: numWidth } : undefined}
-              >
-                {i + 1}
-              </span>
-            )}
-            <code className="code-line-body hljs">{nodes}</code>
-          </div>
-        ))}
+        {rows}
       </pre>
-      {expanded && lines.length > 20 && (
+      {expanded && long && (
         <div data-field-chrome="" className="code-fold-footer">
           <button
             type="button"
             className="ghost code-caption-btn"
-            onClick={() => setExpanded(false)}
+            aria-expanded={showAll}
+            onClick={() => setShowAll(!showAll)}
           >
-            {t("Collapse code")}
+            {showAll
+              ? t("Collapse code")
+              : t("Show all {count} lines", { count: lines.length })}
           </button>
         </div>
       )}
     </div>
   );
+}
+
+function extractLineLabel(destination: string, fallbackLine: number): string {
+  const trimmed = destination.trim();
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx >= 0) {
+    const hashMatch = /^L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C(\d+))?)?$/i.exec(
+      trimmed.slice(hashIdx + 1),
+    );
+    if (hashMatch) {
+      const [, start, startCol, end] = hashMatch;
+      if (end) return `${start}-${end}`;
+      if (startCol) return `${start}:${startCol}`;
+      return start;
+    }
+  }
+  const colonMatch = /:(\d+(?:-\d+|:\d+)?)$/.exec(trimmed);
+  if (colonMatch) return colonMatch[1];
+  return String(fallbackLine);
+}
+
+function labelIncludesLine(
+  labelText: string,
+  destination: string,
+  lineLabel: string,
+  line: number,
+): boolean {
+  const lower = labelText.trim().toLowerCase();
+  const lowerLineLabel = lineLabel.toLowerCase();
+  const candidates = [
+    `:${lowerLineLabel}`,
+    `:${line}`,
+    `#l${lowerLineLabel}`,
+    `#l${line}`,
+  ];
+  if (lowerLineLabel.includes("-")) {
+    candidates.push(`#l${lowerLineLabel.replace("-", "-l")}`);
+  }
+  const trimmedDest = destination.trim();
+  const hashIdx = trimmedDest.indexOf("#");
+  if (hashIdx >= 0) {
+    const frag = trimmedDest.slice(hashIdx + 1);
+    if (/^L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i.test(frag)) {
+      candidates.push(`#${frag.toLowerCase()}`);
+    }
+  }
+  return candidates.some((suffix) => lower.endsWith(suffix));
 }
 
 function codeText(children: unknown): string {

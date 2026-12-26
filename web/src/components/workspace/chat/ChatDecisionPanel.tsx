@@ -11,6 +11,7 @@ export function useChatDecisionViews({
   wf,
   designStatus,
   designFailed,
+  retryDesign,
 }: {
   draftKey: string;
   hidden: boolean;
@@ -18,6 +19,7 @@ export function useChatDecisionViews({
   wf: ReturnType<typeof useChatWorkflow>;
   designStatus?: string;
   designFailed: boolean;
+  retryDesign?: () => void;
 }) {
   const { t } = useT();
   const [reviewDesign, setReviewDesign] = useState<{
@@ -49,6 +51,7 @@ export function useChatDecisionViews({
       onEdit={wf.editDesign}
       requestStatus={!wf.activeDesign.submitted ? designStatus : undefined}
       requestFailed={!wf.activeDesign.submitted && designFailed}
+      onRetry={retryDesign}
     />
   );
 

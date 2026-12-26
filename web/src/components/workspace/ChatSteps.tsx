@@ -221,14 +221,6 @@ export function formatStepDuration(ms: number): string {
   return `${mins}m${rem}s`;
 }
 
-function fileExtBadge(target: string): string {
-  const base = lastSegment(target);
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0 || dot >= base.length - 1) return "";
-  const ext = base.slice(dot + 1).toUpperCase();
-  return ext.length <= 5 ? ext : "";
-}
-
 function renderThinkingInlineText(text: string): ReactNode {
   if (!text.includes("`")) return text;
   const parts: ReactNode[] = [];
@@ -247,34 +239,15 @@ export function ReadBatchItem({
   turn,
   index,
   step,
-  forceOpen = false,
-  forceOpenTicket = 0,
-  searchQuery,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
-  forceOpen?: boolean;
-  forceOpenTicket?: number;
-  searchQuery?: string;
 }) {
   const previewLink = useFilePreviewLink();
-  const [userExpanded, setUserExpanded] = useState(false);
-  const [revealed, setRevealed] = useState(forceOpen || forceOpenTicket > 0);
-  useEffect(() => {
-    if (forceOpen || forceOpenTicket > 0) setRevealed(true);
-  }, [forceOpen, forceOpenTicket]);
-  if (userExpanded || revealed) {
-    return (
-      <ToolStep
-        turn={turn}
-        index={index}
-        step={step}
-        forceOpen={forceOpen}
-        forceOpenTicket={forceOpenTicket || (userExpanded ? 1 : 0)}
-        searchQuery={searchQuery}
-      />
-    );
+  const [expanded, setExpanded] = useState(false);
+  if (expanded) {
+    return <ToolStep turn={turn} index={index} step={step} initiallyOpen />;
   }
   const state = toolState(turn, index);
   const turnCwd = turn.header.execution?.cwd;
@@ -282,7 +255,6 @@ export function ReadBatchItem({
     previewLink && step.target
       ? resolvePreviewTarget(step.target, previewLink.baseCwd, turnCwd)
       : null;
-  const ext = fileExtBadge(step.target);
   const name = lastSegment(step.target) || step.target;
   return (
     <div className={`toolcall ${state}`}>
@@ -293,16 +265,10 @@ export function ReadBatchItem({
         onClick={() => {
           if (previewPath && previewLink)
             previewLink.open(step.target, turnCwd);
-          else setUserExpanded(true);
+          else setExpanded(true);
         }}
       >
-        {ext ? (
-          <span className="read-pill-ext" aria-hidden="true">
-            {ext}
-          </span>
-        ) : (
-          <FiFileText className="read-pill-icon" aria-hidden="true" />
-        )}
+        <FiFileText className="read-pill-icon" aria-hidden="true" />
         <span className="read-pill-name">{name}</span>
         {step.durationMs !== undefined && (
           <span className="read-pill-dur">
@@ -318,21 +284,19 @@ export function ToolStep({
   turn,
   index,
   step,
-  forceOpen = false,
+  initiallyOpen = false,
   forceOpenTicket = 0,
-  searchQuery,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
-  forceOpen?: boolean;
+  initiallyOpen?: boolean;
   forceOpenTicket?: number;
-  searchQuery?: string;
 }) {
   const { t } = useT();
   const previewLink = useFilePreviewLink();
   // Arguments and output are read only once the card is opened.
-  const [open, setOpen] = useState(forceOpen || forceOpenTicket > 0);
+  const [open, setOpen] = useState(initiallyOpen || forceOpenTicket > 0);
   const [wrapOutput, setWrapOutput] = useState(false);
   const [tallOutput, setTallOutput] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -343,36 +307,24 @@ export function ToolStep({
   };
   const [outputLimit, setOutputLimit] = useState(TOOL_OUTPUT_LINE_LIMIT);
   useEffect(() => {
-    if (forceOpen || forceOpenTicket > 0) setOpen(true);
-  }, [forceOpen, forceOpenTicket]);
+    if (forceOpenTicket > 0) setOpen(true);
+  }, [forceOpenTicket]);
   const detail = useStepDetail(turn, index, step, open);
   const outputView = useMemo(() => {
     const raw = detail.value?.text ?? "";
     if (!raw) return null;
     const lines = raw.split("\n");
     const total = lines.length;
-    let effectiveLimit = outputLimit;
-    if (forceOpen && searchQuery && total > effectiveLimit) {
-      const needle = searchQuery.trim().toLowerCase();
-      if (needle) {
-        const hitIndex = lines.findIndex((line) =>
-          line.toLowerCase().includes(needle),
-        );
-        if (hitIndex >= effectiveLimit) {
-          effectiveLimit = Math.min(total, hitIndex + 21);
-        }
-      }
-    }
-    if (total <= effectiveLimit) {
+    if (total <= outputLimit) {
       return { text: raw, shown: total, total, truncated: false };
     }
     return {
-      text: lines.slice(0, effectiveLimit).join("\n"),
-      shown: effectiveLimit,
+      text: lines.slice(0, outputLimit).join("\n"),
+      shown: outputLimit,
       total,
       truncated: true,
     };
-  }, [detail.value?.text, outputLimit, forceOpen, searchQuery]);
+  }, [detail.value?.text, outputLimit]);
   const [Icon, tone, label] = toolLook(step.name);
   const state = toolState(turn, index);
   const status = t(STATE_LABEL[state]);
@@ -655,23 +607,15 @@ export function ThinkingStep({
   turn,
   index,
   step,
-  forceOpen = false,
-  forceOpenTicket = 0,
   inlinePreview = false,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
-  forceOpen?: boolean;
-  forceOpenTicket?: number;
-  searchQuery?: string;
   inlinePreview?: boolean;
 }) {
   const { t } = useT();
-  const [open, setOpen] = useState(forceOpen || forceOpenTicket > 0);
-  useEffect(() => {
-    if (forceOpen || forceOpenTicket > 0) setOpen(true);
-  }, [forceOpen, forceOpenTicket]);
+  const [open, setOpen] = useState(false);
   const detail = useStepDetail(
     turn,
     index,

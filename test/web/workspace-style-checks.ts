@@ -23,8 +23,15 @@ function expandImports(name: string, seen = new Set<string>()): string[] {
 }
 export const SHEETS = [
   ...expandImports("styles.css"),
+  // Direct module imports are not reachable through the CSS manifest.
   source("timeline/timeline.css"),
+  source("optics/prism-stage.css"),
   source("components/rich/reading.css"),
+  source("components/workspace/trace-row.css"),
+  source("components/workspace/trace-groups.css"),
+  source("components/workspace/question-track.css"),
+  source("components/workspace/history-activity.css"),
+  source("components/workspace/conversation-entry.css"),
 ];
 export const withoutComments = (css: string) =>
   css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -219,8 +226,14 @@ export function expectWorkspaceReadingSizes(css: string) {
       ".file-item",
       ".file-upload-name",
       ".branch-row",
+      ".agent-dock-label strong",
     ],
+    control: [".model-option", ".rtr"],
     meta: [
+      ".qn-list-idx",
+      ".scm-files-count",
+      ".ctx-menu-shortcut",
+      ".gs-item-meta",
       ".chat-turn .msg-time",
       ".chat-turn .msg-role",
       ".msg-model",
@@ -279,6 +292,7 @@ export function expectWorkspaceReadingSizes(css: string) {
   for (const [role, px] of [
     ["prose", 16],
     ["item", 14],
+    ["control", 13],
     ["meta", 12],
   ] as const) {
     const token = `--workspace-${role}-size`;
@@ -315,7 +329,7 @@ export function expectWorkspaceReadingSizes(css: string) {
       `var(--workspace-${role}-fg)`,
     );
 
-  // Only the scoped banner must be 12px. The shell's ordinary 12.5px
+  // Only the scoped banner must be 12px. The shell's ordinary control-size
   // banner cannot override it (including by making its reset important).
   sheet.walkRules((rule) => {
     if (rule.selectors.includes(".banner-notice"))
@@ -333,7 +347,7 @@ export function expectWorkspaceReadingSizes(css: string) {
 
   // ActivityList's unavailable button still names the work. Its local
   // disabled cue and the inks measured on glass/fallback in workspace-layout
-  // must ship without changing the generic disabled button.
+  // must ship without fading either the row or generic disabled text.
   const row = ".session-item";
   const disabled = `.lp-panel ${row}:disabled`;
   expect(declaration(disabled, "opacity", rules)).toBe("1");
@@ -342,7 +356,10 @@ export function expectWorkspaceReadingSizes(css: string) {
     declaration(disabled, "border-color"),
   );
   const genericDisabled = ":where(button:disabled)";
-  expect(Number(declaration(genericDisabled, "opacity", rules))).toBe(0.45);
+  expect(rules.get(`${genericDisabled} { opacity }`) ?? "1").toBe("1");
+  expect(declaration(genericDisabled, "color", rules)).toBe(
+    "var(--text-faint)",
+  );
   expect(
     rules.get(`${disabled} { cursor }`) ??
       rules.get(`${row} { cursor }`) ??

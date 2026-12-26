@@ -14,73 +14,62 @@ import { useConversationHistory } from "../client/use-conversation-history";
 import { useWorkbench } from "../client/use-workbench";
 import type { ActivityListProps } from "../components/workspace/ActivityList";
 import type { ChatDiagnostics } from "../components/workspace/ChatWorkspace";
-import { useHistoryDiscovery } from "../components/workspace/TaskSidebar";
+import { useHistoryDiscovery } from "../components/workspace/sidebar/use-history-discovery";
 import {
   type CanCancelWorkflow,
   cancelWorkflow,
   workflowLive,
 } from "../components/workspace/workflow/workflow-helpers";
 import { useT } from "../i18n/locale";
-import type { useAppConnection } from "./use-app-connection";
-import type { useAppNavigation } from "./use-app-navigation";
+import type { RosterSource } from "./use-app-connection";
+import type { RosterNavigation } from "./use-app-navigation";
+import { useCommittedCallback } from "./use-committed-callback";
 
 export function useAppRosters({
-  conn,
+  source,
   nav,
   project,
   observedDiscovery,
-  entryObservation,
   initialChatsHead,
 }: {
-  conn: ReturnType<typeof useAppConnection>;
-  nav: ReturnType<typeof useAppNavigation>;
+  source: RosterSource;
+  nav: RosterNavigation;
   project?: ProjectEntry;
   observedDiscovery?: ActivityListProps;
-  entryObservation?: { pending: boolean; error?: string; refresh(): void };
   initialChatsHead?: ChatSummary[];
 }) {
   const { t } = useT();
   const {
-    api,
+    client,
     access,
-    entryRevoked,
-    execution,
-    independent,
-    executionStopped,
-    executionEpoch,
-    observeExecution,
-    workspace,
-    expectedWorkspace,
+    stream,
+    attachmentVersion,
+    allocationSignal,
+    observeChats,
+    observeWorkflows,
+    historyAllowed,
+    rosterScope,
     wrongWorkspace,
-    projectError,
-    viewerError,
     projectObserved,
     signInRequired,
     conversationAvailable,
-    retained,
-    chatWorkspace,
-    activeRuns,
-    observationFresh,
     allocated,
-    actions,
     chatKey,
     readSelected,
-    connecting,
     handoffs,
-  } = conn;
+  } = source;
 
   const discovery = useHistoryDiscovery(
     observedDiscovery,
-    !nav.detached && !signInRequired && !wrongWorkspace,
+    !signInRequired && !wrongWorkspace,
   );
-  const stream = workspace.stream;
   const streamConnected = !!stream?.connected;
   const rawChats = useConversationHistory(
-    api.client,
+    client,
     conversationAvailable,
     false,
     stream,
-    signInRequired || nav.detached ? undefined : initialChatsHead,
+    signInRequired ? undefined : initialChatsHead,
   );
   const rawChatsNudge = rawChats.nudge;
   const prevHandoffs = useRef(handoffs);
@@ -96,59 +85,43 @@ export function useAppRosters({
         : rawChats,
     [handoffs, rawChats],
   );
-  const observingRoster =
-    workspace.attached &&
-    workspace.workspace &&
-    !nav.detached &&
-    !signInRequired;
   const chatActivity = useWorkbench(
-    api.client,
-    observingRoster ? { kind: "conversation-active" } : null,
+    client,
+    observeChats ? { kind: "conversation-active" } : null,
     streamConnected ? 30000 : 1000,
     access,
-    workspace.attachmentVersion,
-    workspace.allocationSignal,
+    attachmentVersion,
+    allocationSignal,
   );
   const activeChats =
     chatActivity.value?.kind === "conversation-active"
       ? chatActivity.value.entries
       : undefined;
   const workflowActivity = useWorkbench(
-    api.client,
+    client,
     // Unlike full history, the safety roster is useful as soon as this
     // viewer can reach the owner, including during a task resync.
-    observeExecution && workspace.attached && !nav.detached && !signInRequired
-      ? { kind: "workflow-active" }
-      : null,
+    observeWorkflows ? { kind: "workflow-active" } : null,
     streamConnected ? 30000 : 2000,
     access,
-    workspace.attachmentVersion,
-    workspace.allocationSignal,
+    attachmentVersion,
+    allocationSignal,
   );
   const chatActivityNudge = chatActivity.nudge;
   const workflowActivityNudge = workflowActivity.nudge;
   useEffect(() => {
-    if (
-      !stream ||
-      (!observingRoster && !(observeExecution && workspace.attached))
-    )
-      return;
+    if (!stream || (!observeChats && !observeWorkflows)) return;
     return stream.onEvent((event) => {
       if (event.kind !== "workbench-dirty") return;
-      if (observingRoster && event.topics.includes("conversation-active"))
+      if (observeChats && event.topics.includes("conversation-active"))
         chatActivityNudge();
-      if (
-        observeExecution &&
-        workspace.attached &&
-        event.topics.includes("workflow-active")
-      )
+      if (observeWorkflows && event.topics.includes("workflow-active"))
         workflowActivityNudge();
     });
   }, [
     stream,
-    observingRoster,
-    observeExecution,
-    workspace.attached,
+    observeChats,
+    observeWorkflows,
     chatActivityNudge,
     workflowActivityNudge,
   ]);
@@ -193,11 +166,6 @@ export function useAppRosters({
     chats?: typeof activeChats;
     workflows?: typeof background;
   }>({});
-  const rosterScope = project
-    ? (expectedWorkspace ?? (wrongWorkspace ? null : chatWorkspace))
-    : chatWorkspace;
-  const historyAllowed =
-    !nav.detached && !signInRequired && !executionStopped && !independent;
   const projectId = project?.id;
   const historyRoster = useMemo(() => {
     const previous = lastRoster.current;
@@ -227,7 +195,7 @@ export function useAppRosters({
   }, [historyRoster]);
   const showSidebar =
     conversationAvailable ||
-    (!nav.detached && !signInRequired && !!chats.entries?.length) ||
+    (!signInRequired && !!chats.entries?.length) ||
     !!historyRoster.chats?.length ||
     !!historyRoster.workflows?.runs.length;
   const activeWorkflowIds = useMemo(
@@ -239,12 +207,12 @@ export function useAppRosters({
   );
 
   const projects = useWorkbench(
-    api.client,
-    !project && observingRoster ? { kind: "projects" } : null,
+    client,
+    !project && observeChats ? { kind: "projects" } : null,
     0,
     access,
-    workspace.attachmentVersion,
-    workspace.allocationSignal,
+    attachmentVersion,
+    allocationSignal,
   );
   const initialCwd =
     nav.newConversationCwd ??
@@ -256,7 +224,7 @@ export function useAppRosters({
     (!project || projectObserved) && nav.reported?.id === nav.chatId
       ? nav.reported
       : undefined;
-  const modelScope = `${project?.id ?? "direct"}:${executionEpoch ?? workspace.epoch ?? ""}`;
+  const modelScope = `${project?.id ?? "direct"}:${source.modelEpoch ?? ""}`;
   const lastModel = useRef<{ scope: string; model: ModelSelector } | null>(
     null,
   );
@@ -285,7 +253,7 @@ export function useAppRosters({
     (projects.value?.kind === "projects"
       ? projects.value.entries.find((entry) => entry.current)?.path
       : undefined) ??
-    workspace.workspace?.rootLabel;
+    source.rootLabel;
 
   // Same-allocation poll errors do not revoke an otherwise valid safety
   // viewer. Rows carried across allocations, however, are not its roster.
@@ -304,16 +272,16 @@ export function useAppRosters({
   );
 
   const workflowRefresh = workflowActivity.refresh;
-  const setNavError = nav.setError;
+  const [cancelError, setCancelError] = useState("");
   const onCancelWorkflow = useCallback(
     async (run: Parameters<CanCancelWorkflow>[0]) => {
       // The banner holds the last request's refusal: an accepted
       // request clears it, nothing else does.
       if (!canCancelWorkflow(run)) return;
-      setNavError(await cancelWorkflow(api.client, run, canCancelWorkflow));
+      setCancelError(await cancelWorkflow(client, run, canCancelWorkflow));
       workflowRefresh();
     },
-    [api.client, canCancelWorkflow, setNavError, workflowRefresh],
+    [client, canCancelWorkflow, workflowRefresh],
   );
 
   const [report, setReport] = useState<{
@@ -326,9 +294,8 @@ export function useAppRosters({
   const onDiagnostics = useCallback(
     (diagnostics: ChatDiagnostics) => {
       if (!readSelected()) return;
-      // Always refresh the active mounted workspace's retry handle before
-      // value-deduping diagnostics so Disconnect -> Reconnect to the same
-      // chatKey never keeps an unmounted workspace's stale retry closure.
+      // A remounted workspace can report identical errors for the same chat.
+      // Update its retry handle even when the diagnostics are unchanged.
       latestRetryRef.current = { key: chatKey, retry: diagnostics.retry };
       setReport((prev) =>
         prev?.key === chatKey &&
@@ -358,67 +325,63 @@ export function useAppRosters({
       ? report.diagnostics
       : undefined;
 
-  const refreshState = {
-    readSelected,
-    entryRevoked,
-    actions,
-    chatIssues,
-    workflowActivity,
-    chatActivity,
-    projects,
-    entryObservation,
-    retained,
-    observeExecution,
-    workspace,
-    execution,
-  };
-  const refreshStateRef = useRef(refreshState);
-  useLayoutEffect(() => {
-    refreshStateRef.current = refreshState;
+  const refreshConnection = useCommittedCallback(() => {
+    if (!source.refresh()) return;
+    chatIssues?.retry();
+    if (workflowActivity.error) workflowActivity.refresh();
+    if (chatActivity.error) chatActivity.refresh();
+    if (projects.error) projects.refresh();
   });
-  const refreshConnection = useCallback(() => {
-    const s = refreshStateRef.current;
-    if (!s.readSelected() || s.entryRevoked) return;
-    s.actions.current.depart();
-    s.chatIssues?.retry();
-    if (s.workflowActivity.error) s.workflowActivity.refresh();
-    if (s.chatActivity.error) s.chatActivity.refresh();
-    if (s.projects.error) s.projects.refresh();
-    s.entryObservation?.refresh();
-    s.retained.refresh();
-    if (s.observeExecution) s.workspace.refresh();
-    s.execution.refresh();
-  }, []);
+
+  const [summaryChanges, setSummaryChanges] = useState(0);
+  const onConversationsChanged = useCommittedCallback((id: string) => {
+    chats.refresh();
+    // Rename/archive only invalidates the selected head; never project the
+    // change into the current conversation before that read resolves.
+    if (id === nav.chatId) setSummaryChanges((count) => count + 1);
+  });
+  const onChatChanged = useCommittedCallback(() => {
+    chatActivity.refresh();
+    chats.refresh();
+  });
 
   const listedChatTitle = nav.chatId
     ? chats.entries?.find((entry) => entry.id === nav.chatId)?.title
     : undefined;
-  const mobileTitle = nav.agent
-    ? nav.agent.label
-    : nav.chatId
-      ? (activity?.title ??
-        listedChatTitle ??
-        (activity?.empty || nav.freshChatId === nav.chatId
-          ? t("New conversation")
-          : t("Conversation")))
-      : nav.scope
-        ? nav.taskTitle || nav.scopeTitle || "Cadence"
-        : "Cadence";
-  const mobileStatusDot: "ok" | "busy" | "error" | "" =
-    signInRequired || projectError || viewerError
-      ? "error"
-      : (activity && typeof activity.replyClock === "number") ||
-          activeRuns.length > 0 ||
-          entryObservation?.pending ||
-          connecting
-        ? "busy"
-        : observationFresh && !executionStopped && !independent
-          ? "ok"
-          : "";
+  const mobileTitle =
+    nav.agentLabel !== undefined
+      ? nav.agentLabel
+      : nav.chatId
+        ? (activity?.title ??
+          listedChatTitle ??
+          (activity?.empty || nav.freshChatId === nav.chatId
+            ? t("New conversation")
+            : t("Conversation")))
+        : nav.historyTitle || "Cadence";
+  const mobileStatusDot: "ok" | "busy" | "error" | "" = source.connectionFailed
+    ? "error"
+    : (activity && typeof activity.replyClock === "number") ||
+        source.connectionBusy
+      ? "busy"
+      : source.connectionReady
+        ? "ok"
+        : "";
 
   return {
     discovery,
     chats,
+    onConversationsChanged,
+    chat: {
+      observe: summaryChanges,
+      onChanged: onChatChanged,
+      onDiagnostics,
+      fallbackModel,
+      initialCwd,
+      workingFolder,
+      canCancelWorkflow,
+      activeWorkflowIds,
+    },
+    cancelError,
     chatActivity,
     workflowActivity,
     background,
@@ -428,12 +391,10 @@ export function useAppRosters({
     projects,
     initialCwd,
     activity,
-    fallbackModel,
     fileLocation,
     workingFolder,
     canCancelWorkflow,
     onCancelWorkflow,
-    onDiagnostics,
     chatIssues,
     refreshConnection,
     mobileTitle,

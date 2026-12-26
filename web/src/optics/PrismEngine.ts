@@ -16,8 +16,6 @@ import {
 } from "./prism-math";
 import { createPrismRenderer } from "./prism-shader";
 
-const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
-
 const COMPOSER_RIM_PROPS = [
   "--prism-composer-x",
   "--prism-composer-p",
@@ -34,17 +32,6 @@ interface RimTargets {
   composer: HTMLElement | null;
   left: HTMLElement | null;
   right: HTMLElement | null;
-}
-
-function resolveDarkScheme(): boolean {
-  if (typeof document === "undefined") return false;
-  const forced = document.documentElement.dataset.theme;
-  if (forced === "dark") return true;
-  if (forced === "light") return false;
-  return typeof window !== "undefined" &&
-    typeof window.matchMedia === "function"
-    ? window.matchMedia(DARK_SCHEME_QUERY).matches
-    : false;
 }
 
 function readRect(el: Element | null): RectBox | null {
@@ -100,7 +87,7 @@ export function mountPrismEngine({
   // before the first animation frame so Frame 1 measures and draws at full size.
   onReady(true);
 
-  let darkTarget = resolveDarkScheme() ? 1 : 0;
+  let darkTarget = document.documentElement.dataset.theme === "light" ? 0 : 1;
   let focusDimTarget = 0;
   let hoverTarget = 0;
   const state = createPrismMotionState(darkTarget > 0.5, cadenceRef.current);
@@ -187,17 +174,13 @@ export function mountPrismEngine({
   const onWindowResize = () => measureLayout();
   window.addEventListener("resize", onWindowResize, { passive: true });
 
-  // Watch theme toggles (:root[data-theme]) and OS prefers-color-scheme live.
-  const updateDark = () => {
-    darkTarget = resolveDarkScheme() ? 1 : 0;
-  };
-  const themeObserver = new MutationObserver(updateDark);
+  const themeObserver = new MutationObserver(() => {
+    darkTarget = document.documentElement.dataset.theme === "light" ? 0 : 1;
+  });
   themeObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme"],
   });
-  const darkMq = window.matchMedia(DARK_SCHEME_QUERY);
-  darkMq.addEventListener("change", updateDark);
 
   // Watch sidebar inert attribute changes (expand/collapse panels) and overlay mode.
   const drawerObserver = new MutationObserver(measureLayout);
@@ -503,7 +486,6 @@ export function mountPrismEngine({
     resizeObserver?.disconnect();
     themeObserver.disconnect();
     drawerObserver.disconnect();
-    darkMq.removeEventListener("change", updateDark);
     window.removeEventListener("resize", onWindowResize);
     workspace?.removeEventListener("focusin", syncFocusDim);
     workspace?.removeEventListener("focusout", syncFocusDim);

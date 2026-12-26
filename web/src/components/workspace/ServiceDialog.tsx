@@ -131,7 +131,7 @@ export function ServiceDialog({
         {t("Cadence could not confirm which work would stop.")}
       </p>
       <button type="button" onClick={() => observe((n) => n + 1)}>
-        {t("Refresh status")}
+        {t("Try again")}
       </button>
     </section>
   );

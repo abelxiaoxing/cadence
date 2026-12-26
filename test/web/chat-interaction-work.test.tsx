@@ -223,7 +223,12 @@ class HostNode extends EventTarget {
   get nodeName() {
     return this.tagName;
   }
-  readonly style = { setProperty: source.no, height: "", overflowY: "" };
+  readonly style = {
+    setProperty: source.no,
+    removeProperty: source.no,
+    height: "",
+    overflowY: "",
+  };
   readonly attrs = new Map<string, string>();
   readonly children: HostNode[] = [];
   nodeValue = "";
@@ -638,6 +643,33 @@ function workspace(count: number, first = 0, live = false) {
     close: () => act(() => root.unmount()),
   };
 }
+
+it.each([false, true])(
+  "a pending file mention cannot send or steer (live=%s)",
+  (live) => {
+    const f = workspace(2, 0, live);
+    try {
+      f.draw();
+      const input = f.textarea();
+      f.fire(input, "focusin");
+      f.edit("@");
+      expect(f.container.all(".mention-menu")).toHaveLength(1);
+      const press = (key: string, modifiers = {}) =>
+        f.fire(input, "keydown", { key, ...modifiers }).defaultPrevented;
+      expect(press("Enter")).toBe(true);
+      expect(press("Enter", { altKey: true })).toBe(true);
+      expect(press("Enter", { isComposing: true })).toBe(false);
+      expect(press("Enter", { shiftKey: true })).toBe(false);
+      expect(press("Tab")).toBe(false);
+      expect(input.value).toBe("@");
+      expect(f.command).not.toHaveBeenCalled();
+      expect(press("Escape")).toBe(true);
+      expect(f.container.all(".mention-menu")).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  },
+);
 
 it("folds the second design choice without disturbing the saved row, editors, reading position or chat focus", () => {
   const previous = source.mode.state;
@@ -1581,7 +1613,7 @@ it("retires cached history and transcript together when App observes a replaceme
   }
 });
 
-it("keeps an expanded App sidebar memoized across shell updates and a failed palette", async () => {
+it("keeps an expanded App sidebar memoized across shell updates", async () => {
   vi.useFakeTimers();
   const f = workspace(1);
   vi.stubGlobal("history", { replaceState: vi.fn() });
@@ -1607,14 +1639,12 @@ it("keeps an expanded App sidebar memoized across shell updates and a failed pal
   });
   // Exercise App's real navigation slot and memo props without mounting the
   // unrelated inspector or starting a live viewer.
-  vi.spyOn(shell, "AppShell").mockImplementation(
-    ({ navigation, notices, modalOpen }) => (
-      <main inert={modalOpen || undefined}>
-        {notices}
-        {navigation}
-      </main>
-    ),
-  );
+  vi.spyOn(shell, "AppShell").mockImplementation(({ navigation, notices }) => (
+    <main>
+      {notices}
+      {navigation}
+    </main>
+  ));
   const grouped = vi.spyOn(calendar, "groupByTime");
   const draw = (notice: string) =>
     act(async () => f.root.render(<App api={api} notices={notice} />));
@@ -1630,21 +1660,6 @@ it("keeps an expanded App sidebar memoized across shell updates and a failed pal
     grouped.mockClear();
     await draw("updated notice");
     expect(f.container.textContent).toContain("updated notice");
-    expect(grouped).not.toHaveBeenCalled();
-    vi.spyOn(console, "error").mockImplementation(source.no);
-    vi.spyOn(lazyViews, "LazyCommandPalette").mockImplementation(() => {
-      throw Error("broken palette");
-    });
-    const search = f.container
-      .all("button")
-      .find(
-        (button) => button.getAttribute("aria-label") === "Search all messages",
-      );
-    if (!search) throw Error("missing history search");
-    f.fire(search, "click");
-    expect(f.container.one("main").attrs.has("inert")).toBe(true);
-    f.fire(f.container.one("dialog").one(".dialog-close"), "click");
-    expect(f.container.one("main").attrs.has("inert")).toBe(false);
     expect(grouped).not.toHaveBeenCalled();
     f.fire(row, "click");
     expect(row.getAttribute("aria-expanded")).toBe("false");
@@ -2620,43 +2635,6 @@ function focusWorkspace() {
   );
   return f;
 }
-
-it("returns chat search to its original opener across repeated shortcuts and IME Escape", () => {
-  const f = focusWorkspace();
-  try {
-    f.draw();
-    const composer = f.textarea();
-    composer.focus();
-    Object.assign(f.props, { searchRequest: 1 });
-    f.draw();
-    const bar = f.container.one(".chat-search-bar");
-    const [query, tools] = bar.all("input");
-    expect(f.doc.activeElement).toBe(query);
-    f.fire(query, "focusin");
-    f.fire(query, "keydown", { key: "Escape", isComposing: true });
-    f.fire(query, "focusout");
-    expect(f.container.one(".chat-search-bar")).toBe(bar);
-    tools.focus();
-    Object.assign(f.props, { searchRequest: 2 });
-    f.draw();
-    expect(f.doc.activeElement).toBe(query);
-    tools.focus();
-    f.fire(tools, "keydown", { key: "Escape" });
-    expect(f.doc.activeElement).toBe(composer);
-    expect(f.container.all(".chat-search-bar")).toHaveLength(0);
-
-    const trigger = f.container.one(".conversation-actions").all("button")[0];
-    trigger.focus();
-    f.fire(trigger, "click");
-    const close = f.container.one(".chat-search-bar").lastChild;
-    if (!close) throw Error("missing close button");
-    close.focus();
-    f.fire(close, "click");
-    expect(f.doc.activeElement).toBe(trigger);
-  } finally {
-    f.close();
-  }
-});
 
 it("restores file menu focus only on keyboard dismissal and focuses Cancel after native delete opening", async () => {
   const f = focusWorkspace();

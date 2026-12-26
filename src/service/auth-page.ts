@@ -8,7 +8,7 @@ const styles = `
   font-family:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   font-synthesis: none;
-  --page: light-dark(#f4f5f7, #090a0d);
+  --page: light-dark(#e5f0e7, #101114);
   --text: light-dark(#111318, #f2f4f8);
   --muted: light-dark(#5e6675, #8a93a2);
   --glass: light-dark(rgba(255,255,255,.72), rgba(22,23,27,.9));
@@ -261,8 +261,8 @@ export function renderAuthPage(options: AuthPageOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f9fc">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080a0f">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#e5f0e7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101114">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">

@@ -1,14 +1,14 @@
-/* Zern-inspired Obsidian charcoal / neutral alabaster. Adapted families consume
+/* Obsidian charcoal / soft mint. Adapted families consume
  * these roles, including the separately loaded run trace. No remote textures or fonts. */
 :root {
-  color-scheme: light dark;
-  --bg-canvas: light-dark(#f7f8fa, #0b0c0e);
-  --bg-elev: light-dark(#ffffff, #131418);
-  --bg-elev2: light-dark(#eef0f4, #1a1c22);
-  --text-primary: light-dark(#14161a, #f2f3f5);
-  --text-body: light-dark(#2b2f36, #d8dce2);
-  --text-secondary: light-dark(#505866, #9aa2af);
-  --accent: light-dark(#5b45c9, #a78bfa);
+  color-scheme: dark;
+  --bg-canvas: light-dark(#e5f0e7, #101114);
+  --bg-elev: light-dark(#eef6ef, #141519);
+  --bg-elev2: light-dark(#dce9df, #1c1d23);
+  --text-primary: light-dark(#18251f, #e8e9ed);
+  --text-body: light-dark(#283932, #cdd0d8);
+  --text-secondary: light-dark(#43574e, #9ba1af);
+  --accent: light-dark(#5039ad, #a79bff);
   --agent-active: light-dark(#174f73, #92c8e8);
   --agent-success: light-dark(#125538, #72dba0);
   --agent-error: light-dark(#90291f, #ff998e);
@@ -18,23 +18,39 @@
   --action-fill: light-dark(#5b45c9, #7c6cf6);
   --on-action: #ffffff;
   --folder-icon: light-dark(#53607a, #8a93a6);
-  --segment-face: light-dark(#e4e7ee, #242731);
-  --bubble-face: light-dark(#eceef3, #17191f);
+  --segment-face: light-dark(#d5e4da, #242731);
+  --bubble-face: light-dark(#d9e8de, #17191f);
   --inline-code-bg: light-dark(
     rgba(91, 69, 201, 0.07),
-    rgba(167, 139, 250, 0.12)
+    rgba(167, 155, 255, 0.085)
   );
   --tool-success: light-dark(#0f7a55, #34d399);
-  --prism-a: light-dark(#5b45c9, #a78bfa);
+  --prism-a: light-dark(#4f38b5, #a78bfa);
   --prism-b: light-dark(#4c50b5, #8f9cff);
+  --prism-rim-core: light-dark(
+    rgba(255, 255, 255, 0.98),
+    rgba(206, 224, 252, 0.62)
+  );
+  --prism-rim-cyan: light-dark(
+    rgba(92, 168, 255, 0.56),
+    rgba(116, 174, 245, 0.42)
+  );
+  --prism-rim-violet: light-dark(
+    rgba(138, 134, 245, 0.44),
+    rgba(142, 140, 238, 0.32)
+  );
+  --prism-rim-warm: light-dark(
+    rgba(245, 194, 156, 0.36),
+    rgba(232, 196, 170, 0.2)
+  );
   --on-accent: light-dark(#ffffff, #141519);
-  --border: light-dark(#cfd4dd, #2a2d35);
-  --border-soft: light-dark(#e2e6ec, #20232b);
-  --green: light-dark(#1f6a4a, #34d399);
-  --red: light-dark(#a13d4d, #f87171);
-  --amber: light-dark(#7a5320, #d99b52);
+  --border: light-dark(#becec4, #2c2d35);
+  --border-soft: light-dark(#d0e0d5, #22232a);
+  --green: light-dark(#185f41, #62c99b);
+  --red: light-dark(#943341, #f87171);
+  --amber: light-dark(#704917, #e6b674);
   --blue: light-dark(#3f5b7a, #93b4d8);
-  --code-bg: light-dark(#f0f2f6, #0f1115);
+  --code-bg: light-dark(#dfeae5, #0f1115);
   --code-text: light-dark(#202c3e, #dfe4ec);
   --notice-err-bg: light-dark(#f8eaeb, #2a1a1d);
   --notice-warn-bg: light-dark(#f6eee5, #2a2218);
@@ -46,20 +62,36 @@
   --scroll-thumb: light-dark(#a9adb6, #555963);
   --scroll-thumb-hover: light-dark(#828794, #747984);
   --glass-surface: light-dark(
-    rgba(255, 255, 255, 0.88),
+    rgba(235, 245, 237, 0.88),
     rgba(19, 20, 24, 0.92)
+  );
+  --reading-glass: light-dark(
+    rgba(240, 250, 242, 0.58),
+    rgba(30, 32, 40, 0.52)
+  );
+  --reading-rim: light-dark(
+    rgba(255, 255, 255, 0.76),
+    rgba(255, 255, 255, 0.22)
   );
   --glass-border-top: light-dark(
     rgba(255, 255, 255, 0.94),
     rgba(255, 255, 255, 0.1)
   );
   --glass-border: light-dark(rgba(40, 44, 54, 0.14), rgba(255, 255, 255, 0.08));
+  --new-chat-glass: light-dark(
+    rgba(42, 47, 62, 0.045),
+    rgba(255, 255, 255, 0.045)
+  );
+  --new-chat-hover: light-dark(
+    rgba(42, 47, 62, 0.09),
+    rgba(255, 255, 255, 0.09)
+  );
   --glass-card-bg: light-dark(
-    rgba(255, 255, 255, 0.96),
+    rgba(239, 247, 241, 0.96),
     rgba(24, 26, 31, 0.96)
   );
   --menu-solid-bg: light-dark(
-    rgba(255, 255, 255, 0.98),
+    rgba(239, 247, 241, 0.98),
     rgba(23, 25, 30, 0.98)
   );
   /* No-project welcome glow: a low-alpha brand accent, one step above the
@@ -80,7 +112,7 @@
   --md-strong: var(--text-primary);
   --link-hover: var(--text-primary);
   --text-dim: var(--text-secondary);
-  --text-faint: light-dark(#56647a, #8d9bb0);
+  --text-faint: light-dark(#475c54, #8d9bb0);
   --control-fg: var(--text-secondary);
   --hl-comment: var(--text-secondary);
   --accent-text: var(--accent);
@@ -125,7 +157,6 @@
   --search-active-fg: var(--on-accent);
   --on-amber: var(--on-accent);
   --panel-bg: var(--glass-surface);
-  --statusbar-bg: var(--glass-surface);
   --glass-bg: var(--glass-surface);
   --inputbox-bg: var(--glass-surface);
   --card-bg: var(--glass-card-bg);
@@ -157,13 +188,18 @@
   --card-filter: blur(var(--glass-card-blur)) saturate(105%);
   --code-pad: 9px 12px;
   --card-body-pad: 4px 14px 12px;
-  --reading-width: 800px;
-  --reading-leading: 1.65;
+  --reading-width: 840px;
+  --technical-width: 1100px;
+  --reading-leading: 1.7;
+  --motion-hover: 120ms;
+  --motion-open: 160ms;
+  --motion-panel: 220ms;
   --workspace-prose-size: 16px;
   --workspace-item-size: 14px;
+  --workspace-control-size: 13px;
   --workspace-meta-size: 12px;
   --workspace-prose-fg: var(--text-body);
-  --workspace-link-fg: light-dark(#284b8b, #9ab9ff);
+  --workspace-link-fg: light-dark(#233f7a, #9ab9ff);
   --workspace-item-fg: var(--text-body);
   --workspace-meta-fg: var(--text-secondary);
   --grain-image:
@@ -209,9 +245,6 @@
 }
 :root[data-theme="light"] {
   color-scheme: light;
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
 }
 @media (max-width: 900px) {
   :root {

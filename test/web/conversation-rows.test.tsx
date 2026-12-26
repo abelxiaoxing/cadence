@@ -23,6 +23,7 @@ import {
   ConversationRow,
   settleRow,
 } from "../../web/src/components/workspace/ConversationRow";
+import { conversationTitle } from "../../web/src/components/workspace/sidebar/conversation-title";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { id, transport } from "./fixtures";
@@ -142,6 +143,33 @@ const row = (
       />
     </LocaleProvider>,
   );
+it("summarizes observed prompts without rewriting a manual name or a command target", () => {
+  const prompt = "请帮我重构工作流执行器。注意保留原来的行为。";
+  const english =
+    "Could you please fix the branch menu? Keep keyboard support.";
+  expect(conversationTitle(prompt, prompt)).toBe("重构工作流执行器");
+  expect(conversationTitle(english, english)).toBe("fix the branch menu");
+  expect(conversationTitle(english, prompt)).toBe(english);
+  expect(conversationTitle(english)).toBe(english);
+  expect(conversationTitle("Please fix", "Please fix the menu")).toBe(
+    "Please fix",
+  );
+  const html = row(
+    {
+      chat: chat(prompt),
+      displayTitle: conversationTitle(prompt, prompt),
+      favorite: true,
+      waiting: true,
+      onFavorite() {},
+    },
+    "zh",
+  );
+  expect(html).toContain('class="session-title">重构工作流执行器<');
+  expect(html).toContain(`title="${prompt}"`);
+  expect(html).toContain(`aria-label="重命名“${prompt}”"`);
+  expect(html).toContain('aria-label="等待你做出决定"');
+  expect(html).toContain('aria-label="取消收藏"');
+});
 it("a history row offers rename and archive by name, and shows them disabled with their reason when no owner can take them", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 10, 10, 12));

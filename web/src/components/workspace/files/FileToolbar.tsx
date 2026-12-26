@@ -12,9 +12,9 @@ import {
   FiUpload,
   FiX,
 } from "react-icons/fi";
-import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import type { BreadcrumbSegment } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
+import { isComposingEvent } from "../../ui/keyboard";
 
 export interface UploadItem {
   id: string;

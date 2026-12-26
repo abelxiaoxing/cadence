@@ -1,15 +1,12 @@
-/** Send state, synchronous admission (`beginSend`), pipeline orchestration,
+/** Synchronous admission (`beginSend`), pipeline orchestration,
  * model-wait resume, design auto-send, and live reply steering/interrupts. */
 import {
   type Dispatch,
   type RefObject,
   type SetStateAction,
   useCallback,
-  useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
-  useState,
 } from "react";
 import type { ConversationContext } from "../../../../../src/service/contracts/models.ts";
 import type {
@@ -28,7 +25,6 @@ import {
   modelWaitDisposition,
   type PendingSend,
   selector,
-  sendFailureMessage,
 } from "../../../client/conversation-send";
 import type { useConversation } from "../../../client/use-conversation";
 import type {
@@ -39,20 +35,8 @@ import { cadenceInput } from "../../../client/use-workbench";
 import { cadenceExit } from "../../../client/workflow-entry";
 import { pushPromptHistory } from "../../../composer/prompt-history";
 import { useT } from "../../../i18n/locale";
-import { dismissToasts, notify } from "../../../layout/toasts";
 import type { useSendAnchor } from "../use-send-anchor";
-import {
-  advance,
-  dispatched,
-  observeDetachedRefusal,
-  persistSend,
-  readbacks,
-  recoverSend,
-  type SendEcho,
-  type SendEvent,
-  type SendOperation,
-  viewOwns,
-} from "./send-lifecycle";
+import type { SendOperation } from "./send-lifecycle";
 import {
   runPrepareOnlyPipeline,
   runSendPipeline,
@@ -65,144 +49,14 @@ import type {
   ViewerTicket,
 } from "./types";
 import type { DraftEntry } from "./use-chat-draft";
+import {
+  type useChatSendState,
+  useSendReconciliation,
+} from "./use-chat-send-state";
 import type { DesignRequest } from "./use-chat-workflow";
 import { useDesignAutoSend } from "./use-design-auto-send";
 import { useLiveTurnInput } from "./use-live-turn-input";
 import { useModelWait } from "./use-model-wait";
-
-/** A receipt and a displayed row are distinct. Recheck each on its own
- * observation inputs, not on draft edits while the Send is in flight. */
-export function useSendObservation(
-  view: ReturnType<typeof useConversation>,
-  pending: string,
-  echo: SendEcho | null,
-) {
-  const { turns, summary, attempt, commands, undelivered } = view;
-  const ownsEcho = useMemo(
-    () => !!echo && viewOwns(echo.commandId, { turns, attempt, undelivered }),
-    [echo, turns, attempt, undelivered],
-  );
-  const matchedPending = useMemo(
-    () =>
-      !!pending &&
-      (summary?.live?.commandId === pending ||
-        attempt?.commandId === pending ||
-        turns.some((turn) => turn.header.id === pending) ||
-        commands.includes(pending)),
-    [pending, summary, attempt, turns, commands],
-  );
-  return { ownsEcho, matchedPending };
-}
-
-export function useChatSendState(id: string, draftKey: string) {
-  const { t } = useT();
-  const [otherBusy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  // A definite local refusal (nothing reached the owner) is a toast this
-  // conversation withdraws on its next attempt; an unknown outcome or an
-  // owner-side effect stays in the transcript as `error`, which no toast clears.
-  const toastKey = `conversation:${id}`;
-  const clearError = useCallback(() => {
-    setError("");
-    dismissToasts(toastKey);
-  }, [toastKey]);
-  const refuse = useCallback(
-    (text: string) => notify("error", text, toastKey),
-    [toastKey],
-  );
-  useEffect(() => () => dismissToasts(toastKey), [toastKey]);
-
-  const [lifecycle, setLifecycle] = useState(() => recoverSend(draftKey));
-  const now = useRef(lifecycle);
-  // Advance synchronously: two callbacks can run before React renders again.
-  const apply = useCallback(
-    (event: SendEvent) => {
-      const prior = now.current;
-      const next = advance(prior, event);
-      if (next === prior) return false;
-      if (prior.active !== next.active)
-        persistSend(draftKey, prior.active, next.active);
-      now.current = next;
-      setLifecycle(next);
-      return true;
-    },
-    [draftKey],
-  );
-  useEffect(
-    () =>
-      observeDetachedRefusal(draftKey, (commandId, code) => {
-        if (
-          now.current.active
-            ? apply({ type: "none", id: commandId })
-            : now.current.receipt?.id !== commandId
-        ) {
-          console.warn("[cadence] detached send refused:", { commandId, code });
-          refuse(t(sendFailureMessage("none")));
-        }
-      }),
-    [draftKey, apply, refuse, t],
-  );
-  const op = lifecycle.active;
-  const busy =
-    otherBusy || op?.phase === "preparing" || op?.phase === "dispatched";
-  const pending = op && dispatched(op) ? op.commandId : "";
-  const [modelOpenSignal, setModelOpenSignal] = useState(0);
-  const [modelCloseSignal, setModelCloseSignal] = useState(0);
-  // A Send found no model: it continues once one is explicitly chosen.
-  const awaitingModel = op?.phase === "model";
-  const [resume, setResume] = useState(false);
-  const waitingSend = useRef<PendingSend | null>(null);
-  const waitingViewer = useRef<ViewerTicket>(undefined);
-  const sendGeneration = useRef(0);
-  const departure = useRef(new AbortController());
-  const renderedBranch = departure.current.signal;
-  const [preparing, setPreparing] = useState(false);
-
-  // Strict synchronous retirement order: bump generation before aborting so any
-  // synchronous abort listener already sees the invalidated generation. Never
-  // dispatches `navigate` here (followSend calls retire without navigating).
-  const retire = useCallback(() => {
-    ++sendGeneration.current;
-    departure.current.abort();
-    departure.current = new AbortController();
-    waitingSend.current = null;
-    setResume(false);
-    setModelCloseSignal((n) => n + 1);
-    setBusy(false);
-    setPreparing(false);
-  }, []);
-
-  return {
-    busy,
-    setBusy,
-    error: op?.error ?? error,
-    setError,
-    toastKey,
-    clearError,
-    refuse,
-    draftKey,
-    pending,
-    lifecycle,
-    now,
-    apply,
-    received: lifecycle.receipt?.id ?? "",
-    modelOpenSignal,
-    setModelOpenSignal,
-    modelCloseSignal,
-    setModelCloseSignal,
-    awaitingModel,
-    resume,
-    setResume,
-    waitingSend,
-    waitingViewer,
-    sendGeneration,
-    departure,
-    renderedBranch,
-    preparing,
-    setPreparing,
-    retire,
-  };
-}
 
 export function useChatSend({
   client,
@@ -336,7 +190,6 @@ export function useChatSend({
     renderedBranch,
     setPreparing,
   } = sendState;
-  const { turns } = conversation;
 
   // A successful prepare can replace the owner/reader before dispatch. Reread
   // the mounted conversation, not the retired reader captured by the click.
@@ -385,27 +238,16 @@ export function useChatSend({
     ],
   );
 
-  useEffect(() => {
-    if (matchedPending) confirm(pending);
-    else if (displayedUnresolved)
-      apply({ type: "observe", id: displayedUnresolved });
-  }, [pending, matchedPending, displayedUnresolved, apply, confirm]);
-
-  const { echo, reads } = lifecycle;
-  const { summary: readSummary, attempt, error: readError } = conversation;
-  const mode = cadenceKnown ? state : undefined;
-  const observations = useMemo(
-    () =>
-      readbacks(
-        reads,
-        { turns, summary: readSummary, attempt, error: readError },
-        mode,
-      ),
-    [reads, turns, readSummary, attempt, readError, mode],
-  );
-  useEffect(() => {
-    for (const event of observations) apply(event);
-    if (echo && ownsEcho) apply({ type: "echo-retired", id: echo.commandId });
+  useSendReconciliation({
+    pending,
+    lifecycle,
+    apply,
+    conversation,
+    mode: cadenceKnown ? state : undefined,
+    matchedPending,
+    displayedUnresolved,
+    ownsEcho,
+    confirm,
   });
 
   const tooLong = useCallback(
@@ -671,13 +513,14 @@ export function useChatSend({
     void beginSend({ override, retained, submitDesign });
   };
 
-  const { designFailed, designStatus } = useDesignAutoSend({
+  const { designFailed, designStatus, retryDesign } = useDesignAutoSend({
     designRequest,
     state,
     canSend,
     now,
     lifecycle,
     awaitingModel,
+    apply,
     refuse,
     submitDesignMessage: submitDesignRef,
   });
@@ -724,6 +567,7 @@ export function useChatSend({
     beginSend,
     designFailed,
     designStatus,
+    retryDesign,
     sendInput: liveInput.sendInput,
     withdrawInput: liveInput.withdrawInput,
     restoreUndelivered: liveInput.restoreUndelivered,

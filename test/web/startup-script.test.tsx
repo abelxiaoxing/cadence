@@ -120,7 +120,7 @@ it("does not reload on an unchanged build, refused entry, lazy chunk or after mo
   await p.event("error");
   expect(p.fetch).not.toHaveBeenCalled();
 });
-it("applies a saved light or dark theme synchronously before mount without failing in minimal sandboxes", () => {
+it("applies supported themes before mount and falls back to Obsidian for retired choices", () => {
   const runWithTheme = (saved: string | null) => {
     const dataset: Record<string, string> = {};
     runInNewContext(script, {
@@ -151,7 +151,82 @@ it("applies a saved light or dark theme synchronously before mount without faili
   };
   expect(runWithTheme("dark")).toBe("dark");
   expect(runWithTheme("light")).toBe("light");
-  expect(runWithTheme("system")).toBeUndefined();
-  expect(runWithTheme("bogus")).toBeUndefined();
-  expect(runWithTheme(null)).toBeUndefined();
+  for (const saved of ["system", "midnight", "graphite", "bogus", null])
+    expect(runWithTheme(saved)).toBe("dark");
+});
+
+it("syncs theme-color metadata for Soft Mint startup before React mounts", () => {
+  const runStartup = (
+    saved: string | null,
+    options: { metaPresent?: boolean; readyState?: string } = {},
+  ) => {
+    const dataset: Record<string, string> = {};
+    const meta = { content: "#101114" };
+    let hasMeta = options.metaPresent ?? true;
+    const listeners = new Map<string, () => void>();
+    runInNewContext(script, {
+      document: {
+        documentElement: { dataset },
+        querySelector: (selector: string) =>
+          selector === 'meta[name="theme-color"]' && hasMeta ? meta : null,
+        addEventListener: (event: string, listener: () => void) => {
+          listeners.set(event, listener);
+        },
+        readyState: options.readyState ?? "loading",
+        getElementById: () => null,
+      },
+      HTMLScriptElement: class {},
+      location: { pathname: "/app", search: "", hash: "" },
+      URLSearchParams,
+      navigator: { language: "en" },
+      fetch: vi.fn(),
+      localStorage: {
+        getItem: (key: string) => (key === "cadence-theme" ? saved : null),
+      },
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+    });
+    return {
+      dataset,
+      meta,
+      fireDomContentLoaded: () => {
+        hasMeta = true;
+        listeners.get("DOMContentLoaded")?.();
+      },
+    };
+  };
+
+  const lightImmediate = runStartup("light", { metaPresent: true });
+  expect(lightImmediate.dataset.theme).toBe("light");
+  expect(lightImmediate.meta.content).toBe("#e5f0e7");
+
+  const lightDeferred = runStartup("light", {
+    metaPresent: false,
+    readyState: "loading",
+  });
+  expect(lightDeferred.dataset.theme).toBe("light");
+  expect(lightDeferred.meta.content).toBe("#101114");
+  lightDeferred.fireDomContentLoaded();
+  expect(lightDeferred.meta.content).toBe("#e5f0e7");
+
+  // Do not clobber a theme switched back to dark before DOMContentLoaded fires.
+  const switchedBeforeDcl = runStartup("light", {
+    metaPresent: false,
+    readyState: "loading",
+  });
+  switchedBeforeDcl.dataset.theme = "dark";
+  switchedBeforeDcl.fireDomContentLoaded();
+  expect(switchedBeforeDcl.meta.content).toBe("#101114");
+
+  for (const saved of ["dark", "system", null]) {
+    const dark = runStartup(saved, { metaPresent: true });
+    expect(dark.dataset.theme).toBe("dark");
+    expect(dark.meta.content).toBe("#101114");
+  }
 });

@@ -21,13 +21,10 @@ import {
 } from "react-icons/fi";
 import type { WorkbenchResult } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
-import {
-  isComposingEvent,
-  isPostCompositionEnter,
-} from "../../app/use-app-shortcuts";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
 import { splitParentAndName } from "../../navigation/folder-labels";
 import { ActionDialog } from "../actions/ActionDialog";
+import { isComposingEvent, isPostCompositionEnter } from "../ui/keyboard";
 
 type Listing = Extract<WorkbenchResult, { kind: "files" | "directories" }>;
 type Problem = { step: "read" | "open"; code: string };

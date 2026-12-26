@@ -1,4 +1,4 @@
-/** Single-line workflow controls; detailed activity only mounts on request. */
+/** Compact workflow controls; detailed activity only mounts on request. */
 import {
   type CSSProperties,
   type MouseEvent,
@@ -42,7 +42,10 @@ import {
   peekTarget,
   subagentMembers,
 } from "./execution-deck-helpers";
-import { WorkflowStages } from "./workflow/WorkflowLine";
+import { Deviations } from "./WorkflowEvidence";
+import { CadencePulse } from "./workflow/CadencePulse";
+import { RunTimeline } from "./workflow/RunTimeline";
+import { WorkflowOutcome, WorkflowStages } from "./workflow/WorkflowLine";
 import {
   WorkflowRecord,
   type WorkflowRecordAccess,
@@ -297,7 +300,14 @@ function DeckDetails({
     }
     return { byRun, completed, running };
   }, [members]);
-  const success = !running && runs.every((run) => run.status === "completed");
+  const success =
+    !running &&
+    runs.every(
+      (run) =>
+        run.status === "completed" &&
+        !run.deviations?.length &&
+        run.delivery?.integration.status !== "branch",
+    );
   return (
     <section
       className="deck-details"
@@ -343,8 +353,13 @@ function DeckDetails({
                 {tx(workflowLive(run) ? workflowActivity(run) : run.status)}
               </span>
             </div>
-            {run.notice && <p className="deck-notice">{tx(run.notice)}</p>}
+            {workflowLive(run) && run.notice && (
+              <p className="deck-notice">{tx(run.notice)}</p>
+            )}
             <WorkflowStages run={run} />
+            {!!run.deviations?.length && <Deviations run={run} />}
+            {!workflowLive(run) && <WorkflowOutcome run={run} />}
+            <RunTimeline run={run} />
             {!!run.tasks?.length && (
               <ol className="deck-plan" aria-label={t("Task list")}>
                 {run.tasks.map((task) => (
@@ -357,6 +372,11 @@ function DeckDetails({
                   </li>
                 ))}
               </ol>
+            )}
+            {!!agents?.length && (
+              <h4 className="workflow-line-heading">
+                {t("Subagents in this run")}
+              </h4>
             )}
             {agents?.map((member) => {
               const { key, step, label, model, activity, context } = member;
@@ -378,9 +398,8 @@ function DeckDetails({
                     }
                   >
                     <MemberIcon member={member} />
-                    <span className="deck-row-name">
+                    <span className="deck-row-name" title={model}>
                       <strong>{label}</strong>
-                      {model && <span>{model}</span>}
                     </span>
                     <span className="deck-row-info">
                       <span>{activity}</span>
@@ -389,21 +408,15 @@ function DeckDetails({
                           {step.text.slice(0, 180)}
                         </span>
                       )}
-                      {context && (
-                        <span>
-                          {context}{" "}
-                          <b className="deck-usage">{member.percent}%</b>
-                        </span>
-                      )}
                     </span>
                     <span className="deck-row-stats">
+                      {context && (
+                        <span className="deck-usage" title={context}>
+                          {member.percent}%
+                        </span>
+                      )}
                       {start != null && end != null && (
                         <time>{formatElapsed(end - start)}</time>
-                      )}
-                      {step.live && (
-                        <span>
-                          {t("Tools")} {step.live.toolCount}
-                        </span>
                       )}
                     </span>
                   </button>
@@ -535,12 +548,34 @@ function DeckBar({
     viewingAgent &&
     primary.steps.find((step) => step.id === viewingAgent.stepId)?.live;
   const single = runs.length === 1;
-  const live = runs.some(workflowLive);
-  const issues = members.reduce((n, member) => n + Number(member.issue), 0);
+  let issues = 0;
+  let running = 0;
+  let current: DeckMember | undefined;
+  for (const member of members) {
+    if (member.issue) issues++;
+    if (member.step.status !== "running") continue;
+    running++;
+    if (!viewingAgent || member.step.id === viewingAgent.stepId)
+      current = member;
+  }
+  const lead = runs.find(workflowLive) ?? primary;
+  const live = workflowLive(lead);
+  const phase = tx(live ? workflowActivity(lead) : lead.status);
+  const activity =
+    running > 1 && !viewingAgent
+      ? t("{count} running", { count: running })
+      : current &&
+          (current.step.live?.currentTarget ||
+            current.step.live?.currentTool ||
+            current.retrying)
+        ? current.activity
+        : undefined;
   const title = single
-    ? primary.goal || tx(live ? workflowActivity(primary) : primary.status)
+    ? primary.goal || phase
     : live
-      ? t("{count} active runs", { count: runs.length })
+      ? t("{count} active runs", {
+          count: runs.reduce((sum, run) => sum + Number(workflowLive(run)), 0),
+        })
       : t("Workflow progress");
   const toggleLabel = expanded
     ? t("Hide workflow progress")
@@ -555,11 +590,20 @@ function DeckBar({
   }, [setOpened]);
   useEffect(() => {
     if (!expanded) return;
+    const dialogOpen = (target: EventTarget | null) =>
+      Boolean(
+        document.querySelector?.("dialog[open]") ||
+          (typeof Element !== "undefined" &&
+            target instanceof Element &&
+            target.closest("dialog[open]")),
+      );
     const outside = (event: Event) => {
+      if (dialogOpen(event.target)) return;
       if (!shell.current?.contains(event.target as Node)) setOpened([]);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
+      if (dialogOpen(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -590,25 +634,25 @@ function DeckBar({
       )}
       <div className="deck-shell" ref={shell}>
         <div className="deck-telemetry">
-          <span className="deck-pulse" aria-hidden="true">
-            {live ? (
-              <HalfRingSpinner />
-            ) : (
-              <span className={`agent-dot ${primary.status}`} />
-            )}
-          </span>
+          <CadencePulse run={lead} />
+          <div className="deck-summary">
+            <button
+              type="button"
+              className="ghost deck-goal"
+              title={live && activity ? `${title} · ${activity}` : title}
+              aria-label={`${toggleLabel} · ${title}`}
+              aria-expanded={expanded}
+              aria-controls={expanded ? panelId : undefined}
+              onClick={toggle}
+            >
+              <span>{title}</span>
+            </button>
+            <span className="deck-activity">
+              {single && <span>{phase}</span>}
+              {live && activity && <span>{activity}</span>}
+            </span>
+          </div>
           {single && <DeckClock run={primary} />}
-          <button
-            type="button"
-            className="ghost deck-goal"
-            title={title}
-            aria-label={`${toggleLabel} · ${title}`}
-            aria-expanded={expanded}
-            aria-controls={expanded ? panelId : undefined}
-            onClick={toggle}
-          >
-            <span>{title}</span>
-          </button>
           {members.length > 0 && (
             <div className="deck-shortcuts">
               {members.slice(0, SHORTCUTS).map((member) => {

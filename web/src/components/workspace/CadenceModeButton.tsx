@@ -21,7 +21,7 @@ const classes = {
   off: "off",
 } as const;
 
-/** Toggling selects the mode for the next Send without sending immediately. */
+/** Only a change of selection stages an intent. Send commits it to the conversation. */
 export function CadenceModeButton({
   disabled,
   onClick,
@@ -55,24 +55,43 @@ export function CadenceModeButton({
     return () => clearTimeout(timer);
   }, [transition]);
 
-  const label =
-    state === "unknown" ? t("Cadence state unavailable") : "Cadence";
+  const unavailable = state === "unknown";
+  const reason = unavailable
+    ? t("Cadence state unavailable")
+    : disabled
+      ? disabledReason
+      : undefined;
+  const chatHint = facts.active
+    ? t("Leave Cadence on the next send.")
+    : t("Send a regular message without entering Cadence.");
+  const cadenceHint = t("Use Cadence from the next message until you exit.");
   return (
-    <button
-      type="button"
-      className={`mode-toggle ${classes[state]}`}
-      data-transition={transition ?? undefined}
-      aria-label={label}
-      aria-pressed={state === "unknown" ? undefined : pressed}
-      disabled={disabled || state === "unknown"}
-      title={(disabled && disabledReason) || label}
-      onClick={onClick}
-    >
-      <FiZap className="mode-toggle-icon" aria-hidden="true" />
-      <span className="mode-toggle-label">Cadence</span>
-      {state !== "unknown" && (
-        <span className="mode-switch" aria-hidden="true" />
-      )}
-    </button>
+    <fieldset className="composer-mode" aria-label={t("Mode for next send")}>
+      <button
+        type="button"
+        className="mode-chat"
+        aria-pressed={unavailable ? undefined : !pressed}
+        disabled={disabled || unavailable}
+        title={reason ?? chatHint}
+        aria-description={reason ?? chatHint}
+        onClick={pressed ? onClick : undefined}
+      >
+        {t("Chat")}
+      </button>
+      <button
+        type="button"
+        className={`mode-toggle ${classes[state]}`}
+        data-transition={transition ?? undefined}
+        aria-label={unavailable ? reason : "Cadence"}
+        aria-pressed={unavailable ? undefined : pressed}
+        disabled={disabled || unavailable}
+        title={reason ?? cadenceHint}
+        aria-description={reason ?? cadenceHint}
+        onClick={!pressed && !unavailable ? onClick : undefined}
+      >
+        <FiZap className="mode-toggle-icon" aria-hidden="true" />
+        <span className="mode-toggle-label">Cadence</span>
+      </button>
+    </fieldset>
   );
 }

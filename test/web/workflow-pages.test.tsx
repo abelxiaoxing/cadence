@@ -122,6 +122,7 @@ it("browsing archived steps keeps polling current run status and does not expose
   expect(html).not.toContain("Old notice");
   expect(html).not.toContain("Cancel workflow");
   expect(html).not.toContain("Latest workflow steps");
+  expect(html).not.toContain(">Refresh</button>");
   expect(html).toContain("Git delivery");
   expect(html).not.toContain(fixture.current.delivery.worktreeRoot);
   expect(html).toContain("refs/heads/feature");

@@ -21,6 +21,7 @@ import {
   expectWorkspaceReadingSizes,
   GRAPHIC,
   over,
+  type Rgba,
   ruleColor,
   ruleValue,
   SHEETS,
@@ -96,6 +97,7 @@ it("keeps design choices on their own row above the capsule, wrapped and scrolla
   expect(declaration(dock, "display")).toBe("grid");
   expect(declaration(dock, "grid-template-columns")).toBe("minmax(0, 1fr)");
   expect(declaration(dock, "box-shadow")).toBe("none");
+  expect(declarations.has(`${selectorKey(dock)} { max-height }`)).toBe(false);
   expect(declaration(`${dock}::before`, "grid-row")).toBe("2");
   const card = ".design-card[data-choices]";
   expect(declaration(card, "border")).toMatch(/^1px solid var\(--border/);
@@ -372,6 +374,20 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
         contrast(color("--accent", scheme), surface),
       ).toBeGreaterThanOrEqual(GRAPHIC);
   });
+  it("keeps New conversation readable on subtle sidebar glass at rest and on hover", () => {
+    const panel = over(color("--glass-surface", scheme), color("--bg", scheme));
+    for (const [selector, property] of [
+      [".new-conversation", "background"],
+      [".new-conversation:hover:not(:disabled)", "background-color"],
+    ]) {
+      const face = over(ruleColor(selector, property, scheme), panel);
+      expect(
+        contrast(ruleColor(selector, "color", scheme), face),
+      ).toBeGreaterThanOrEqual(AA);
+      expect(contrast(face, panel)).toBeLessThan(1.5);
+    }
+  });
+
   it("keeps agent labels, models and high usage readable across the context fill and hover", () => {
     const base = ".execution-deck [data-tone]";
     const hover = `${base}:is(:hover, :focus-within, [aria-current])`;
@@ -391,23 +407,22 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(declaration(base, "background-color")).toBe(
       "color-mix(in srgb, var(--tone) var(--wash), transparent)",
     );
-    // Hover adds a solid inset stroke, without covering the fill or the model.
+    // Keep the outer border legible without covering the fill or the model.
     expect(declaration(".deck-row-open:hover", "background")).toBe(
       "transparent",
     );
     expect(declaration(hover, "border-color")).toBe("var(--tone)");
-    expect(declaration(hover, "box-shadow")).toContain(
-      "inset 0 0 0 1px var(--tone)",
-    );
     for (const prop of ["background", "background-color", "color"])
       expect(declarations.has(`${selectorKey(hover)} { ${prop} }`)).toBe(false);
     for (const label of [
       ".deck-shortcut[data-tone]",
+      ".deck-row-open > svg",
       ".deck-row-info > :first-child",
       ".deck-usage",
       ".deck-reason",
     ])
       expect(declaration(label, "color")).toBe("var(--tone)");
+    expect(declaration(`${base} .agent-dot`, "background")).toBe("var(--tone)");
     const high = ruleColor(
       "[data-high-usage] :is(.deck-percent, .deck-usage)",
       "color",
@@ -443,6 +458,26 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
       }
     }
   });
+  it("keeps sidebar agent states distinct and names stronger than metadata on selected rows", () => {
+    const dock = ruleColor(".agent-dock", "background", scheme);
+    const selected = ruleColor(".agent-dock-row.active", "background", scheme);
+    const name = ruleColor(".agent-dock-label strong", "color", scheme);
+    const meta = ruleColor(".agent-dock-label small", "color", scheme);
+    for (const face of [dock, over(selected, dock)]) {
+      expect(contrast(meta, face)).toBeGreaterThanOrEqual(AA);
+      expect(contrast(name, face)).toBeGreaterThan(contrast(meta, face));
+      for (const state of [
+        "",
+        ".running",
+        ".completed",
+        ".blocked",
+        ".failed",
+      ]) {
+        const dot = ruleColor(`.agent-dot${state}`, "background", scheme);
+        expect(contrast(dot, face), state).toBeGreaterThanOrEqual(GRAPHIC);
+      }
+    }
+  });
   it("keeps both Stop glyphs distinct on tinted glass at rest and on hover", () => {
     const canvas = color("--bg", scheme);
     const capsule = over(
@@ -462,7 +497,15 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     for (const [button, surfaces] of [
       [
         ".composer-toolbar > .danger",
-        [capsule, over(color("--grain", scheme), capsule), fallback],
+        [
+          capsule,
+          over(color("--grain", scheme), capsule),
+          over(
+            ruleColor(".composer-dock::before", "background", scheme),
+            color("--text", scheme),
+          ),
+          fallback,
+        ],
       ],
       [".readonly-composer-stop", [agent]],
     ] as const) {
@@ -486,11 +529,29 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
           ).toBeGreaterThanOrEqual(GRAPHIC);
     }
   });
-  it("reserves the cobalt Send face for an enabled action", () => {
+  it("keeps inactive Send and Stop recognizable without an active fill", () => {
+    const fill = ruleColor(
+      ".composer-toolbar > .primary:enabled",
+      "background",
+      scheme,
+    );
+    for (const button of [
+      ".composer-toolbar > .primary:disabled",
+      ".composer-toolbar > .danger:disabled",
+      ".readonly-composer-stop:disabled",
+    ]) {
+      const face = ruleColor(button, "background", scheme);
+      expect(face).not.toEqual(fill);
+      expect(declaration(button, "opacity")).toBe("1");
+      expect(
+        contrast(ruleColor(button, "color", scheme), face),
+      ).toBeGreaterThanOrEqual(GRAPHIC);
+    }
+  });
+  it("keeps the enabled Send arrow and its filled target distinct at rest and on hover", () => {
     const idle = ".composer-toolbar > .primary:disabled";
     const send = ".composer-toolbar > .primary:enabled";
     const fill = ruleColor(send, "background", scheme);
-    expect(ruleColor(idle, "background", scheme)).not.toEqual(fill);
     expect(declaration(idle, "box-shadow")).toBe("none");
     const mix =
       /^color-mix\(in srgb, var\(--action-fill\) ([\d.]+)%, black\)$/.exec(
@@ -500,10 +561,16 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(amount).toBeLessThan(1);
     const hover = over([fill[0], fill[1], fill[2], amount], [0, 0, 0, 1]);
     // Send is an arrow, not a text label. Measure its glyph on both faces.
-    for (const face of [fill, hover])
+    const capsule = over(
+      ruleColor(".composer-dock::before", "background", scheme),
+      color("--bg", scheme),
+    );
+    for (const face of [fill, hover]) {
+      expect(contrast(face, capsule)).toBeGreaterThanOrEqual(GRAPHIC);
       expect(
         contrast(ruleColor(send, "color", scheme), face),
       ).toBeGreaterThanOrEqual(GRAPHIC);
+    }
   });
   it("separates folder and file strokes while keeping both visible on glass", () => {
     const wing = over(color("--glass-surface", scheme), color("--bg", scheme));
@@ -564,21 +631,26 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(
       contrast(ruleColor(".mode-toggle.off", "color", scheme), capsule),
     ).toBeGreaterThanOrEqual(AA);
-    const litFace = ruleColor(".mode-toggle.on", "background", scheme);
-    expect(
-      contrast(ruleColor(".mode-toggle.on", "color", scheme), litFace),
-    ).toBeGreaterThanOrEqual(AA);
-    expect(contrast(litFace, capsule)).toBeGreaterThanOrEqual(GRAPHIC);
+    const selectorFace = ruleColor(".composer-mode", "background", scheme);
+    for (const choice of [
+      '.mode-chat[aria-pressed="true"]',
+      ".mode-toggle.on",
+    ]) {
+      const face = over(ruleColor(choice, "background", scheme), selectorFace);
+      expect(
+        contrast(ruleColor(choice, "color", scheme), face),
+      ).toBeGreaterThanOrEqual(AA);
+      expect(contrast(color("--focus", scheme), face)).toBeGreaterThanOrEqual(
+        GRAPHIC,
+      );
+    }
     expect(declaration(".mode-toggle.on .mode-toggle-icon", "fill")).toBe(
       "currentColor",
     );
     expect(
-      declaration(".mode-toggle.on .mode-switch::after", "background"),
-    ).toBe("var(--on-accent)");
-    expect(
-      declaration(".mode-toggle.on .mode-switch::after", "transform"),
-    ).toBe("translateX(10px)");
-    // Binary lit/dim presentation: pending states inherit .on / .off cleanly without dashed overrides.
+      declaration(".composer-mode button:focus-visible", "outline"),
+    ).toContain("var(--focus)");
+    // Pending states use the same selection as their committed counterparts.
     for (const obsolete of [
       ".mode-toggle.on.armed { border }",
       ".mode-toggle.on.armed { background }",
@@ -664,11 +736,18 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     // later shorthand in either compact sheet can erase just part of the tier.
     const compactWing =
       /^@media \(max-width: (?:768|900)px\) \/ \.(?:panel-drawer|drawer-left|drawer-right)\S* \{/;
+    const unscopedWingOverride =
+      /^\.(?:panel-drawer\.drawer-(?:left|right)|drawer-(?:left|right)) \{/;
     for (const key of declarations.keys())
-      if (compactWing.test(key))
+      if (compactWing.test(key) || unscopedWingOverride.test(key))
         expect(key).not.toMatch(
           /\{ (background[^ ]*|backdrop-filter|border[^ ]*|box-shadow) \}$/,
         );
+    const desktopLeft = "@media (min-width: 901px) / .panel-drawer.drawer-left";
+    expect(declaration(desktopLeft, "border")).toBe("0");
+    expect(declaration(desktopLeft, "border-radius")).toBe("10px");
+    expect(declaration(desktopLeft, "background-image")).toBe("none");
+    expect(declaration(desktopLeft, "box-shadow")).toBe("none");
     // Compact drawers stay flex containers (never reverted to display: block).
     expect(declaration(wing, "display")).toBe("flex");
     expect(
@@ -992,11 +1071,74 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(declaration(link, "overflow-wrap")).toBe("anywhere");
     expect(declaration(link, "text-decoration")).toBe("underline");
     const bg = ruleColor("body", "background", scheme);
-    const mark = over(ruleColor(".qn-bar", "background", scheme), bg);
-    expect(contrast(mark, bg)).toBeGreaterThanOrEqual(GRAPHIC);
+    const rail = ".chat-messages-wrap > nav.qn-rail";
+    const mix =
+      /^color-mix\(in srgb, var\((--[\w-]+)\) ([\d.]+)%, transparent\)$/.exec(
+        declaration(`${rail} / &::before`, "background"),
+      );
+    if (!mix) throw new Error("Unknown question track tint");
+    const [r, g, b] = color(mix[1], scheme);
+    const track = over([r, g, b, Number(mix[2]) / 100], bg);
+    const opacity = Number(declaration(`${rail} / .qn-bar`, "opacity"));
+    for (const selector of [
+      ".qn-bar",
+      ".qn-bar.active",
+      '.qn-bar[aria-busy="true"]',
+    ]) {
+      const [r, g, b] = ruleColor(selector, "background", scheme);
+      const mark = over([r, g, b, opacity], track);
+      expect(contrast(mark, track), selector).toBeGreaterThanOrEqual(GRAPHIC);
+    }
     expect(
       contrast(ruleColor(link, "color", scheme), bg),
     ).toBeGreaterThanOrEqual(AA);
+  });
+  it("keeps timeline lanes visible through the pulse and chip text readable", () => {
+    const ruler = ruleColor(".rtr-ruler", "background", scheme);
+    const track = ruleColor(".rtr-track", "background", scheme);
+    const chip = ruleColor(".rtr-chip", "background", scheme);
+    const pulse = Number(declaration("@keyframes rtr-blink / 50%", "opacity"));
+    const bars = [".rtr-tlbody .vis-item", ".rtr-blk"];
+    // vis-timeline and the fallback ruler paint on different tracks. Even
+    // running spans must stay visible at the dimmest frame of the pulse.
+    const checkBar = (name: string, [r, g, b]: Rgba) => {
+      for (const face of [ruler, track])
+        expect(
+          contrast(over([r, g, b, pulse], face), face),
+          name,
+        ).toBeGreaterThanOrEqual(GRAPHIC);
+    };
+    for (const bar of bars) {
+      for (const lane of [
+        "lane-input",
+        "lane-model",
+        "lane-tools",
+        "st-error",
+      ]) {
+        const selector = `${bar}.${lane}`;
+        checkBar(selector, ruleColor(selector, "background", scheme));
+      }
+      expect(declaration(`${bar}.rtr-tc`, "background")).toBe("var(--tl-tool)");
+    }
+    expect(declaration(".rtr-chip.rtr-tc", "color")).toBe("var(--tl-tool)");
+    for (const name of TOKENS.keys()) {
+      if (!name.startsWith("--tl-")) continue;
+      const ink = color(name, scheme);
+      checkBar(name, ink);
+      expect(contrast(ink, chip), name).toBeGreaterThanOrEqual(AA);
+    }
+    expect(
+      contrast(ruleColor(".rtr-row.err .rtr-chip", "color", scheme), chip),
+    ).toBeGreaterThanOrEqual(AA);
+    for (const label of [
+      ".rtr-tlbody .vis-labelset .vis-label",
+      ".rtr-tlbody .vis-time-axis .vis-text",
+      ".rtr-lane .ln",
+    ])
+      expect(
+        contrast(ruleColor(label, "color", scheme), ruler),
+        label,
+      ).toBeGreaterThanOrEqual(AA);
   });
   it("keeps the shared Markdown link readable on plan and preview materials", () => {
     const link = ruleColor(":is(.msg-text, .md) a[href]", "color", scheme);
@@ -1084,29 +1226,13 @@ it.each(["dark", "light"] as const)(
         expect(contrast(c(name), surface), name).toBeGreaterThanOrEqual(AA);
       expect(contrast(c("focus"), surface)).toBeGreaterThanOrEqual(GRAPHIC);
     }
-    for (const [name] of TOKENS)
-      if (name.startsWith("--tl-"))
-        expect(
-          contrast(color(name, scheme), c("bg-elev2")),
-          name,
-        ).toBeGreaterThanOrEqual(AA);
   },
 );
 
 // The same contract over the built bundle's cadence.css lives in
 // theme-shipped.test.tsx, which needs web/dist and runs after "web build".
 it("workspace sheets: workspace reading sizes reach component, compact and inherited text", () =>
-  expectWorkspaceReadingSizes(
-    [
-      ...SHEETS,
-      ...[
-        "trace-row",
-        "trace-groups",
-        "history-activity",
-        "conversation-entry",
-      ].map((name) => source(`components/workspace/${name}.css`)),
-    ].join("\n"),
-  ));
+  expectWorkspaceReadingSizes(SHEETS.join("\n")));
 
 it("sizes the shared user and streaming reply Markdown root, plain sends and their bylines", () => {
   for (const selector of [
@@ -1114,7 +1240,9 @@ it("sizes the shared user and streaming reply Markdown root, plain sends and the
     ".chat-attempt-text",
   ])
     expect(ruleValue(selector, "font-size"), selector).toBe("16px");
-  expect(ruleValue(".chat-turn", "max-width")).toBe("800px");
+  expect(ruleValue(".chat-turn", "max-width")).toBe("1100px");
+  expect(ruleValue(".chat-turn > .msg", "max-width")).toBe("840px");
+  expect(declaration(".chat-turn > .msg", "margin-inline")).toBe("auto");
   for (const selector of [
     ".chat-turn .msg-time",
     ".chat-turn .msg-role",
@@ -1145,7 +1273,8 @@ it("sizes the shared user and streaming reply Markdown root, plain sends and the
 });
 
 it("applies the reading budget to shared Markdown prose, not all controls", () => {
-  expect(TOKENS.get("--reading-leading")).toBe("1.65");
+  expect(TOKENS.get("--reading-leading")).toBe("1.7");
+  expect(declaration(".chat-turn:lang(zh)", "--reading-leading")).toBe("1.8");
   expect(declaration(".md :is(p, li, blockquote, td, th)", "line-height")).toBe(
     "var(--reading-leading)",
   );
@@ -1155,9 +1284,19 @@ it("sets the rings that stand in for a status word as inline boxes", () => {
   // An inline empty span has no box, so the ring would not be drawn.
   for (const selector of [
     ".chat-workspace > .conversation-header .ep-state > .working-spin",
+    ".topbar-title > .conversation-header .ep-state > .working-spin",
     ".model-trigger-text > .working-spin",
   ])
     expect(declaration(selector, "display"), selector).toBe("inline-block");
+  for (const selector of [
+    ".chat-workspace > .conversation-header .ep-state",
+    ".topbar-title > .conversation-header .ep-state",
+  ]) {
+    expect(declaration(selector, "max-width"), selector).toBe("none");
+    expect(declaration(selector, "font-size"), selector).toBe(
+      "var(--workspace-meta-size)",
+    );
+  }
   // The ring itself is the shell's, shared with the reply's placeholder.
   for (const [property, value] of [
     ["width", "8px"],
@@ -1181,17 +1320,14 @@ it.each([".chat-attempt-text", ".thinking-body"])(
 it("defines each scheme-dependent colour once, as a light-dark() pair", () => {
   // A parser that silently matched nothing would pass every check above.
   expect(TOKENS.size).toBeGreaterThan(100);
-  expect(color("--bg", "light")).toEqual([247, 248, 250, 1]);
-  expect(color("--bg", "dark")).toEqual([11, 12, 14, 1]);
-  expect(color("--glass-surface", "light")).toEqual([255, 255, 255, 0.88]);
+  expect(color("--bg", "light")).toEqual([229, 240, 231, 1]);
+  expect(color("--bg", "dark")).toEqual([16, 17, 20, 1]);
+  expect(color("--glass-surface", "light")).toEqual([235, 245, 237, 0.88]);
   expect(color("--glass-surface", "dark")).toEqual([19, 20, 24, 0.92]);
   const [tokens, ...rest] = SHEETS;
-  expect(tokens).toContain("color-scheme: light dark;");
+  expect(tokens).toMatch(/:root \{\n {2}color-scheme: dark;/);
   expect(tokens).toMatch(
     /:root\[data-theme="light"\] \{\n {2}color-scheme: light;/,
-  );
-  expect(tokens).toMatch(
-    /:root\[data-theme="dark"\] \{\n {2}color-scheme: dark;/,
   );
   for (const sheet of rest) expect(sheet).not.toContain("color-scheme");
 });
@@ -1214,34 +1350,27 @@ describe("theme choice", () => {
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem: (key: string) => storage.delete(key),
     });
     vi.stubGlobal("document", { documentElement: { dataset } });
     return { storage, dataset };
   };
-  it("follows the system until a scheme is explicitly chosen", () => {
-    const { storage, dataset } = browser();
-    expect(preferredTheme()).toBe("system");
-    applyTheme(preferredTheme());
-    // No attribute: the stylesheet's own light-dark() follows the system.
-    expect(dataset).toEqual({});
-    expect(currentTheme()).toBe("system");
-    expect(storage.size).toBe(0);
-    chooseTheme("light");
-    expect(dataset.theme).toBe("light");
-    expect(storage.get(THEME_STORAGE_KEY)).toBe("light");
-    expect(preferredTheme()).toBe("light");
-    expect(currentTheme()).toBe("light");
-    chooseTheme("system");
-    expect(dataset).toEqual({});
-    expect(storage.size).toBe(0);
-  });
-  it("ignores an unknown saved value and steps system, light, dark", () => {
-    browser("sepia");
-    expect(preferredTheme()).toBe("system");
-    expect(nextTheme("system")).toBe("light");
-    expect(nextTheme("light")).toBe("dark");
-    expect(nextTheme("dark")).toBe("system");
+  it.each([undefined, "system", "midnight", "graphite", "sepia"])(
+    "uses Obsidian without rewriting stored preference %s",
+    (saved) => {
+      const { storage, dataset } = browser(saved);
+      applyTheme(preferredTheme());
+      expect(dataset.theme).toBe("dark");
+      expect(currentTheme()).toBe("dark");
+      expect(storage.get(THEME_STORAGE_KEY)).toBe(saved);
+    },
+  );
+  it("toggles and remembers Soft Mint and Obsidian", () => {
+    browser();
+    for (const expected of ["light", "dark"]) {
+      chooseTheme(nextTheme(currentTheme()));
+      expect(currentTheme()).toBe(expected);
+      expect(preferredTheme()).toBe(expected);
+    }
   });
   it("keeps an applied choice when storage is blocked or absent", () => {
     const dataset: Record<string, string> = {};
@@ -1252,53 +1381,49 @@ describe("theme choice", () => {
       setItem: () => {
         throw new Error("blocked");
       },
-      removeItem: () => {
-        throw new Error("blocked");
-      },
     });
     vi.stubGlobal("document", { documentElement: { dataset } });
-    expect(preferredTheme()).toBe("system");
-    chooseTheme("dark");
-    expect(currentTheme()).toBe("dark");
+    expect(preferredTheme()).toBe("dark");
+    chooseTheme("light");
+    expect(currentTheme()).toBe("light");
     vi.unstubAllGlobals();
     // Server rendering has no document: nothing to apply, nothing thrown.
-    expect(currentTheme()).toBe("system");
+    expect(currentTheme()).toBe("dark");
     expect(() => applyTheme("light")).not.toThrow();
   });
-  it("syncs theme-color meta tags when switching between system, light and dark", () => {
-    const lightMeta = {
-      media: "(prefers-color-scheme: light)",
-      content: "#f7f9fc",
-      dataset: {} as Record<string, string>,
-      removeAttribute(name: string) {
-        if (name === "media") this.media = "";
-      },
-    };
-    const darkMeta = {
-      media: "(prefers-color-scheme: dark)",
-      content: "#080a0f",
-      dataset: {} as Record<string, string>,
-      removeAttribute(name: string) {
-        if (name === "media") this.media = "";
-      },
-    };
-    const dataset: Record<string, string> = {};
+  it("matches the CSS canvas at launch and when switching themes", () => {
+    const html = source("../index.html");
+    const canvas = (scheme: "light" | "dark") =>
+      `#${color("--bg-canvas", scheme)
+        .slice(0, 3)
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("")}`;
+    const light = canvas("light");
+    const dark = canvas("dark");
+    const manifest = JSON.parse(source("pwa/app.webmanifest"));
+    expect(manifest.background_color).toBe(dark);
+    expect(manifest.theme_color).toBe(dark);
+    expect(html).toContain(`name="theme-color" content="${dark}"`);
+    const icon = source("pwa/icon.svg");
+    expect(icon).toContain(`stop-color="${dark}"`);
+    expect(icon).not.toContain("#0b0c0e");
+    const authPage = source("../../src/service/auth-page.ts");
+    expect(authPage).toContain(`--page: light-dark(${light}, ${dark});`);
+    expect(authPage).toContain(
+      `media="(prefers-color-scheme: light)" content="${light}"`,
+    );
+    expect(authPage).toContain(
+      `media="(prefers-color-scheme: dark)" content="${dark}"`,
+    );
+    const meta = { content: dark };
     vi.stubGlobal("document", {
-      documentElement: { dataset },
-      querySelectorAll: () => [lightMeta, darkMeta],
+      documentElement: { dataset: {} },
+      querySelector: () => meta,
     });
-    applyTheme("dark");
-    expect(lightMeta.media).toBe("");
-    expect(lightMeta.content).toBe("#080a0f");
-    expect(darkMeta.content).toBe("#080a0f");
     applyTheme("light");
-    expect(lightMeta.content).toBe("#f7f9fc");
-    expect(darkMeta.content).toBe("#f7f9fc");
-    applyTheme("system");
-    expect(lightMeta.media).toBe("(prefers-color-scheme: light)");
-    expect(darkMeta.media).toBe("(prefers-color-scheme: dark)");
-    expect(lightMeta.content).toBe("#f7f9fc");
-    expect(darkMeta.content).toBe("#080a0f");
+    expect(meta.content).toBe(light);
+    applyTheme("dark");
+    expect(meta.content).toBe(dark);
   });
 });
 
@@ -1317,4 +1442,58 @@ it("keeps decision cards scrollable and sizes workflow controls for touch", () =
     ".workflow-line-stop",
   ])
     expect(declaration(key, "min-height")).toBe("44px");
+});
+
+it("uses distinct settle keyframes when toggling the compact composer island", () => {
+  const motion = "@media (prefers-reduced-motion: no-preference) / ";
+  const compactAnim = declaration(
+    `${motion}.composer-dock:has(.chat-composer[data-compact])`,
+    "animation",
+  );
+  const openAnim = declaration(
+    `${motion}.composer-dock:has(.chat-composer:not([data-compact]))`,
+    "animation",
+  );
+  const compactName = compactAnim.split(" ")[0];
+  const openName = openAnim.split(" ")[0];
+  expect(compactName).toBe("island-settle-compact");
+  expect(openName).toBe("island-settle-open");
+  expect(compactName).not.toBe(openName);
+  expect(declaration(`@keyframes ${compactName} / from`, "opacity")).toBe(
+    "0.75",
+  );
+  expect(declaration(`@keyframes ${openName} / from`, "opacity")).toBe("0.75");
+});
+
+it("scopes mobile keyboard-open composer margin to folder setup so the floating island never stacks margins", () => {
+  const compact = "@media (max-width: 900px) / ";
+  expect(declaration(".composer-island > .composer-dock", "margin")).toBe("0");
+  expect(
+    declarations.has(`${selectorKey(`${compact}.composer-dock`)} { margin }`),
+  ).toBe(false);
+  expect(
+    declarations.has(
+      `${selectorKey(`${compact}.composer-dock`)} { margin-bottom }`,
+    ),
+  ).toBe(false);
+  expect(
+    declarations.has(
+      `${selectorKey(`${compact}:root[data-keyboard-open="true"] .composer-dock`)} { margin-bottom }`,
+    ),
+  ).toBe(false);
+  expect(
+    declaration(`${compact}.folder-setup > .composer-dock`, "margin"),
+  ).toBe("0 8px max(6px, env(safe-area-inset-bottom))");
+  expect(
+    declaration(
+      `${compact}:root[data-keyboard-open="true"] .folder-setup > .composer-dock`,
+      "margin-bottom",
+    ),
+  ).toBe("4px");
+  expect(
+    declaration(
+      `${compact}:root[data-keyboard-open="true"] .chat-workspace`,
+      "--island-bottom",
+    ),
+  ).toBe("4px");
 });

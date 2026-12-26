@@ -5,15 +5,16 @@ import type { ChatSummary } from "../../../../../src/service/contracts/workbench
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import { unsettled } from "../../../client/conversation-reader";
 import { useT } from "../../../i18n/locale";
-import { groupByTime, matchesFilter } from "../../../navigation/time-groups";
-import type { ActiveRuns } from "../../../types";
 import {
-  type ActivityListProps,
   activityKey,
   groupProjectActivity,
-} from "../ActivityList";
+} from "../../../navigation/project-activity";
+import { groupByTime, matchesFilter } from "../../../navigation/time-groups";
+import type { ActiveRuns } from "../../../types";
+import type { ActivityListProps } from "../ActivityList";
 
 export function useSidebarProjection({
+  favorites,
   signInRequired,
   awaitingHistory,
   executionStopped,
@@ -37,6 +38,7 @@ export function useSidebarProjection({
   filter,
   legacy,
 }: {
+  favorites: ReadonlySet<string>;
   signInRequired: boolean;
   awaitingHistory: boolean;
   executionStopped: boolean;
@@ -193,9 +195,13 @@ export function useSidebarProjection({
       t("Conversation {id}", { id });
     return matchesFilter(title, filter);
   });
-  const shownChats = pastChats.filter((chat) =>
-    matchesFilter(chat.title, filter),
-  );
+  const favoriteChats: ChatSummary[] = [];
+  const shownChats: ChatSummary[] = [];
+  for (const chat of pastChats) {
+    if (!matchesFilter(chat.title, filter)) continue;
+    if (favorites.has(chat.id)) favoriteChats.push(chat);
+    else shownChats.push(chat);
+  }
   const timeGroups = groupByTime(shownChats, (chat) => chat.updatedAt);
   const todayChats = timeGroups.find((g) => g.key === "today")?.items ?? [];
   const yesterdayChats =
@@ -265,6 +271,7 @@ export function useSidebarProjection({
     pastChats,
     shownPinned,
     shownChats,
+    favoriteChats,
     todayChats,
     yesterdayChats,
     earlierChats,

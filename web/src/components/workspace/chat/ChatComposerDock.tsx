@@ -17,6 +17,7 @@ import { ChatWelcome } from "../ChatWelcome";
 export interface ChatComposerDockProps {
   t: Translator["t"];
   centerEntry: boolean;
+  leaving?: boolean;
   mobile: boolean;
   hidden: boolean;
   nextCadence: boolean;
@@ -32,6 +33,7 @@ export interface ChatComposerDockProps {
   pending: string;
   onJumpToAnchor?(): void;
   onReleaseAnchor(): void;
+  deck?: ReactNode;
   designCard?: ReactNode;
   git?: WorkspaceGit;
   costUsd?: number;
@@ -41,6 +43,7 @@ export interface ChatComposerDockProps {
 export function ChatComposerDock({
   t,
   centerEntry,
+  leaving,
   mobile,
   hidden,
   nextCadence,
@@ -56,6 +59,7 @@ export function ChatComposerDock({
   pending,
   onJumpToAnchor,
   onReleaseAnchor,
+  deck,
   designCard,
   git,
   costUsd,
@@ -110,7 +114,7 @@ export function ChatComposerDock({
 
   return (
     <>
-      {centerEntry && (
+      {(centerEntry || (leaving && !mobile && !hidden)) && (
         <ChatWelcome
           prism={
             !mobile ? { active: !hidden, cadence: nextCadence } : undefined
@@ -142,25 +146,28 @@ export function ChatComposerDock({
           )}
         </ChatWelcome>
       )}
-      <div className="composer-dock" ref={dockRef}>
-        {designCard}
-        <ChatComposer
-          {...composerProps}
-          anchor={strip}
-          workspace={
-            mobile
-              ? undefined
-              : {
-                  folderName: folderLabel?.name ?? workingFolder,
-                  folderPrefix: folderLabel?.prefix,
-                  folderSeparator: folderLabel?.separator,
-                  folderTitle: workingFolder,
-                  onOpenFolder,
-                  git,
-                  costUsd,
-                }
-          }
-        />
+      <div className="composer-island" ref={dockRef}>
+        {deck}
+        <div className="composer-dock">
+          {designCard}
+          <ChatComposer
+            {...composerProps}
+            anchor={strip}
+            workspace={
+              mobile
+                ? undefined
+                : {
+                    folderName: folderLabel?.name ?? workingFolder,
+                    folderPrefix: folderLabel?.prefix,
+                    folderSeparator: folderLabel?.separator,
+                    folderTitle: workingFolder,
+                    onOpenFolder,
+                    git,
+                    costUsd,
+                  }
+            }
+          />
+        </div>
       </div>
     </>
   );

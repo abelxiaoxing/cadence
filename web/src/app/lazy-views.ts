@@ -29,11 +29,6 @@ export const LazyInspectorPanel = lazyComponent(() =>
   ),
 );
 
-export const LazyCommandPalette = lazyComponent(() =>
-  import("../components/workspace/CommandPalette").then(
-    (m) => m.CommandPalette,
-  ),
-);
 export const LazyFilePreviewLayer = lazyComponent(() =>
   import("../components/workspace/files/FilePreviewLayer").then(
     (m) => m.FilePreviewLayer,

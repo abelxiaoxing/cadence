@@ -11,7 +11,6 @@ import {
   FiSave,
   FiX,
 } from "react-icons/fi";
-import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import {
   fileErrorMessage,
   formatFileSize,
@@ -32,6 +31,7 @@ import {
 import { CopyButton } from "../../rich/CopyButton";
 import { Markdown } from "../../rich/Markdown";
 import { findAnchorTarget } from "../../rich/markdown-anchors";
+import { isComposingEvent } from "../../ui/keyboard";
 import {
   handleImageZoomKey,
   ImageZoomControls,

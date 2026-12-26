@@ -48,6 +48,8 @@ import {
   WorkflowRunState,
   WorkflowStepSummary,
 } from "../../web/src/components/workspace/WorkflowPanel";
+import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
+import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
 import { WorkflowOutcome } from "../../web/src/components/workspace/workflow/WorkflowLine";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import {
@@ -192,8 +194,7 @@ it("workflow-cancel rechecks the supplied attachment gate at dispatch, not just 
     },
   ]);
 });
-/** What the collapsed line's state pill says: its tooltip, then what it shows.
- * A live pill turns a spinner where the tooltip has only words. */
+/** The phase and age stay readable independently of the animated glyph. */
 function pill(html: string): [string, string] {
   const found =
     /<span class="workflow-line-meta ep-state [\w-]+" title="([^"]*)">([\s\S]*?)<\/span>(?=<svg)/.exec(
@@ -202,25 +203,24 @@ function pill(html: string): [string, string] {
   if (!found) throw Error("the line's state pill is missing");
   return [found[1], found[2]];
 }
-const SPIN = '<span class="working-spin" aria-hidden="true"></span>';
-it("a workflow is one line: its phase, a spinner and its age while live, never its step list", () => {
+it("a live workflow pairs the pulse with its phase and age, never its step list", () => {
   const live = run();
   const html = line(live);
   expect(html).toContain("Two independent outputs");
   expect(html).toContain('aria-label="Cancel workflow — request stop"');
-  // Phase · spinner · age: nothing else, in the pill or in its tooltip.
+  expect(html).toContain('class="cadence-pulse working" aria-hidden="true"');
+  expect(line(run({ phase: "planning" }))).toContain("cadence-pulse thinking");
+  expect(line(run({ status: "queued" }))).toContain("cadence-pulse queued");
   const [tip, shown] = pill(html);
   expect(tip).toMatch(/^implementing · \d+h \d+m$/u);
-  expect(shown).toBe(
-    tip.replace("implementing · ", `implementing · ${SPIN} · `),
-  );
+  expect(shown).toBe(tip);
   expect(html).not.toContain("a, b");
   expect(html).not.toContain("worktree-a");
   expect(html).not.toContain("Writing a.txt");
   expect(html).not.toContain("Timing and runtime");
   const [zhTip, zhShown] = pill(line(live, "zh"));
   expect(zhTip).toMatch(/^实施中 · \d+ 小时 \d+ 分$/u);
-  expect(zhShown).toBe(zhTip.replace("实施中 · ", `实施中 · ${SPIN} · `));
+  expect(zhShown).toBe(zhTip);
   expect(line(live, "zh")).toContain("停止");
   const research = run({
     phase: "research",
@@ -228,9 +228,7 @@ it("a workflow is one line: its phase, a spinner and its age while live, never i
   });
   const [researchTip, researchShown] = pill(line(research, "zh"));
   expect(researchTip).toMatch(/^调研中 · \d+ 小时 \d+ 分$/u);
-  expect(researchShown).toBe(
-    researchTip.replace("调研中 · ", `调研中 · ${SPIN} · `),
-  );
+  expect(researchShown).toBe(researchTip);
   expect(line(research, "zh")).not.toContain("research-1");
 });
 it("a settled line keeps its outcome, owner-clock duration and, when unsuccessful, the reason", () => {
@@ -363,7 +361,7 @@ it("assignments are counted from the run for the board and the dock; a live line
     superseded: 0,
   });
   // Side by side, serial, verifying or revised: the live line is always the
-  // same phase, spinner and age, whatever its assignments are doing.
+  // same phase and age, whatever its assignments are doing.
   const serial = run({
     tasks: [task("a", "running"), task("b", "queued", ["a"])],
     steps: [step("a", "implementation", "running")],
@@ -384,7 +382,7 @@ it("assignments are counted from the run for the board and the dock; a live line
   for (const r of [current, serial, verifying, revised]) {
     const [tip, shown] = pill(line(r));
     expect(tip).toMatch(/^(implementing|verifying) · \d+h \d+m$/u);
-    expect(shown).toBe(tip.replace(/^(\S+) · /u, `$1 · ${SPIN} · `));
+    expect(shown).toBe(tip);
     for (const html of [line(r), line(r, "zh")]) {
       expect(html).not.toMatch(/\d+ (running|queued|done|failed|superseded)/u);
       expect(html).not.toMatch(/\d+ 个/u);
@@ -769,6 +767,10 @@ it("an expanded live workflow shows its stages, current work and recent activity
   // The running step says how long it has been going (now - started = 60s).
   expect(html).toContain("Current activity");
   expect(html).toContain("implementation · a");
+  expect(html).toContain("Execution timeline");
+  expect(html).toMatch(
+    /implementation · schema<.*>40s<\/time>.*implementation · a</s,
+  );
   expect(html).toContain(">1m 0s</time>");
   expect(html).not.toContain("Recent activity");
   expect(html).toContain("Write schema");
@@ -776,6 +778,7 @@ it("an expanded live workflow shows its stages, current work and recent activity
   expect(html).toContain("Open subagent context");
   const zh = progress(live, now, "zh");
   expect(zh).toContain("当前进行");
+  expect(zh).toContain("执行时间线");
   expect(zh).not.toContain("最近动态");
   expect(zh).toContain("本地合并");
 });
@@ -828,6 +831,8 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
     "<code>9a94027ea14a0351c29deb872349614ad9bc7513</code>",
   );
   expect(html).toContain("1 named case(s) and repository checks passed");
+  expect(html).toContain("Recorded checks");
+  expect(html).toContain(">unit-1</code>");
   expect(html).toContain("Time elapsed");
   expect(html).toContain(">1m 12s</dd>");
   expect(html).not.toContain("Open workflow details");
@@ -836,6 +841,30 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
   expect(zh).toContain("1 项具名用例和仓库门禁已通过");
   expect(zh).toContain("已用时间");
 });
+it("counts only observed hunk lines and distinguishes a partial patch from a list of files", () => {
+  const patch = step(
+    "inspect",
+    "git",
+    "completed",
+    "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-old\n+new\n+other\n",
+  );
+  const delivery = run({
+    status: "completed",
+    phase: "finished",
+    steps: [patch],
+    changedFiles: ["a"],
+  });
+  const html = progress(delivery);
+  expect(html).toContain("Observed diff");
+  expect(html).toContain(">+2</span>");
+  expect(html).toContain(">−1</span>");
+  expect(html).not.toContain("Only part of this diff is shown.");
+  expect(
+    progress({ ...delivery, steps: [{ ...patch, truncated: true }] }),
+  ).toContain("Only part of this diff is shown.");
+  expect(progress({ ...delivery, steps: [] })).not.toContain("Observed diff");
+});
+
 it("a verified branch-only result remains unmerged and a settled failure keeps the actual milestone", async () => {
   const delivery = observed();
   delivery.integration.status = "branch";
@@ -1064,7 +1093,7 @@ it("shows unknown from the run and the step independently of phase and task stat
   expect(
     renderToStaticMarkup(<WorkflowStepSummary run={run()} step={probe} />),
   ).toBe(
-    'check · probe · <span class="workflow-status unknown">unknown</span>',
+    '<span class="workflow-step-name">check · probe</span><span class="workflow-status unknown">unknown</span>',
   );
 });
 it("keeps native failure visible and labels only owner-observed baseline failures", () => {
@@ -1140,13 +1169,13 @@ it("a check a deviation set aside reads as set aside and failed, never as passed
       </LocaleProvider>,
     );
   expect(summary(accepted, perf)).toBe(
-    'check · perf-budget · <span class="workflow-status failed">failed</span><span class="workflow-set-aside">set aside by a recorded deviation</span>',
+    '<span class="workflow-step-name">check · perf-budget</span><span class="workflow-status failed">failed</span><span class="workflow-set-aside">set aside by a recorded deviation</span>',
   );
   expect(summary(accepted, earlier)).toBe(
-    'check · perf-budget · <span class="workflow-status failed">failed</span>',
+    '<span class="workflow-step-name">check · perf-budget</span><span class="workflow-status failed">failed</span>',
   );
   expect(summary(accepted, unit)).toBe(
-    'check · unit · <span class="workflow-status completed">completed</span>',
+    '<span class="workflow-step-name">check · unit</span><span class="workflow-status completed">completed</span>',
   );
   expect(summary(accepted, perf, "zh")).toContain("已被记录的偏离搁置");
   // A direct working-copy delivery has no acceptance record: its verification
@@ -1402,6 +1431,8 @@ it("delivery UI distinguishes an accepted candidate from an applied merge and na
   const saved = progress(run({ delivery: carried, status: "canceled" }));
   expect(saved).toContain(backup);
   expect(saved).toContain("Expires in 30 days");
+  expect(saved).toContain("Carried over local edits (2)");
+  expect(saved).toContain("<code>b.txt</code>");
   expect(
     renderToStaticMarkup(
       <LocaleProvider initial="en">
@@ -1770,6 +1801,8 @@ it("offers only a draft for retained work, never for uncertain or applied work",
   expect(draw()).toContain("起草接力请求");
   expect(draw()).toContain("保留了 7 个文件");
   expect(discuss).not.toHaveBeenCalled();
+  failed.retained!.changes = { added: 3, changed: 3, deleted: 1 };
+  expect(draw()).toContain("新增 3 · 修改 3 · 删除 1");
   failed.retained!.frozen = 2;
   expect(draw()).not.toContain("起草接力请求");
   delete failed.retained!.frozen;
@@ -1981,4 +2014,91 @@ it("WorkflowCard distinguishes execution agreement read errors from missing agre
     }
   }
   vi.unstubAllGlobals();
+});
+
+it("recordedPatch handles blank context lines, CRLF diffs, and trailing newlines without false partial flags", () => {
+  // Multi-hunk LF diff with blank context lines (empty string instead of " ") and a trailing blank context line.
+  const blankContext = step(
+    "inspect",
+    "git",
+    "completed",
+    [
+      "diff --git a/a.ts b/a.ts",
+      "--- a/a.ts",
+      "+++ b/a.ts",
+      "@@ -1,4 +1,4 @@",
+      " first",
+      "",
+      "-old1",
+      "+new1",
+      " last",
+      "@@ -10,3 +10,3 @@",
+      "-old2",
+      "+new2",
+      " mid",
+      "",
+      "",
+    ].join("\n"),
+  );
+  expect(recordedPatch(blankContext)).toMatchObject({
+    added: 2,
+    removed: 2,
+    partial: false,
+  });
+
+  // CRLF diff starting with ---/+++ headers and containing blank context lines.
+  const crlf = step(
+    "inspect",
+    "check",
+    "completed",
+    [
+      "--- a/win.txt",
+      "+++ b/win.txt",
+      "@@ -1,3 +1,4 @@",
+      " line1",
+      "",
+      "-old",
+      "+new1",
+      "+new2",
+      "",
+    ].join("\r\n"),
+  );
+  expect(recordedPatch(crlf)).toMatchObject({
+    added: 2,
+    removed: 1,
+    partial: false,
+  });
+
+  // Truncated diff ending in \n while still missing a context line must stay partial: true.
+  const truncatedHunk = step(
+    "inspect",
+    "git",
+    "completed",
+    "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old\n+new\n",
+  );
+  expect(recordedPatch(truncatedHunk)).toMatchObject({
+    added: 1,
+    removed: 1,
+    partial: true,
+  });
+});
+
+it("RunTimeline marks expectedRed baseline failures with the baseline class instead of failed", () => {
+  const baselineStep: WorkflowStep = {
+    ...step("case", "check", "failed"),
+    expectedRed: true,
+    exitCode: 1,
+  };
+  const realFailure = step("unit", "check", "failed");
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <RunTimeline run={run({ steps: [baselineStep, realFailure] })} />
+    </LocaleProvider>,
+  );
+  expect(html).toContain(
+    '<li class="baseline"><span class="workflow-step-name">check · case</span><span class="workflow-status baseline">Expected baseline failure observed</span></li>',
+  );
+  expect(html).toContain(
+    '<li class="failed"><span class="workflow-step-name">check · unit</span><span class="workflow-status failed">failed</span></li>',
+  );
 });

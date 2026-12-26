@@ -16,6 +16,8 @@ const TIME_GROUPS: Readonly<Record<TimeGroupKey, MessageKey>> = {
  * tree (keeping shallow tree structure identical without an extra fiber). */
 export function renderChatHistoryGroups({
   t,
+  favoriteChats,
+  hasMore,
   shownPinned,
   todayChats,
   yesterdayChats,
@@ -27,6 +29,8 @@ export function renderChatHistoryGroups({
   onToggleEarlier,
 }: {
   t: Translator["t"];
+  favoriteChats: readonly ChatSummary[];
+  hasMore?: boolean;
   shownPinned: readonly string[];
   todayChats: readonly ChatSummary[];
   yesterdayChats: readonly ChatSummary[];
@@ -39,6 +43,12 @@ export function renderChatHistoryGroups({
 }): ReactNode {
   return (
     <>
+      {favoriteChats.length > 0 && (
+        <div className="lp-time-group" key="favorites">
+          <h3 className="lp-time-label">{t("Favorites")}</h3>
+          {favoriteChats.map((chat) => renderRow(chat.id, chat))}
+        </div>
+      )}
       {(shownPinned.length > 0 || todayChats.length > 0) && (
         <div className="lp-time-group" key="today">
           <h3 className="lp-time-label">{t(TIME_GROUPS.today)}</h3>
@@ -52,7 +62,9 @@ export function renderChatHistoryGroups({
           {yesterdayChats.map((chat) => renderRow(chat.id, chat))}
         </div>
       )}
-      {(earlierChats.length > 0 || (earlierExpanded && loadingMore)) && (
+      {(earlierChats.length > 0 ||
+        hasMore ||
+        (earlierExpanded && loadingMore)) && (
         <div className="lp-time-group" key="earlier">
           <button
             type="button"
@@ -66,7 +78,9 @@ export function renderChatHistoryGroups({
               <FiChevronRight aria-hidden="true" />
             )}
             <span>{t(TIME_GROUPS.earlier)}</span>
-            <span className="lp-time-count">{earlierChats.length}</span>
+            {earlierChats.length > 0 && (
+              <span className="lp-time-count">{earlierChats.length}</span>
+            )}
           </button>
           {earlierExpanded &&
             earlierChats.map((chat) => renderRow(chat.id, chat))}

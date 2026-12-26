@@ -493,12 +493,12 @@ vec3 evalOpticalStage(vec2 px, float dark, float focusDim, float cadence, float 
   coreLumSum *= stageEnergy;
   curtainSum *= stageEnergy;
 
-  // --- LIGHT MODE (Mineral Alabaster · Style 1 gallery caustic light field) ---
-  vec3 alabaster = vec3(0.9686, 0.9765, 0.9882); // #f7f9fc
+  // --- LIGHT MODE (Soft Mint) ---
+  vec3 mint = vec3(229.0, 240.0, 231.0) / 255.0;
   float ambientSculpt = (0.34 + 0.66 * exp(-0.022 * rCenter * rCenter)) * reveal;
   float shadowPocket = clamp(1.0 - smoothstep(0.05, 0.95, coreLumSum * 0.62), 0.0, 1.0);
-  vec3 coolStone = vec3(0.865, 0.896, 0.946);
-  vec3 lightCanvas = mix(alabaster, coolStone, ambientSculpt * shadowPocket * 0.40);
+  vec3 coolStone = vec3(0.782, 0.865, 0.835);
+  vec3 lightCanvas = mix(mint, coolStone, ambientSculpt * shadowPocket * 0.40);
 
   vec2 shadowRel = rel - vec2(0.08, -0.34);
   float shadowD = length(shadowRel * vec2(0.84, 1.22));
@@ -522,7 +522,7 @@ vec3 evalOpticalStage(vec2 px, float dark, float focusDim, float cadence, float 
   if (dark == 0.0) return lightCanvas;
 
   // --- DARK MODE (Obsidian Optical · calm, low-glare volumetric beams) ---
-  vec3 obsidian = vec3(0.0314, 0.0392, 0.0588); // #080a0f
+  vec3 obsidian = vec3(16.0, 17.0, 20.0) / 255.0;
   float darkGlow = exp(-0.16 * rCenter) * 0.085 * stageEnergy;
   vec3 darkAtmos = mix(vec3(0.09, 0.18, 0.40), vec3(0.12, 0.24, 0.54), cadence);
   vec3 darkCanvas = obsidian + darkAtmos * darkGlow;

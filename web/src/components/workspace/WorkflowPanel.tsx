@@ -4,12 +4,12 @@ export {
   AssignmentBoard,
   DeliveryDetails,
   Deviations,
+  WorkflowStepSummary,
 } from "./WorkflowEvidence";
 export {
   WorkflowAttemptSummary,
   WorkflowCard,
   WorkflowRunState,
-  WorkflowStepSummary,
 } from "./workflow/WorkflowCard";
 export { WorkflowLine, WorkflowLineProgress } from "./workflow/WorkflowLine";
 export {

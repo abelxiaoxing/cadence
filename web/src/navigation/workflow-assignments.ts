@@ -18,6 +18,13 @@ export function workflowAgentLabel(stepId: string) {
   );
 }
 
+export function researchLabel(assignment: string, t: Translator["t"]) {
+  const question = /^research-(\d+)$/.exec(assignment);
+  return question
+    ? t("Research {number}", { number: question[1].padStart(2, "0") })
+    : undefined;
+}
+
 export type AssignmentState = WorkflowTaskState["state"];
 export type AssignmentCounts = Readonly<Record<AssignmentState, number>>;
 /** How many assignments of the run's current route are in each state (one a

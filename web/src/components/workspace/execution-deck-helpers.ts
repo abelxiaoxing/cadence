@@ -6,7 +6,10 @@ import {
 } from "../../../../src/service/contracts/workflow.ts";
 import { contextPercent, formatTokens } from "../../client/context-usage";
 import type { Translator } from "../../i18n/locale";
-import { workflowAgentLabel } from "../../navigation/workflow-assignments";
+import {
+  researchLabel,
+  workflowAgentLabel,
+} from "../../navigation/workflow-assignments";
 import {
   research,
   workflowLive,
@@ -65,12 +68,11 @@ export function subagentMembers(
       )
         continue;
       const assignment = workflowAgentLabel(step.id);
-      const question = /^research-(\d+)$/.exec(assignment);
+      const question = researchLabel(assignment, t);
       const label =
         run.tasks?.find((task) => task.id === assignment)?.title ||
-        (question
-          ? t("Research {number}", { number: question[1].padStart(2, "0") })
-          : assignment);
+        question ||
+        assignment;
       const { live, model } = step;
       const state = stepDisplayState(step);
       // A fresh worker can re-ask a failed numbered research question in this run.

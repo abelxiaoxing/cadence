@@ -3,29 +3,22 @@
  * MIT (c) 2026 xing-shuyin. Navigation only observes the Cadence owner; no
  * session import, cwd mutation, replay or repair. A row's rename and archive
  * are explicit owner commands (`ConversationRow.tsx`). */
-import {
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   FiArchive,
   FiChevronDown,
   FiChevronRight,
+  FiClock,
   FiSearch,
   FiX,
 } from "react-icons/fi";
 import type { Activity } from "../../../../src/service/contracts/activity.ts";
 import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../../src/service/contracts/workflow.ts";
-import { refusedAccess } from "../../client/observation-read";
 import { useConversationHistory } from "../../client/use-conversation-history";
 import type { RetainedTaskHistory } from "../../client/use-retained-task-workspace";
 import { useT } from "../../i18n/locale";
+import { activityKey } from "../../navigation/project-activity";
 import type {
   ActiveRuns,
   RunProjection,
@@ -37,16 +30,19 @@ import {
   ActivityList,
   type ActivityListProps,
   ActivityRow,
-  activityKey,
-  groupProjectActivity,
 } from "./ActivityList";
 import { ConversationActions } from "./ConversationActions";
 import { ArchivedList, useConversationCommands } from "./ConversationRow";
 import { renderChatHistoryGroups } from "./sidebar/ChatHistoryGroups";
 import {
+  conversationTitle,
+  useConversationHints,
+} from "./sidebar/conversation-title";
+import {
   renderConversationSidebarRow,
   renderWorkflowSidebarRow,
 } from "./sidebar/SidebarRows";
+import { useFavorites, useUnreadReplies } from "./sidebar/use-history-marks";
 import {
   ConversationTree,
   type OpenScope,
@@ -57,82 +53,6 @@ import type { CanCancelWorkflow } from "./WorkflowPanel";
 import "./history-activity.css";
 
 export { ConversationTree };
-
-/** History keeps its last local session and unattributed work across incomplete reads.
- * Only this display projection is extended, never the gateway feed or a roster
- * that supplies actions. Its lifetime spans the sidebar's loading/loaded views. */
-export function useHistoryDiscovery(
-  discovery?: ActivityListProps,
-  allowed = true,
-) {
-  const path = discovery?.project,
-    value = discovery?.value,
-    error = discovery?.error;
-  const previous = useRef<{ path: string; epoch: string; reports: Activity[] }>(
-    null,
-  );
-  const projection = useMemo(() => {
-    if (
-      !allowed ||
-      !path ||
-      !value ||
-      refusedAccess(error) ||
-      error === "stale"
-    )
-      return;
-    const local = value.projects.find((p) => p.path === path);
-    const activities = local?.activities ?? [];
-    const incomplete = !!error || value.completeness !== "complete";
-    const last = previous.current;
-    const seen = new Set(activities.map((a) => activityKey(path, a)));
-    const missing =
-      incomplete && last?.path === path && last.epoch === value.epoch
-        ? last.reports
-            .filter((a) => !seen.has(activityKey(path, a)))
-            .map((a) => ({ ...a, freshness: "stale" as const }))
-        : [];
-    const reports = [...activities, ...missing];
-    const selected = { path, activities: reports };
-    // Retain what both local surfaces can display. Incompatible terminals
-    // remain discovery-only; the history grouping still excludes them.
-    const groups = groupProjectActivity(selected, new Set(), "discovery");
-    return {
-      retained: error
-        ? last?.path === path && last.epoch === value.epoch
-          ? last
-          : null
-        : {
-            path,
-            epoch: value.epoch,
-            reports: [...groups.sessions.values(), groups.unlinked].flat(),
-          },
-      value: missing.length
-        ? {
-            ...value,
-            projects: local
-              ? value.projects.map((p) => (p === local ? selected : p))
-              : [...value.projects, selected],
-          }
-        : value,
-    };
-  }, [allowed, path, value, error]);
-  useLayoutEffect(() => {
-    previous.current = projection?.retained ?? null;
-  }, [projection]);
-  return useMemo(() => {
-    if (!discovery || !path || !value) return discovery;
-    if (refusedAccess(error)) return { ...discovery, value: undefined };
-    // Changing observation identity retires the local prefix, not another
-    // directory's independent (already freshness-bounded) discovery rows.
-    return {
-      ...discovery,
-      value: projection?.value ?? {
-        ...value,
-        projects: value.projects.filter((p) => p.path !== path),
-      },
-    };
-  }, [discovery, path, value, error, projection]);
-}
 
 export function TaskSidebar({
   client,
@@ -165,7 +85,6 @@ export function TaskSidebar({
   conversationId,
   onConversation,
   onNewConversation,
-  onSearchMessages,
   actionsUnavailable = "",
   actionCurrent = () => !actionsUnavailable,
   onConversationsChanged,
@@ -225,7 +144,6 @@ export function TaskSidebar({
   conversationId?: string | null;
   onConversation?: (id: string) => void;
   onNewConversation?: () => void;
-  onSearchMessages?: (seedQuery?: string) => void;
   /** Why rename and archive cannot be requested now (they need a live
    * authenticated execution owner); empty when they can. */
   actionsUnavailable?: string;
@@ -246,7 +164,7 @@ export function TaskSidebar({
   onCancelWorkflow?: (run: WorkflowRun) => Promise<void>;
 }) {
   const { t, tx } = useT();
-  // A filter over the history rows already listed; it reads nothing.
+  // Filtering expands Earlier; no transcript reads are needed.
   const [filter, setFilter] = useState("");
   // The conversations the history leaves out, read only while they are shown.
   const [archivedOpen, setArchivedOpen] = useState(false);
@@ -302,7 +220,10 @@ export function TaskSidebar({
     if (stopping.size) setStopping(new Set());
   }
 
+  const hints = useConversationHints(client);
+  const { favorites, toggleFavorite } = useFavorites();
   const projection = useSidebarProjection({
+    favorites,
     signInRequired,
     awaitingHistory,
     executionStopped,
@@ -368,8 +289,26 @@ export function TaskSidebar({
       />
     );
 
-  const chatRow = (id: string, chat?: ChatSummary) =>
-    renderConversationSidebarRow({
+  const isUnread = useUnreadReplies(
+    projection.summaries,
+    projection.replying,
+    conversationId,
+  );
+  const chatRow = (id: string, chat?: ChatSummary) => {
+    const hint = hints.get(id);
+    return renderConversationSidebarRow({
+      displayTitle:
+        chat &&
+        (hint?.source === chat.title
+          ? hint.title
+          : conversationTitle(chat.title)),
+      waiting:
+        hint?.waitingAt !== undefined &&
+        hint.waitingAt === chat?.leaf &&
+        !projection.pinned.has(id),
+      unread: !!chat && isUnread(chat),
+      favorite: favorites.has(id),
+      onFavorite: chat && !chat.archived ? () => toggleFavorite(id) : undefined,
       t,
       tx,
       id,
@@ -393,7 +332,7 @@ export function TaskSidebar({
       onWorkflow,
       onStopWorkflow: handleStopWorkflow,
     });
-
+  };
   const earlierExpanded = earlierOpen || filter.trim().length > 0;
   const historyMore =
     historyOpen && !archivedOpen ? chatHistoryMore : undefined;
@@ -431,6 +370,9 @@ export function TaskSidebar({
     hasFilterable,
     degradedReasons,
   } = projection;
+  const historyLabel = t(
+    archivedOpen ? "Archived conversations" : "Conversation history",
+  );
   return (
     <aside className="panel panel-left lp-panel">
       {legacy.runStripSlot}
@@ -446,6 +388,8 @@ export function TaskSidebar({
             <button
               type="button"
               className="lp-section-heading"
+              id={heading}
+              title={historyLabel}
               aria-expanded={historyOpen}
               onClick={() => setHistoryOpen(!historyOpen)}
             >
@@ -454,49 +398,57 @@ export function TaskSidebar({
               ) : (
                 <FiChevronRight aria-hidden="true" />
               )}
-              <span className="lp-section-title" id={heading}>
-                {t(
-                  archivedOpen
-                    ? "Archived conversations"
-                    : "Conversation history",
-                )}
-              </span>
-              {!historyOpen && collapsedActive > 0 && (
-                <span
-                  role="img"
-                  className={`lp-live-pill${collapsedLive ? "" : " stale"}`}
-                  title={
-                    collapsedLive
-                      ? t("{count} running", { count: collapsedActive })
-                      : t("Status out of date")
-                  }
-                  aria-label={
-                    collapsedLive
-                      ? t("{count} running", { count: collapsedActive })
-                      : t("Status out of date")
-                  }
-                >
-                  <span
-                    className={`status-dot ${collapsedLive ? "live" : "busy"}`}
-                    aria-hidden="true"
-                  />
-                  {collapsedActive}
-                </span>
-              )}
-              {count && <span className="lp-count">{count}</span>}
+              <FiClock aria-hidden="true" />
             </button>
-            {onSearchMessages && (
-              <button
-                type="button"
-                className="lp-section-action"
-                disabled={signInRequired || awaitingHistory}
-                title={t("Search all messages")}
-                aria-label={t("Search all messages")}
-                onClick={() => onSearchMessages()}
+            {historyOpen &&
+              !archivedOpen &&
+              !signInRequired &&
+              !awaitingHistory &&
+              hasFilterable && (
+                <label className="lp-filter" title={t("Filter conversations…")}>
+                  <FiSearch aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={filter}
+                    aria-label={t("Filter conversations…")}
+                    onChange={(event) => setFilter(event.target.value)}
+                  />
+                  {filter && (
+                    <button
+                      type="button"
+                      className="lp-filter-clear"
+                      title={t("Clear filter")}
+                      aria-label={t("Clear filter")}
+                      onClick={() => setFilter("")}
+                    >
+                      <FiX aria-hidden="true" />
+                    </button>
+                  )}
+                </label>
+              )}
+            {!historyOpen && collapsedActive > 0 && (
+              <span
+                role="img"
+                className={`lp-live-pill${collapsedLive ? "" : " stale"}`}
+                title={
+                  collapsedLive
+                    ? t("{count} running", { count: collapsedActive })
+                    : t("Status out of date")
+                }
+                aria-label={
+                  collapsedLive
+                    ? t("{count} running", { count: collapsedActive })
+                    : t("Status out of date")
+                }
               >
-                <FiSearch aria-hidden="true" />
-              </button>
+                <span
+                  className={`status-dot ${collapsedLive ? "live" : "busy"}`}
+                  aria-hidden="true"
+                />
+                {collapsedActive}
+              </span>
             )}
+            {count && <span className="lp-count">{count}</span>}
             <button
               type="button"
               className="lp-section-action"
@@ -565,29 +517,6 @@ export function TaskSidebar({
               )
             ) : (
               <>
-                {hasFilterable && (
-                  <label className="lp-filter">
-                    <FiSearch aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={filter}
-                      placeholder={t("Filter conversations…")}
-                      aria-label={t("Filter conversations…")}
-                      onChange={(event) => setFilter(event.target.value)}
-                    />
-                    {filter && (
-                      <button
-                        type="button"
-                        className="lp-filter-clear"
-                        title={t("Clear filter")}
-                        aria-label={t("Clear filter")}
-                        onClick={() => setFilter("")}
-                      >
-                        <FiX aria-hidden="true" />
-                      </button>
-                    )}
-                  </label>
-                )}
                 {unlinkedCount > 0 && (
                   <details className="history-unlinked">
                     <summary>
@@ -609,6 +538,8 @@ export function TaskSidebar({
                 {legacy.activeRunsSlot}
                 {renderChatHistoryGroups({
                   t,
+                  favoriteChats: projection.favoriteChats,
+                  hasMore,
                   shownPinned,
                   todayChats,
                   yesterdayChats,
@@ -621,6 +552,7 @@ export function TaskSidebar({
                 })}
                 {legacy.recordedTasksSlot}
                 {shownPinned.length === 0 &&
+                  projection.favoriteChats.length === 0 &&
                   shownChats.length === 0 &&
                   legacy.shownTasksCount === 0 &&
                   hasFilterable &&
@@ -629,25 +561,6 @@ export function TaskSidebar({
                     <p className="panel-hint" role="status">
                       {t("No matching conversations.")}
                     </p>
-                  )}
-                {shownPinned.length === 0 &&
-                  shownChats.length === 0 &&
-                  legacy.shownTasksCount === 0 &&
-                  hasFilterable &&
-                  Boolean(filter.trim()) &&
-                  onSearchMessages && (
-                    <button
-                      type="button"
-                      className="ghost lp-filter-fulltext"
-                      onClick={() => onSearchMessages(filter.trim())}
-                    >
-                      <FiSearch aria-hidden="true" />
-                      <span>
-                        {t("Search all messages for “{query}”", {
-                          query: filter.trim(),
-                        })}
-                      </span>
-                    </button>
                   )}
                 {countKnown &&
                   legacy.tasksPageLoaded &&

@@ -66,7 +66,7 @@ const timing = (
   initiatorType = "fetch",
 ) => ({ name, initiatorType, requestStart, responseStart });
 
-it("uses 12px footer labels and wraps groups without clipping the folder button", () => {
+it("uses 12px topbar labels and keeps the mobile folder button readable", () => {
   const folder = renderToStaticMarkup(
     <WorkingFolderButton path="/项目/开发目录" onClick={() => {}} />,
   );
@@ -96,9 +96,7 @@ it("uses 12px footer labels and wraps groups without clipping the folder button"
       ).toBe("inherit");
     }
   }
-  for (const group of [".statusbar", ".statusbar-left", ".statusbar-right"]) {
-    expect(declaration(group, "flex-wrap")).toBe("wrap");
-  }
+  expect(declaration(".statusbar", "flex-wrap")).toBe("wrap");
   expect(declaration(".bar-item-text", "overflow-wrap")).toBe("anywhere");
   expect(declarations.get(".status-cwd { height }") ?? "auto").toBe("auto");
   expect(declaration(".status-cwd", "min-height")).toBe("22px");
@@ -113,21 +111,19 @@ it("uses 12px footer labels and wraps groups without clipping the folder button"
 });
 
 it.each(["dark", "light"] as const)(
-  "%s: status tones stay readable on glass, its opaque fallback and hover",
+  "%s: status tones stay readable on the topbar, its opaque fallback and hover",
   (scheme) => {
     const hover = ".status-item:where([title]:hover)";
-    expect(declaration(".statusbar", "background")).toBe(
-      "var(--statusbar-bg, var(--bg-elev))",
-    );
+    expect(declaration(".topbar", "background")).toBe("transparent");
     expect(declaration(hover, "background")).toBe("var(--glow-05)");
     expect(TOKENS.get("--glow-05")).toBe(
       "color-mix(in srgb, var(--text) 5%, transparent)",
     );
     const [r, g, b] = color("--text", scheme);
     for (const base of [
-      over(color("--statusbar-bg", scheme), color("--bg-canvas", scheme)),
+      color("--bg-canvas", scheme),
       ruleColor(
-        "@supports not (backdrop-filter: blur(1px)) / .statusbar",
+        "@supports not (backdrop-filter: blur(1px)) / .topbar",
         "background",
         scheme,
       ),
@@ -145,9 +141,7 @@ it.each(["dark", "light"] as const)(
           ".status-latency",
           ".status-latency.mid",
           ".status-latency.warn",
-          ".cache-pct.ok",
-          ".cache-pct.mid",
-          ".cache-pct.warn",
+          ".cache-pct",
         ]) {
           expect(
             contrast(ruleColor(item, "color", scheme), bg),
@@ -434,22 +428,16 @@ it.each(["en", "zh"] as const)(
         </LocaleProvider>,
       );
     const hit = render({ input: 300, read: 10_000, write: 1200 });
-    expect(hit).toContain('<b class="cache-pct ok">87.0%</b>');
+    expect(hit).toContain('<b class="cache-pct">87.0%</b>');
     expect(hit).toContain(
       locale === "zh"
         ? "缓存命中：87.0% · 缓存读取 10K · 缓存写入 1.2K · 未命中 300（共 11.5K 输入 token） 按本会话全部用量记录累计，包含所有对话路线。"
         : "Cache hit: 87.0% · read 10K · write 1.2K · miss 300 (of 11.5K input tokens) Summed over every usage record of this session, across every path.",
     );
-    expect(render({ input: 30, read: 70, write: 0 })).toContain("cache-pct ok");
-    expect(render({ input: 31, read: 69, write: 0 })).toContain(
-      "cache-pct mid",
-    );
-    expect(render({ input: 60, read: 40, write: 0 })).toContain(
-      "cache-pct mid",
-    );
-    expect(render({ input: 61, read: 39, write: 0 })).toContain(
-      "cache-pct warn",
-    );
+    for (const read of [70, 69, 40, 39])
+      expect(render({ input: 100 - read, read, write: 0 })).toContain(
+        `<b class="cache-pct">${read}.0%</b>`,
+      );
     // No records, or totals of nothing: no item at all, never 0% or a dash.
     for (const empty of [render(), render({ input: 0, read: 0, write: 0 })])
       expect(empty).toBe("");

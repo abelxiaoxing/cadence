@@ -1,12 +1,5 @@
 /** App-level navigation, discriminated route state, view lifetime, and modal state. */
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
 import {
   activityRoute,
@@ -20,6 +13,51 @@ import type { ConversationActivity } from "../components/workspace/ChatWorkspace
 import { historyUrl, readHistoryUrl } from "../history/history-url";
 import { usePanelLayout } from "../layout/use-panel-layout";
 import type { ReadCursor, Scope, SearchHit } from "../types";
+import { useCommittedCallback } from "./use-committed-callback";
+
+export interface ViewSelection {
+  chatId: string | null;
+  activitySelection: { selected: boolean; leaf: string | null };
+  taskId: string | null;
+  scope: Scope | null;
+  selectedSnapshot?: string;
+  detail?: ReadCursor;
+}
+
+export interface RosterNavigation {
+  chatId: string | null;
+  freshChatId: string | null;
+  newConversationCwd?: string;
+  filesConversationId: string;
+  currentChatLocation?: ConversationLocation;
+  reported?: ConversationActivity;
+  agentLabel?: string;
+  historyTitle: string;
+}
+
+export interface NavigationTransitions {
+  selectChat(
+    selected: string | undefined,
+    context: {
+      workingFolder?: string;
+      initialCwd?: string;
+      activityEmpty: boolean;
+    },
+  ): void;
+  selectTask(id: string, title?: string): void;
+  selectScope(scope: Scope, snapshot?: string, label?: string): void;
+  backFromAgent(): void;
+  setReference(path: string): void;
+}
+
+export interface NavigationDialogs {
+  projectOpen: boolean;
+  searchOpen: boolean;
+  exportOpen: boolean;
+  setProjectOpen(open: boolean): void;
+  setSearchOpen(open: boolean): void;
+  setExportOpen(open: boolean): void;
+}
 
 export type ActiveRoute =
   | {
@@ -64,8 +102,7 @@ function initialRoute(): ActiveRoute {
   };
 }
 
-export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
-  const [detached, setDetached] = useState(false);
+export function useAppNavigation() {
   const [route, setRoute] = useState<ActiveRoute>(initialRoute);
   const [focusRequest, setFocusRequest] = useState(0);
 
@@ -88,23 +125,27 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   const detail = route.kind === "legacy-task" ? route.detail : undefined;
   const hit = route.kind === "legacy-task" ? route.hit : undefined;
 
-  const setTab = useCallback((nextTab: string) => {
-    setRoute((current) =>
-      current.kind === "legacy-task" ? { ...current, tab: nextTab } : current,
-    );
-  }, []);
-  const setDetail = useCallback((nextDetail: ReadCursor | undefined) => {
+  const selectTab = (tab: string) => {
     setRoute((current) =>
       current.kind === "legacy-task"
-        ? { ...current, detail: nextDetail }
+        ? { ...current, tab, detail: undefined, hit: undefined }
         : current,
     );
-  }, []);
-  const setHit = useCallback((nextHit: SearchHit | undefined) => {
+  };
+  const selectHit = (hit: SearchHit) => {
+    if (route.kind !== "legacy-task") return;
     setRoute((current) =>
-      current.kind === "legacy-task" ? { ...current, hit: nextHit } : current,
+      current === route ? { ...route, hit, detail: hit.cursor } : current,
     );
-  }, []);
+    history.replaceState(
+      null,
+      "",
+      historyUrl(route.taskId, hit.cursor, {
+        scope: route.scope,
+        snapshotSeq: route.snapshotSeq,
+      }),
+    );
+  };
 
   // Only a child transcript covers the conversation. Sibling switches keep
   // the original return target instead of adding another navigation level.
@@ -123,7 +164,7 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
         if (origin.isConnected) origin.focus({ preventScroll: true });
       });
   }, []);
-  const [projectOpen, setProjectOpen] = useState<string | null>(null);
+  const [projectOpen, setProjectOpen] = useState(false);
   const [rightTab, setRightTab] = useState<"files" | "branches" | "task">(() =>
     route.kind === "legacy-task" ? "task" : "files",
   );
@@ -135,9 +176,6 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   // What the open conversation reports for the statusbar; another
   // conversation's last report is never shown for this one.
   const [reported, setReported] = useState<ConversationActivity>();
-  // Counts renames and archives of the open conversation requested from the
-  // sidebar, so its head is read again rather than on its next idle poll.
-  const [summaryChanges, setSummaryChanges] = useState(0);
   // Retained across views (including legacy task views) so the inspector and
   // folder picker keep the active directory context.
   const [newConversationCwd, setNewConversationCwd] = useState<
@@ -155,7 +193,6 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   const clearReference = useCallback(() => setReference(undefined), []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [error, setError] = useState("");
 
   const panels = usePanelLayout();
   const { closeDrawer } = panels;
@@ -179,7 +216,6 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       );
   }, [currentChatLocation]);
 
-  const mounted = useRef(true);
   const [lifetime] = useState(() => new ViewLifetime());
   const navigation = useRef(0);
   const departView = useCallback(() => {
@@ -187,23 +223,12 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
     lifetime.depart();
   }, [lifetime]);
 
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const committedPanels = useRef(panels);
-  useLayoutEffect(() => {
-    committedPanels.current = panels;
-  });
-  const openBranches = useCallback(() => {
-    const current = committedPanels.current;
+  const { mobile, inspector, setDrawer, toggle } = panels;
+  const openBranches = useCommittedCallback(() => {
     setRightTab("branches");
-    if (current.mobile) current.setDrawer("right");
-    else if (!current.inspector) current.toggle("right");
-  }, []);
+    if (mobile) setDrawer("right");
+    else if (!inspector) toggle("right");
+  });
 
   const selectChat = (
     selected: string | undefined,
@@ -241,7 +266,6 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       !taskId &&
       !scope &&
       !agent &&
-      !detached &&
       !activitySelection.selected &&
       !targetRoute.selected &&
       chatFromLocation() === id &&
@@ -385,76 +409,54 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       );
   };
 
-  const openFolderPicker = (workingFolder?: string) => {
-    if (onChooseFolder) onChooseFolder(workingFolder);
-    else setProjectOpen("");
-  };
-
-  const disconnect = () => {
-    setSearchOpen(false);
-    setExportOpen(false);
-    departView();
-    setDetached(true);
-  };
-
   return {
-    route,
-    activitySelection,
-    detached,
-    setDetached,
-    taskId,
-    chatId,
-    freshChatId,
-    focusRequest,
-    agent,
-    switchAgent: showAgent,
-    backFromAgent,
-    setAgent,
-    projectOpen,
-    setProjectOpen,
-    rightTab,
-    setRightTab,
-    branchesTab,
-    filesTab,
-    branchView,
-    setBranchView,
-    reference,
-    setReference,
-    clearReference,
-    setChatLocation,
-    currentChatLocation,
-    reported,
-    setReported,
-    summaryChanges,
-    setSummaryChanges,
-    newConversationCwd,
-    filesConversationId,
-    scope,
-    selectedSnapshot,
-    taskTitle,
-    scopeTitle,
-    tab,
-    setTab,
-    searchOpen,
-    setSearchOpen,
-    exportOpen,
-    setExportOpen,
-    hit,
-    setHit,
-    detail,
-    setDetail,
-    error,
-    setError,
+    selection: {
+      chatId,
+      activitySelection,
+      taskId,
+      scope,
+      selectedSnapshot,
+      detail,
+    },
+    view: { lifetime, navigation },
+    chat: {
+      fresh: freshChatId !== null,
+      focusRequest,
+      reference,
+      onReferenceUsed: clearReference,
+      onLocation: setChatLocation,
+      onActivity: setReported,
+      onBranches: setBranchView,
+      onOpenBranches: openBranches,
+    },
+    roster: {
+      chatId,
+      newConversationCwd,
+      filesConversationId,
+      currentChatLocation,
+      reported,
+      freshChatId,
+      agentLabel: agent?.label,
+      historyTitle: taskTitle || scopeTitle,
+    },
+    history: { taskTitle, scopeTitle, tab, hit, selectTab, selectHit },
+    agent: { current: agent, switchAgent: showAgent, open: setAgent },
+    inspector: { rightTab, setRightTab, branchesTab, filesTab, branchView },
     panels,
-    closeDrawer,
-    mounted,
-    lifetime,
-    navigation,
-    openBranches,
-    selectChat,
-    selectTask,
-    selectScope,
-    openFolderPicker,
-    disconnect,
+    dialogs: {
+      projectOpen,
+      setProjectOpen,
+      searchOpen,
+      setSearchOpen,
+      exportOpen,
+      setExportOpen,
+    },
+    transitions: {
+      selectChat,
+      selectTask,
+      selectScope,
+      backFromAgent,
+      setReference,
+    },
   };
 }

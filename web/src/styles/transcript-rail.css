@@ -4,10 +4,7 @@
  * hover, the active bar is longer as well as tinted, and no per-message tag. */
 .qn-rail {
   position: absolute;
-  top: 10px;
-  bottom: 10px;
-  right: 14px;
-  width: 24px;
+  top: 12px;
   z-index: var(--z-question-rail);
   border-radius: 12px;
   background: transparent;
@@ -17,21 +14,6 @@
   justify-content: center;
   min-height: 0;
   gap: var(--rail-gap, 27px);
-}
-
-.qn-rail::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 100%;
-  width: 216px;
-  pointer-events: none;
-}
-
-.qn-rail:hover::before,
-.qn-rail:focus-within::before {
-  pointer-events: auto;
 }
 
 .qn-bar {
@@ -50,13 +32,6 @@
     width 0.12s;
 }
 
-/* A larger target than the 3px bar itself. */
-.qn-bar::after {
-  content: "";
-  position: absolute;
-  inset: -3px -5px;
-}
-
 .qn-bar:hover,
 .qn-bar:focus-visible {
   background: var(--text-primary);
@@ -71,108 +46,83 @@
   background: var(--amber);
 }
 
-.qn-bar-text {
-  position: absolute;
-  right: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  width: 210px;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--workspace-meta-size);
-  line-height: 1.3;
-  color: var(--text-dim);
-  background: var(--bg-elev2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 3px 9px;
-  pointer-events: auto;
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    opacity 0.15s ease,
-    visibility 0s;
-}
-
-.qn-rail:hover .qn-bar-text,
-.qn-rail:focus-within .qn-bar-text {
-  visibility: visible;
-  opacity: 1;
-}
-
-.qn-bar:hover .qn-bar-text,
-.qn-bar:focus-visible .qn-bar-text {
-  color: var(--text);
-  border-color: var(--accent);
-}
-
-.qn-bar.active .qn-bar-text {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-.qn-rail.many .qn-bar-text {
+.qn-toggle {
   display: none;
 }
 
-.qn-list {
+.qn-panel:not([hidden]) {
   position: absolute;
-  right: calc(100% + 10px);
-  top: 0;
-  bottom: 0;
-  width: 230px;
+  right: 100%;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-height: 0;
   box-sizing: border-box;
-  overflow-y: auto;
+  width: min(300px, 100cqi - 48px);
+  max-height: min(100%, 36rem);
   padding: 6px;
   background: var(--bg-elev2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   box-shadow: 0 8px 30px var(--shadow-2);
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    opacity 0.15s ease,
-    visibility 0s;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.qn-rail.many:hover .qn-list,
-.qn-rail.many:focus-within .qn-list {
-  pointer-events: auto;
-  visibility: visible;
-  opacity: 1;
+.qn-list,
+.qn-chapters {
+  min-height: 3rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
-.qn-list-item {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  flex-shrink: 0;
-  min-height: 26px;
-  padding: 3px 8px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
+.qn-chapters {
+  min-height: 5rem;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.qn-heading {
+  padding: 8px 10px 6px;
   color: var(--text-dim);
   font-size: var(--workspace-meta-size);
-  line-height: 1.3;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 0.12s,
-    color 0.12s;
+  font-weight: 600;
 }
 
-.qn-list-item:hover,
-.qn-list-item:focus-visible {
-  background: var(--bg-elev);
+.qn-list-item,
+.qn-chapter {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--workspace-control-size);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  outline-offset: -2px;
+}
+
+.qn-chapter {
+  padding-inline-start: calc(8px + (var(--level) - 1) * 8px);
+}
+
+.qn-chapter::before {
+  content: "";
+  flex: 0 0 6px;
+  height: 1px;
+  background: currentColor;
+}
+
+.qn-panel button:is(:hover, :focus-visible) {
+  background: var(--bg-elev3);
   color: var(--text);
 }
 
@@ -184,21 +134,19 @@
 
 .qn-list-idx {
   flex-shrink: 0;
-  min-width: 17px;
-  height: 17px;
-  line-height: 17px;
-  text-align: center;
-  border-radius: 5px;
-  background: var(--bg-elev3);
+  min-width: 2ch;
+  text-align: right;
   color: var(--text-dim);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--workspace-meta-size);
   font-family: var(--mono);
 }
 
 .qn-list-item.active .qn-list-idx {
-  background: var(--accent-strong);
-  color: var(--on-accent);
+  color: var(--accent);
+}
+
+.qn-list-item[aria-busy="true"] .qn-list-idx {
+  color: var(--amber-text);
 }
 
 .qn-list-text {
@@ -399,7 +347,7 @@
 
 .toolcall-waiting {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-faint);
 }
 
@@ -425,7 +373,7 @@
 
 .dialog-option .md,
 .dialog-body .md {
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   line-height: 1.5;
 }
 
@@ -436,7 +384,7 @@
 
 .dialog-inline .question-head,
 .dialog-inline .question-head .md {
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   font-weight: 600;
   color: var(--text);
 }
@@ -450,7 +398,7 @@
 }
 
 .dialog-inline .md {
-  font-size: 13px;
+  font-size: var(--workspace-control-size);
   line-height: 1.55;
   min-width: 0;
   max-width: 100%;
@@ -503,7 +451,7 @@
 }
 
 .question-desc-tip .md {
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   line-height: 1.55;
   min-width: 0;
   overflow-wrap: anywhere;

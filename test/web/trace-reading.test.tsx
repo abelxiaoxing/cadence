@@ -4,22 +4,15 @@ import {
   color,
   contrast,
   declaration,
-  declarationsFor,
   over,
   type Rgba,
   ruleColor,
+  declarations as rules,
   ruleValue,
-  SHEETS,
   selectorKey,
-  source,
   TOKENS,
 } from "./workspace-style-checks";
 
-const rules = declarationsFor([
-  ...SHEETS,
-  source("components/workspace/trace-row.css"),
-  source("components/workspace/trace-groups.css"),
-]);
 const value = (selector: string, property: string) =>
   ruleValue(selector, property, rules);
 const head = ".chat-turn :is(.toolcall-head, .thinking-head)";

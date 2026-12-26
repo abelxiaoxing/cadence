@@ -94,7 +94,7 @@
 }
 .msg-note {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   color: var(--text-dim);
 }
 .msg-text {
@@ -141,7 +141,7 @@
   border-radius: 999px;
   background: var(--bg-elev2);
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   box-shadow: 0 6px 20px var(--shadow-2);
 }
 .scroll-bottom:hover:not(:disabled) {
@@ -179,7 +179,7 @@
   border-radius: 6px;
   background: transparent;
   color: inherit;
-  font-size: 12.5px;
+  font-size: var(--workspace-control-size);
   text-align: left;
 }
 .chead-main:hover:not(:disabled) {
@@ -291,7 +291,7 @@
 .toolbar > button {
   min-height: 26px;
   padding: 1px 9px;
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
 }
 /* In-field find (pi .search-bar pill, kept in flow beside the retained field). */
 .search-bar.toolbar {
@@ -336,12 +336,13 @@
 }
 /* Fenced code can sit inside numbered rows under pre, not just directly in pre. */
 :where(.msg-text, .md, .fp-markdown) code:not(:where(pre code)) {
-  padding: 0.08em 0.34em;
-  border-radius: 0.35em;
+  padding: 0.1em 0.32em;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.3em;
   background: var(--inline-code-bg);
   color: var(--code-text);
   font-family: var(--mono);
-  font-size: 0.92em;
+  font-size: 0.875em;
   box-decoration-break: clone;
 }
 .md table {
@@ -357,6 +358,8 @@
 .codeblock {
   margin: 10px 0;
   position: relative;
+  min-width: 0;
+  word-break: normal;
 }
 .code-line {
   align-items: flex-start;

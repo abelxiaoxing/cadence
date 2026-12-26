@@ -1,4 +1,4 @@
-// The actual App, footer and child props under controlled observations. SSR and
+// The actual App, topbar and child props under controlled observations. SSR and
 // retained hook cells exercise transitions and callbacks, not React DOM/layout.
 import {
   Children,
@@ -185,7 +185,7 @@ vi.mock("react/jsx-dev-runtime", async (original) => {
       const label =
         el.props["aria-label"] ??
         Children.toArray(el.props.children).find((c) => typeof c === "string");
-      // The footer's identically named Refresh button has its own capture.
+      // The topbar's identically named Refresh button has its own capture.
       if (typeof label === "string" && active !== footerCells)
         controls.set(label, el.props as StopButton);
     }
@@ -570,7 +570,7 @@ vi.mock("../../web/src/components/workspace/TaskSidebar", async (original) => {
   };
 });
 let connectionAction: () => void;
-/** The one footer control, when the connection item has one: a disclosure's
+/** The one connection control, when the item has one: a disclosure's
  * read retry or a refused sign-in's way back. */
 function connectionButton(node: ReactNode): { onClick(): void } | undefined {
   for (const child of Children.toArray(node)) {
@@ -674,26 +674,33 @@ function connectionMarkup(html: string) {
     html.indexOf("</header>"),
     html.indexOf('class="layout"'),
   );
-  const footer = html.slice(html.indexOf('<footer class="statusbar">'));
+  expect(html).not.toContain('<footer class="statusbar">');
+  expect(html).toMatch(
+    /<header class="topbar"[^>]*>.*<div class="statusbar">.*<div class="tb-actions">/s,
+  );
+  const statusArea = html.slice(
+    html.indexOf('<div class="statusbar">'),
+    html.indexOf("</header>"),
+  );
   expect(top).not.toMatch(
     /workspace-notice|workspace-connection|Latest state unavailable|当前无法获取最新状态|Started work may still|已开始的工作可能仍在/,
   );
   expect(html.match(/class="workspace-connection"/g)).toHaveLength(1);
   const transcript = html.split('class="chat-workspace"')[1];
   if (transcript?.includes('class="conversation-header"'))
-    expect(transcript.split("</header>")[1]).toMatch(
-      /^<div class="chat-messages-wrap">/,
+    expect(transcript).toMatch(
+      /class="conversation-header".*?<\/div><div class="chat-messages-wrap">/s,
     );
   // Exactly one form: the diagnostic disclosure (a diagnosed problem), the
   // named group of a quiet connection (ready, or the service stopped or not
   // started), or the same slot as a plain statement (pending, browse-only,
   // folder, or a refused sign-in with its inline way back).
-  const disclosure = footer.match(
+  const disclosure = statusArea.match(
     /<details class="workspace-connection">(.*?)<\/details>/s,
   );
   const plain = disclosure
     ? undefined
-    : footer.match(/<div class="workspace-connection"[^>]*>(.*?)<\/div>/s);
+    : statusArea.match(/<div class="workspace-connection"[^>]*>(.*?)<\/div>/s);
   const body = disclosure?.[1] ?? plain?.[1];
   expect(body).toBeDefined();
   const tag = disclosure
@@ -707,7 +714,7 @@ function connectionMarkup(html: string) {
     /Connecting…|Updating state…|Last known state|Latest state unavailable|正在连接…|正在更新状态…|仅有上次读取的状态/,
   );
   expect(html).not.toContain('class="banner-notice recovery-notice"');
-  return { html, top, footer, details, summary, tag };
+  return { html, top, statusArea, details, summary, tag };
 }
 /** A quiet connection: ready, or a service stopped or not started. Its dot
  * and the latency figure or its measuring label, nothing stated, nothing to
@@ -809,11 +816,11 @@ for (const locale of ["en", "zh"] as const) {
     ["stopped", "Execution stopped", "执行服务已停止"],
     ["not-started", "Execution not started", "执行服务尚未启动"],
   ] as const)(
-    `${locale}: positive %s in the footer is as quiet as ready; folder and model picker remain usable`,
+    `${locale}: positive %s in the topbar is as quiet as ready; folder and model picker remain usable`,
     (status, en, cn) => {
       observed(status);
       const view = render(locale, { project: true });
-      const { html, footer, summary } = view;
+      const { html, statusArea, summary } = view;
       // A positive stop is not a problem to open or act on: like a ready
       // connection, the item is its plain dot and the measuring label, named
       // for assistive technology alone (never the ok or error dot).
@@ -824,10 +831,10 @@ for (const locale of ["en", "zh"] as const) {
         "",
       );
       expect(summary).not.toMatch(/status-dot (ok|error)/);
-      // The footer of a new conversation on this project states no service
+      // The topbar of a new conversation on this project states no service
       // phase, no reply clock it cannot read, and no context or cache item
       // without a value: no dash stands in for one.
-      const bar = footer.slice(0, footer.indexOf("</footer>"));
+      const bar = statusArea;
       // Visible text only: the accessible name is the one place that states
       // the stop.
       const visible = bar.replaceAll(/ aria-label="[^"]*"/g, "");
@@ -844,10 +851,7 @@ for (const locale of ["en", "zh"] as const) {
       expect(bar).not.toContain(
         zh ? "可按需准备执行服务" : "Ready to prepare execution",
       );
-      expect(html.match(/class="status-cwd"/g)).toHaveLength(1);
-      expect(footer).toMatch(
-        /class="statusbar-right".*class="status-cwd" title="\/fixture"/,
-      );
+      expect(html).not.toContain('class="status-cwd"');
       const conversation = html.slice(
         html.indexOf('class="chat-workspace"'),
         html.indexOf("</main>"),
@@ -857,10 +861,7 @@ for (const locale of ["en", "zh"] as const) {
       expect(conversation).toContain(
         'class="ghost composer-folder" title="/fixture"',
       );
-      expect(footer).toContain("<span>fixture</span>");
-      expect(footer).toContain(
-        zh ? 'aria-label="切换工作目录"' : 'aria-label="Switch working folder"',
-      );
+      expect(conversation).toContain("<span>fixture</span>");
       expect(html).toContain(zh ? "选择模型" : "Choose a model");
       expect(reads.observe.mock.lastCall?.[2]).toBe(false);
     },
@@ -933,9 +934,9 @@ for (const locale of ["en", "zh"] as const) {
     const resync = render(locale, options);
     const reason = zh ? "暂不可用" : "Unavailable";
     expectStatement(resync, updating);
-    // The reason stays with the controls it disables, not in the footer.
+    // The reason stays with the controls it disables, not in the topbar.
     expect(sidebar.actionsUnavailable).toBe(reason);
-    expect(resync.footer).not.toContain(reason);
+    expect(resync.statusArea).not.toContain(reason);
 
     // A new HTTP snapshot makes the projection current, not the transport.
     taskData("2");
@@ -957,7 +958,7 @@ for (const locale of ["en", "zh"] as const) {
     expect(view.details).toBeUndefined();
     expect(view.summary).toContain(`role="status">${signIn}</span>`);
     expect(view.summary).not.toMatch(/status-latency|<svg/);
-    expect(view.footer).not.toContain(observe);
+    expect(view.statusArea).not.toContain(observe);
   }
   const reloadOf = (location: URL) =>
     vi.mocked((location as URL & { reload: () => void }).reload);
@@ -1687,7 +1688,7 @@ for (const locale of ["en", "zh"] as const) {
   const zh = locale === "zh";
   const route = zh ? `task=${task}` : `chat=${chat}`;
   const deepLink = `?project=${hash}#${route}`;
-  it(`${locale}: the actual ${zh ? "task" : "chat"} entry retires hung ${zh ? "body" : "headers"}, then recovers in place; opened App also reports an entry failure in its footer`, async () => {
+  it(`${locale}: the actual ${zh ? "task" : "chat"} entry retires hung ${zh ? "body" : "headers"}, then recovers in place; opened App also reports an entry failure in its topbar`, async () => {
     const page = entryView(deepLink, locale);
     expect(page.draw().summary).toContain(zh ? ">连接<" : ">Connection<");
     const old = partialBody(gatewayEntry(false));
@@ -1803,13 +1804,13 @@ for (const locale of ["en", "zh"] as const) {
       expect(refused.summary).toContain(
         zh ? "需要重新登录" : "Sign-in required",
       );
-      expect(refused.footer).not.toContain(
+      expect(refused.statusArea).not.toContain(
         zh ? ">刷新</button>" : ">Refresh</button>",
       );
       expect(page.calls.length).toBe(stage === "entry" ? 1 : 2);
       expect(page.move).not.toHaveBeenCalled();
       // A missing key returns the page by itself, once. A forbidden entry keeps
-      // the way back as the footer's one button.
+      // the way back as the connection item's one button.
       const reload = vi.mocked(page.location.reload);
       if (zh) {
         expect(reload).not.toHaveBeenCalled();
@@ -1997,7 +1998,7 @@ it("entry retries leave an explicit activity Open error visible without retrying
   expect(page.move).not.toHaveBeenCalled();
 });
 
-it("an activity denial retires a simultaneous entry read; late 200, More refresh and epoch navigation cannot reopen the project", async () => {
+it("an activity denial retires a simultaneous entry read; late 200, stale refresh and epoch navigation cannot reopen the project", async () => {
   const page = entryView(`?project=${hash}#task=${task}`);
   page.draw();
   const entry = gatewayEntry();
@@ -2021,7 +2022,7 @@ it("an activity denial retires a simultaneous entry read; late 200, More refresh
   await vi.advanceTimersByTimeAsync(30000);
   const refused = page.draw();
   expect(refused.summary).toContain("Sign-in required");
-  // Forbidden: no automatic return, the footer's one button is the way back.
+  // Forbidden: no automatic return, the connection item's one button is the way back.
   expect(refused.details).toBeUndefined();
   expect(refused.summary).toContain(">Sign in again</button>");
   expect(page.location.reload).not.toHaveBeenCalled();
@@ -2254,6 +2255,11 @@ it("a task viewer replaced between React commits cannot lend its new allocation 
   render("en", options); // No new WS frame; safety still uses the exact viewer.
   const currentCancel = controls.get(cancelLabel);
   expect(currentCancel?.disabled).toBe(false);
+  // Even after the replacement commits, the retired listener cannot borrow
+  // its ticket. A double-click before React disables the new button sends once.
+  oldCancel?.onClick();
+  expect(calls.filter((c) => c.path === "cancel")).toEqual([]);
+  currentCancel?.onClick();
   currentCancel?.onClick();
   expect(calls.filter((c) => c.path === "cancel")).toEqual([
     { path: "cancel", method: "POST", attachment: sessions[1].attachment },
@@ -3285,7 +3291,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   expect(prepare).toHaveBeenCalledOnce();
 });
 
-// The footer has its own permanent, unrelated observation control.
+// The topbar has its own permanent, unrelated observation control.
 const chatSurface = (html: string) =>
   html.split('class="chat-workspace"')[1].split("</form>")[0];
 const unknownSend =

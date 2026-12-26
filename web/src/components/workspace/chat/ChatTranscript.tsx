@@ -48,7 +48,7 @@ import {
 } from "../workflow/WorkflowRecord";
 import { placeWorkflows } from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
-import type { SearchRevealTarget, Target } from "./types";
+import type { Target } from "./types";
 
 interface TranscriptRowsProps {
   record: WorkflowRecordAccess;
@@ -78,7 +78,6 @@ interface TranscriptRowsProps {
   onEdit(turnId: string): void;
   onVersion(turnId: string, step: -1 | 1): void;
   anchored: SendAnchor | null;
-  searchReveal?: SearchRevealTarget | null;
 }
 
 export interface ChatTranscriptProps {
@@ -202,7 +201,6 @@ function useTranscriptRows({
   onEdit,
   onVersion,
   anchored,
-  searchReveal,
 }: TranscriptRowsProps) {
   const placed = useMemo(
     () => placeWorkflows(turns, runs.values(), earlier, mobile),
@@ -294,11 +292,6 @@ function useTranscriptRows({
                   versions={forks?.length ?? 0}
                   onVersion={onVersion}
                   off={offBranch(anchored, turn.ordinal)}
-                  searchReveal={
-                    searchReveal && searchReveal.ordinal === turn.ordinal
-                      ? searchReveal
-                      : undefined
-                  }
                 />
               </SectionBoundary>
             </LazyMount>
@@ -341,7 +334,6 @@ function useTranscriptRows({
     onEdit,
     onVersion,
     anchored,
-    searchReveal,
   ]);
 }
 
@@ -575,8 +567,10 @@ export function ChatTranscript({
           </span>
         </p>
       )}
-      {questions.length > 1 && (
+      {questions.length > 0 && (
         <QuestionRail
+          scrollRef={scrollRef}
+          getElement={rowProps.lazy.getElement}
           questions={questions}
           active={activeQuestion}
           reading={target?.id ?? null}

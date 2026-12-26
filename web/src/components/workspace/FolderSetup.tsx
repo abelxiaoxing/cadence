@@ -97,7 +97,6 @@ export function FolderSetup({
       mobileStatusDot={
         entryError || restoreError ? "error" : pending ? "busy" : ""
       }
-      onRefresh={onRefresh}
       onOpenService={onOpenService}
       roleSettings={
         onOpenModelSettings && (
@@ -167,7 +166,7 @@ export function FolderSetup({
                     choose();
                   }
                 }}
-                placeholder={t("Message")}
+                placeholder={t("What would you like to do?")}
               />
               <div className="composer-toolbar">
                 <ModelPicker

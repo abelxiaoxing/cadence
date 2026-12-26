@@ -17,8 +17,6 @@ export function CacheStatus({ cache }: { cache?: ChatCache }) {
   // No records, or totals of nothing: no item, never 0% or a dash.
   if (!known) return null;
   const rate = `${(known.hitRate * 100).toFixed(1)}%`;
-  const tone =
-    known.hitRate >= 0.7 ? " ok" : known.hitRate >= 0.4 ? " mid" : " warn";
   const tip = `${t(
     "Cache hit: {rate} · read {read} · write {write} · miss {miss} (of {input} input tokens)",
     {
@@ -36,7 +34,7 @@ export function CacheStatus({ cache }: { cache?: ChatCache }) {
       </span>
       <span className="bar-item-text">
         <span className="visually-hidden">{t("Cache hit")} </span>
-        <b className={`cache-pct${tone}`}>{rate}</b>
+        <b className="cache-pct">{rate}</b>
       </span>
     </span>
   );

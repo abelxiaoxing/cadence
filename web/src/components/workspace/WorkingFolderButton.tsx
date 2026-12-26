@@ -2,7 +2,7 @@ import { FiFolder } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
 import { shortestUniqueFolderLabel } from "../../navigation/folder-labels";
 
-/** The statusbar's folder chip (pi `status-cwd`): the folder's own name (with
+/** The mobile details sheet's folder chip: the folder's own name (with
  * the shortest unique parent prefix when known projects share a basename), and
  * the whole path as its hover title. */
 export function WorkingFolderButton({

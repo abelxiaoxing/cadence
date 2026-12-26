@@ -10,6 +10,7 @@ import {
   type Vec2,
 } from "../../web/src/optics/prism-math";
 import { PRISM_FRAGMENT_SHADER } from "../../web/src/optics/prism-shader";
+import { color } from "./workspace-style-checks";
 
 const center = [640, 460];
 const radius = 184 * 0.49;
@@ -253,11 +254,11 @@ const original =
   spectralSum *= stageEnergy;
   coreLumSum *= stageEnergy;
   curtainSum *= stageEnergy;
-  vec3 alabaster = vec3(0.9686, 0.9765, 0.9882);
+  vec3 mint = vec3(${color("--bg-canvas", "light").slice(0, 3)}) / 255.0;
   float ambientSculpt = (0.34 + 0.66 * exp(-0.022 * rCenter * rCenter)) * reveal;
   float shadowPocket = clamp(1.0 - smoothstep(0.05, 0.95, coreLumSum * 0.62), 0.0, 1.0);
-  vec3 coolStone = vec3(0.865, 0.896, 0.946);
-  vec3 lightCanvas = mix(alabaster, coolStone, ambientSculpt * shadowPocket * 0.40);
+  vec3 coolStone = vec3(0.782, 0.865, 0.835);
+  vec3 lightCanvas = mix(mint, coolStone, ambientSculpt * shadowPocket * 0.40);
   vec2 shadowRel = rel - vec2(0.08, -0.34);
   float shadowD = length(shadowRel * vec2(0.84, 1.22));
   float dropShadow = exp(-shadowD * shadowD * 0.58) * 0.16 * reveal;
@@ -272,7 +273,7 @@ const original =
   float nearHaloL = exp(-sq(max(rCenter - 1.02, 0.0)) * 2.0) * 0.14 * stageEnergy;
   lightCanvas = mix(lightCanvas, vec3(1.0), nearHaloL);
   lightCanvas = clamp(lightCanvas, 0.0, 1.0);
-  vec3 obsidian = vec3(0.0314, 0.0392, 0.0588);
+  vec3 obsidian = vec3(${color("--bg-canvas", "dark").slice(0, 3)}) / 255.0;
   float darkGlow = exp(-0.16 * rCenter) * 0.085 * stageEnergy;
   vec3 darkAtmos = mix(vec3(0.09, 0.18, 0.40), vec3(0.12, 0.24, 0.54), cadence);
   vec3 darkCanvas = obsidian + darkAtmos * darkGlow;

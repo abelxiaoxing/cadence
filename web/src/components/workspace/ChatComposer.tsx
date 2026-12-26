@@ -19,12 +19,19 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiArrowUp, FiFolder, FiImage, FiList, FiSquare } from "react-icons/fi";
+import {
+  FiArrowDown,
+  FiArrowUp,
+  FiFolder,
+  FiList,
+  FiPlus,
+  FiSquare,
+} from "react-icons/fi";
 import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
-import { isComposingEvent } from "../../app/use-app-shortcuts";
+import { requestNotificationPermission } from "../../client/notification-permission";
 import type { WorkspaceGit } from "../../client/use-workspace-git";
 import { caretVisualLineFlags } from "../../composer/caret-visual-line";
 import {
@@ -40,6 +47,7 @@ import {
 } from "../../composer/prompt-history";
 import { useT } from "../../i18n/locale";
 import { ModelPicker } from "../actions/ModelPicker";
+import { isComposingEvent } from "../ui/keyboard";
 import { CadenceModeButton } from "./CadenceModeButton";
 import { DraftImage } from "./ChatImages";
 import {
@@ -77,6 +85,7 @@ export {
 };
 
 export interface ChatComposerProps {
+  reading?: { latest(): void; unread: boolean; focusRequest: number };
   inputRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   onDraft(
@@ -141,6 +150,7 @@ export interface ChatComposerProps {
 }
 
 export function ChatComposer({
+  reading,
   inputRef,
   draft,
   onDraft,
@@ -233,12 +243,50 @@ export function ChatComposer({
     files,
   });
 
+  // Focus can persist after Send. Reopen on deliberate input, not a stream update.
+  const [editing, setEditing] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const ticket = reading?.focusRequest;
+  const focusTicket = useRef(ticket);
+  useLayoutEffect(() => {
+    if (ticket === undefined) setEditing(false);
+    else if (
+      focusTicket.current !== undefined &&
+      focusTicket.current !== ticket
+    )
+      setEditing(true);
+    focusTicket.current = ticket;
+  }, [ticket]);
+  const compact =
+    reading &&
+    !editing &&
+    !composing &&
+    !draft &&
+    !images.length &&
+    !anchor &&
+    !status &&
+    !locked &&
+    !model.open &&
+    !mention.open &&
+    !slash.open;
+  const send = () => {
+    if (canSend) requestNotificationPermission();
+    onSend();
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (locked || isComposingEvent(event)) return;
     if (mention.open) {
       if (event.key === "Escape") {
         event.preventDefault();
         mention.dismiss();
+        return;
+      }
+      // A pending or empty file list must not turn completion into Send or Steer.
+      if (event.key === "Enter") {
+        if (event.shiftKey) return;
+        event.preventDefault();
+        if (mention.row && !event.repeat) mention.accept(mention.row);
         return;
       }
       if (mention.row) {
@@ -251,7 +299,7 @@ export function ChatComposer({
           );
           return;
         }
-        if (event.key === "Enter" || event.key === "Tab") {
+        if (event.key === "Tab" && !event.shiftKey) {
           event.preventDefault();
           mention.accept(mention.row);
           return;
@@ -319,10 +367,22 @@ export function ChatComposer({
       // Into the running reply: Enter steers, Alt+Enter queues behind it.
       if (running && input) {
         if (input.enabled) input.onInput(event.altKey ? "queue" : "steer");
-      } else onSend();
+      } else send();
     }
   };
 
+  const keyboardHint = running
+    ? input?.enabled && hint
+    : !locked &&
+      !mention.open &&
+      !slash.open &&
+      !composing &&
+      t("Enter to send · Shift+Enter for a new line");
+  const placeholder = compact
+    ? t("Continue conversation…")
+    : cadence.known && cadence.armed
+      ? t("Describe your goal…")
+      : t("What would you like to do?");
   const manualLabel =
     manual === null
       ? t(
@@ -336,6 +396,14 @@ export function ChatComposer({
       ref={form}
       className="chat-composer"
       data-flow={flow || undefined}
+      data-compact={compact || undefined}
+      onFocusCapture={(event) => {
+        if (!compact && event.target.tagName !== "TEXTAREA") setEditing(true);
+      }}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setEditing(false);
+      }}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
       }}
@@ -354,7 +422,7 @@ export function ChatComposer({
         // about to be disabled or replaced by Stop.
         if (canSend && submitter && document.activeElement === submitter)
           inputRef.current?.focus({ preventScroll: true });
-        onSend();
+        send();
       }}
     >
       <input
@@ -466,7 +534,7 @@ export function ChatComposer({
           mention.open ? mention.rowId : slash.open ? slash.rowId : undefined
         }
         value={value}
-        placeholder={t("Message")}
+        placeholder={placeholder}
         rows={1}
         onInput={(event) => {
           const { inputType, data } = event.nativeEvent as InputEvent;
@@ -495,8 +563,19 @@ export function ChatComposer({
           const { selectionStart, selectionEnd } = event.currentTarget;
           setCaret(selectionStart === selectionEnd ? selectionStart : -1);
         }}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onPointerDown={() => {
+          if (compact) setEditing(true);
+        }}
+        onCompositionStart={() => setComposing(true)}
+        onCompositionEnd={() => setComposing(false)}
+        onFocus={() => {
+          setFocused(true);
+          if (reading) setEditing(true);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          setComposing(false);
+        }}
         onCopy={(event) => {
           if (!folded) return;
           const { selectionStart, selectionEnd } = event.currentTarget;
@@ -558,7 +637,7 @@ export function ChatComposer({
           aria-description={imageLockReason}
           onClick={() => fileInput.current?.click()}
         >
-          <FiImage aria-hidden="true" />
+          <FiPlus aria-hidden="true" />
         </button>
         <ModelPicker {...model} />
         {workspace?.folderName && (
@@ -584,7 +663,7 @@ export function ChatComposer({
         )}
         <WorkspaceGitChip git={workspace?.git} />
         <span className="composer-hint">
-          {running && input?.enabled ? hint : null}
+          {keyboardHint && <span>{keyboardHint}</span>}
         </span>
         <CadenceModeButton {...cadence} />
         {workspace?.costUsd !== undefined && workspace.costUsd > 0 && (
@@ -600,6 +679,23 @@ export function ChatComposer({
         )}
         <span className="composer-mobile-sep" aria-hidden="true" />
         <div className="composer-toolbar composer-delivery">
+          {compact && reading && (
+            <button
+              type="button"
+              className="ghost icon island-latest"
+              data-unread={reading.unread || undefined}
+              aria-label={
+                running
+                  ? t("Latest messages · Replying")
+                  : reading.unread
+                    ? t("Latest messages · New reply")
+                    : t("Latest messages")
+              }
+              onClick={reading.latest}
+            >
+              <FiArrowDown aria-hidden="true" />
+            </button>
+          )}
           {running && input?.enabled && (
             <span className="composer-split">
               <button
@@ -628,6 +724,7 @@ export function ChatComposer({
               className="danger"
               aria-label={t("Stop response")}
               title={(!canStop && stopBlocked) || t("Stop response")}
+              aria-description={!canStop ? stopBlocked : undefined}
               disabled={!canStop}
               onClick={onStop}
             >
@@ -637,6 +734,7 @@ export function ChatComposer({
             <button
               aria-label={t("Send")}
               title={(!canSend && status) || hint || t("Send")}
+              aria-description={!canSend ? (status ?? announcement) : undefined}
               onMouseDown={(event) => {
                 if (document.activeElement === inputRef.current)
                   event.preventDefault();

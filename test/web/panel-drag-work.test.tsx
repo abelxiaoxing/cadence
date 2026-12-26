@@ -179,7 +179,6 @@ it("shell previews both panels live and persists only the final changed width on
       status: null,
       folder: null,
       content: null,
-      onRefresh() {},
     });
     const all = elements(tree);
     const layout = all.find((el) => el.props.className === "layout");

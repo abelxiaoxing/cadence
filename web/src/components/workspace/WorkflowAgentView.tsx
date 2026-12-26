@@ -14,6 +14,7 @@ import { useWorkbench } from "../../client/use-workbench";
 import { useWorkspaceGit } from "../../client/use-workspace-git";
 import { lastSegment } from "../../client/user-files";
 import { describeError, useT } from "../../i18n/locale";
+import { ConversationTitle } from "../../layout/ConversationTitle";
 import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
   followResize,
@@ -286,25 +287,27 @@ function AgentView({
       aria-label={t("Subagent context")}
     >
       {!mobile && (
-        <header className="conversation-header">
-          <div className="conversation-heading">
-            <button type="button" className="ghost" onClick={onBack}>
-              {backLabel}
-            </button>
-            <FiCpu aria-hidden="true" />
-            <h2 title={agent.stepId}>
-              {step
-                ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
-                : agent.label}
-            </h2>
-            <span className="conversation-badge">{t("Subagent")}</span>
+        <ConversationTitle>
+          <div className="conversation-header">
+            <div className="conversation-heading">
+              <button type="button" className="ghost" onClick={onBack}>
+                {backLabel}
+              </button>
+              <FiCpu aria-hidden="true" />
+              <h2 title={agent.stepId}>
+                {step
+                  ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
+                  : agent.label}
+              </h2>
+              <span className="conversation-badge">{t("Subagent")}</span>
+            </div>
+            {(step ?? run) && (
+              <span className={`ep-state ${(step ?? run)?.status}`}>
+                {tx((step ?? run)?.status ?? "")}
+              </span>
+            )}
           </div>
-          {(step ?? run) && (
-            <span className={`ep-state ${(step ?? run)?.status}`}>
-              {tx((step ?? run)?.status ?? "")}
-            </span>
-          )}
-        </header>
+        </ConversationTitle>
       )}
       <div
         className="chat-messages"
@@ -394,7 +397,9 @@ function AgentView({
               {t("Workflow")}: {run.goal} · {tx(run.phase)} · {tx(run.status)}
             </p>
           )}
-          {transcript.error && <p role="alert">{transcript.error}</p>}
+          {transcript.error && (
+            <p role="alert">{describeError(t, transcript.error)}</p>
+          )}
           {pages > 0 && (
             <nav aria-label={t("Earlier agent activity")}>
               <button
@@ -439,7 +444,9 @@ function AgentView({
                   {t("Older activity is no longer retained.")}
                 </p>
               )}
-              {current && history.error && <p role="alert">{history.error}</p>}
+              {current && history.error && (
+                <p role="alert">{describeError(t, history.error)}</p>
+              )}
             </nav>
           )}
           {turn ? (
@@ -485,7 +492,9 @@ function AgentView({
               {detail && result.value?.kind === "file" && (
                 <RetainedStepResult file={result.value} />
               )}
-              {detail && result.error && <p role="alert">{result.error}</p>}
+              {detail && result.error && (
+                <p role="alert">{describeError(t, result.error)}</p>
+              )}
             </section>
           )}
         </div>

@@ -731,9 +731,7 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
   expect(html).toMatch(/<textarea aria-label="Message"/);
   expect(html).not.toMatch(/<textarea[^>]*disabled/);
   expect(html).toMatch(/<button[^>]*class="primary"[^>]*disabled=""/);
-  expect(html).toMatch(
-    /class="statusbar-right".*aria-label="Switch working folder"/,
-  );
+  expect(html).not.toContain('class="status-cwd"');
   for (const label of [
     "Workbench projects",
     "Your workbench, your projects",
@@ -843,7 +841,7 @@ it("restoration and missing-folder guidance stay inside the conversation, withou
     <FolderSetup ready={false} onChooseFolder={open} onRefresh={open} />,
   );
   expect(loading).toMatch(/class="primary welcome-action"[^>]*disabled=""/);
-  expect(loading).toMatch(/class="status-cwd"[^>]*disabled=""/);
+  expect(loading).not.toContain('class="status-cwd"');
   expect(open).not.toHaveBeenCalled();
 });
 
@@ -1426,7 +1424,7 @@ it("folder setup keeps a text draft and model preselection, never a Send intent"
   expect(html).not.toContain("<form");
   expect(html).toMatch(/<button[^>]*class="mode-toggle off"[^>]*disabled=""/);
   expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
-  expect(html).toContain('<span class="mode-switch" aria-hidden="true">');
+  expect(html).toContain('class="mode-chat" aria-pressed="true" disabled=""');
   expect(html).not.toContain("Cadence state unavailable");
   expect(html).toContain('title="Choose a working folder first"');
   expect(html).toMatch(/<button[^>]*class="primary"[^>]*disabled=""/);

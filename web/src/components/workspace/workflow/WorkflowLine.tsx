@@ -1,6 +1,6 @@
 /** Inline conversation workflow summary row, live elapsed timer, stages,
  * current activity, and settled outcome summary. */
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import {
   FiAlertTriangle,
   FiCheck,
@@ -19,13 +19,22 @@ import { describeError, type MessageKey, useT } from "../../../i18n/locale";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import { CopyButton } from "../../rich/CopyButton";
 import { HalfRingSpinner } from "../ChatSteps";
+import { subagentMembers } from "../execution-deck-helpers";
 import {
   AssignmentBoard,
   acceptanceLabel,
   checkLabel,
   Deviations,
 } from "../WorkflowEvidence";
+import { CadencePulse } from "./CadencePulse";
 import {
+  type PatchObservation,
+  RecordedPatch,
+  recordedPatch,
+} from "./RecordedPatch";
+import { RunTimeline } from "./RunTimeline";
+import {
+  branchName,
   branchWarning,
   type CanCancelWorkflow,
   formatElapsed,
@@ -65,8 +74,6 @@ function ElapsedClock({
       title={[phase, age].filter(Boolean).join(" · ")}
     >
       {phase}
-      {" · "}
-      <span className="working-spin" aria-hidden="true" />
       {age && ` · ${age}`}
     </span>
   );
@@ -122,7 +129,11 @@ export function WorkflowStages({ run }: { run: WorkflowRun }) {
   return (
     <ol className="workflow-stages" aria-label={t("Workflow progress")}>
       {stages.map((stage) => (
-        <li key={stage.key} className={`workflow-stage ${stage.state}`}>
+        <li
+          key={stage.key}
+          className={`workflow-stage ${stage.state}`}
+          aria-current={stage.state === "current" ? "step" : undefined}
+        >
           <span className="workflow-stage-dot" aria-hidden="true">
             {stage.state === "done" ? (
               <FiCheck />
@@ -169,6 +180,73 @@ function CurrentSteps({ run, now }: { run: WorkflowRun; now?: number }) {
   );
 }
 
+function ParallelAgents({
+  run,
+  onOpenStep,
+}: {
+  run: WorkflowRun;
+  onOpenStep?(step: WorkflowStep): void;
+}) {
+  const translator = useT();
+  const { t, tx } = translator;
+  const members = subagentMembers([run], translator);
+  if (members.length < 2) return null;
+  return (
+    <section
+      className="workflow-parallel-matrix"
+      aria-label={t("Subagents in this run")}
+    >
+      <h4 className="workflow-line-heading">{t("Subagents in this run")}</h4>
+      <div className="workflow-parallel-grid">
+        {members.map(({ step, label, activity, key }) => {
+          const started = step.timing?.startedAt;
+          const settled = step.timing?.settledAt;
+          const active = step.status === "running";
+          const body = (
+            <>
+              <span className={`agent-dot ${step.status}`} aria-hidden="true" />
+              <span className="workflow-parallel-name">{label}</span>
+              <span className="workflow-parallel-meta">
+                {tx(step.kind)} · {tx(step.status)}
+                {active && started != null ? (
+                  <>
+                    {" "}
+                    · <ElapsedClock at={started} />
+                  </>
+                ) : started != null && settled != null && settled >= started ? (
+                  ` · ${formatElapsed(Math.round((settled - started) / 1000), t)}`
+                ) : null}
+                {active &&
+                  step.live &&
+                  ` · ${t("Tools")} ${step.live.toolCount}`}
+              </span>
+              {active && (
+                <span className="workflow-parallel-target">{activity}</span>
+              )}
+            </>
+          );
+          const className = `workflow-parallel-card ${step.status}`;
+          return step.childRunId && onOpenStep ? (
+            <button
+              type="button"
+              key={key}
+              className={className}
+              title={`${t("Open subagent context")} · ${label}`}
+              onClick={() => onOpenStep(step)}
+            >
+              {body}
+            </button>
+          ) : (
+            <div key={key} className={className}>
+              {body}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function WorkflowOutcome({
   run,
   onDiscuss,
@@ -195,14 +273,34 @@ export function WorkflowOutcome({
     changedFiles.length,
   );
   const changedTruncated = changedTotal > changedFiles.length;
+  const changes = run.retained?.changes;
+  const acceptance = d?.acceptance;
+  const direct = !d && run.verification;
+  const patches = useMemo(() => {
+    const observed: PatchObservation[] = [];
+    for (const step of run.steps) {
+      const patch = recordedPatch(step);
+      if (patch) observed.push(patch);
+    }
+    return observed;
+  }, [run.steps]);
+  const risk =
+    d &&
+    !unmerged &&
+    (d.integration.reason ||
+      ["blocked", "unknown"].includes(d.integration.status));
   const facts =
     commit ||
     unmerged ||
     changedTotal > 0 ||
-    d?.acceptance ||
+    patches.length > 0 ||
+    changes ||
+    risk ||
+    d?.postChecks ||
+    acceptance ||
     duration ||
     sync?.backup ||
-    run.verification;
+    direct;
   return (
     <>
       {notice && <p className="workflow-outcome-notice">{tx(notice)}</p>}
@@ -231,6 +329,23 @@ export function WorkflowOutcome({
       )}
       {facts && (
         <dl className="workflow-outcome">
+          {d && (
+            <>
+              <dt>{t("Delivery target")}</dt>
+              <dd>
+                <code>{branchName(d.binding.target.branch)}</code>
+              </dd>
+            </>
+          )}
+          {d && risk && (
+            <>
+              <dt>{t("Local integration")}</dt>
+              <dd className="workflow-risk">
+                {tx(d.integration.status)}
+                {d.integration.reason && ` · ${tx(d.integration.reason)}`}
+              </dd>
+            </>
+          )}
           {commit && (
             <>
               <dt>{t("Actual local merge commit:")}</dt>
@@ -244,19 +359,51 @@ export function WorkflowOutcome({
               <dt>{t("Uncommitted changes preserved")}</dt>
               <dd>
                 <code>{sync.backup.ref}</code> · {t("Expires in 30 days")}
+                {!!sync.fused?.length && (
+                  <details className="workflow-changed-more">
+                    <summary>
+                      {t("Carried over local edits ({count})", {
+                        count: sync.fused.length,
+                      })}
+                    </summary>
+                    <ul>
+                      {sync.fused.map((path) => (
+                        <li key={path}>
+                          <code>{path}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </dd>
             </>
           )}
-          {run.verification && !d && (
+          {direct && (
             <>
               <dt>{t("Candidate acceptance")}</dt>
-              <dd>{checkLabel(run.verification, t)}</dd>
+              <dd>
+                {run.deviations?.some((item) => item.waives.length)
+                  ? t("Checks set aside")
+                  : checkLabel(direct, t)}
+                <ul className="workflow-checks">
+                  {run.steps.map((step) =>
+                    step.kind === "check" && direct.steps.includes(step.id) ? (
+                      <li key={step.id}>
+                        <code title={step.id}>
+                          {workflowAgentLabel(step.id)}
+                        </code>{" "}
+                        · {tx(step.status)}
+                      </li>
+                    ) : null,
+                  )}
+                </ul>
+              </dd>
             </>
           )}
           {unmerged && (
             <>
               <dt>{t("Local integration")}</dt>
-              <dd>
+              <dd className="workflow-risk">
                 {branchWarning(unmerged, t)}
                 <CopyButton
                   text={unmerged.taskBranch}
@@ -279,6 +426,57 @@ export function WorkflowOutcome({
             <>
               <dt>{t("Candidate acceptance")}</dt>
               <dd>{acceptanceLabel(d.acceptance, t)}</dd>
+            </>
+          )}
+          {!!acceptance?.checks.length && (
+            <>
+              <dt>{t("Recorded checks")}</dt>
+              <dd>
+                {acceptance?.group && (
+                  <p>
+                    {t("together with other deliveries, as {tip}", {
+                      tip: acceptance.group.tip,
+                    })}
+                  </p>
+                )}
+                <ul className="workflow-checks">
+                  {acceptance.checks.map((id) => (
+                    <li key={id}>
+                      <code title={id}>{workflowAgentLabel(id)}</code>
+                      {acceptance?.waived?.includes(id) && (
+                        <span className="workflow-risk">
+                          {" "}
+                          · {tx("failed")} ·{" "}
+                          {t("set aside by a recorded deviation")}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          )}
+          {d?.postChecks && (
+            <>
+              <dt>{t("Post-merge checks")}</dt>
+              <dd
+                className={
+                  d.postChecks === "passed" ? undefined : "workflow-risk"
+                }
+              >
+                {tx(d.postChecks)}
+              </dd>
+            </>
+          )}
+          {changes && (
+            <>
+              <dt>{t("Preserved file changes")}</dt>
+              <dd>
+                {t(
+                  "{added} added · {changed} modified · {deleted} deleted",
+                  changes,
+                )}
+              </dd>
             </>
           )}
           {changedTotal > 0 && (
@@ -322,6 +520,16 @@ export function WorkflowOutcome({
                       )}
                     </p>
                   ))}
+              </dd>
+            </>
+          )}
+          {patches.length > 0 && (
+            <>
+              <dt>{t("Observed diff")}</dt>
+              <dd>
+                {patches.map((patch) => (
+                  <RecordedPatch key={patch.step.id} patch={patch} />
+                ))}
               </dd>
             </>
           )}
@@ -435,14 +643,6 @@ export function WorkflowLine({
       ? run.notice.split("\n").find((line) => line.trim())
       : "");
   const state = join([lead, deviated, tail]);
-  const parallelSteps =
-    expanded &&
-    run.steps.filter(
-      (step) =>
-        Boolean(step.childRunId) ||
-        (step.status === "running" &&
-          !["check", "checkpoint", "git"].includes(step.kind)),
-    );
   return (
     <article
       className={`workflow-line ${run.status}${expanded ? " expanded" : ""}`}
@@ -463,7 +663,7 @@ export function WorkflowLine({
           }
           onClick={() => setUserToggled((shown) => !(shown ?? defaultExpanded))}
         >
-          <span className={`agent-dot ${run.status}`} aria-hidden="true" />
+          <CadencePulse run={run} />
           <span className="workflow-line-goal" id={goal}>
             {run.goal}
           </span>
@@ -503,69 +703,6 @@ export function WorkflowLine({
         <p className="workflow-line-reason" title={reason}>
           {tx(reason)}
         </p>
-      )}
-      {parallelSteps && parallelSteps.length >= 2 && (
-        <section
-          className="workflow-parallel-matrix"
-          aria-label={t("Subagents in this run")}
-        >
-          <p className="workflow-parallel-head">{t("Subagents in this run")}</p>
-          <div className="workflow-parallel-grid">
-            {parallelSteps.map((step) => {
-              const label = workflowAgentLabel(step.id);
-              const started = step.timing?.startedAt;
-              const settled = step.timing?.settledAt;
-              const elapsed =
-                started && settled && settled >= started
-                  ? formatElapsed(Math.round((settled - started) / 1000), t)
-                  : "";
-              const clickable = Boolean(step.childRunId && onOpenStep);
-              return clickable ? (
-                <button
-                  type="button"
-                  key={step.id}
-                  className={`workflow-parallel-card ${step.status}`}
-                  title={step.live?.currentTarget || label}
-                  onClick={() => onOpenStep?.(step)}
-                >
-                  <span
-                    className={`agent-dot ${step.status}`}
-                    aria-hidden="true"
-                  />
-                  <span className="workflow-parallel-name">{label}</span>
-                  <span className="workflow-parallel-meta">
-                    {step.status === "running" && started ? (
-                      <ElapsedClock at={started} />
-                    ) : (
-                      elapsed || tx(step.status)
-                    )}
-                    {step.live?.toolCount !== undefined
-                      ? ` / ${step.live.toolCount}⚙`
-                      : ""}
-                  </span>
-                </button>
-              ) : (
-                <div
-                  key={step.id}
-                  className={`workflow-parallel-card ${step.status}`}
-                >
-                  <span
-                    className={`agent-dot ${step.status}`}
-                    aria-hidden="true"
-                  />
-                  <span className="workflow-parallel-name">{label}</span>
-                  <span className="workflow-parallel-meta">
-                    {step.status === "running" && started ? (
-                      <ElapsedClock at={started} />
-                    ) : (
-                      elapsed || tx(step.status)
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
       )}
       {expanded && (
         <WorkflowLineProgress
@@ -607,14 +744,16 @@ export function WorkflowLineProgress({
       )}
       {live && <CurrentSteps run={run} now={now} />}
 
+      {!!run.deviations?.length && <Deviations run={run} />}
+      {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
+      <ParallelAgents run={run} onOpenStep={onOpenStep} />
+      <RunTimeline run={run} />
       <AssignmentBoard
         run={run}
         steps={run.steps}
         partial={(run.stepsBefore ?? 0) > 0}
         onOpen={onOpenStep}
       />
-      {!!run.deviations?.length && <Deviations run={run} />}
-      {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
       {record}
     </div>
   );

@@ -20,9 +20,46 @@ import {
   type AssignmentState,
   assignmentCounts,
   assignmentRows,
+  checkSetAside,
   describeCounts,
+  researchLabel,
+  workflowAgentLabel,
 } from "../../navigation/workflow-assignments";
 import { HalfRingSpinner } from "./ChatSteps";
+
+/** Preserve the owner's native status, including historical exceptions. */
+export function WorkflowStepSummary({
+  run,
+  step,
+}: {
+  run: WorkflowRun;
+  step: WorkflowStep;
+}) {
+  const { t, tx } = useT();
+  const assignment = workflowAgentLabel(step.id);
+  const question = step.kind === "research" && researchLabel(assignment, t);
+  return (
+    <>
+      <span className="workflow-step-name">
+        {question ||
+          (assignment === step.kind
+            ? tx(step.kind)
+            : `${tx(step.kind)} · ${assignment}`)}
+      </span>
+      <span
+        className={`workflow-status ${step.expectedRed ? "baseline" : step.status}`}
+      >
+        {tx(stepDisplayState(step))}
+      </span>
+      {checkSetAside(run, step) && (
+        <span className="workflow-set-aside">
+          {t("set aside by a recorded deviation")}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function acceptanceLabel(
   record: NonNullable<DeliveryObservation["acceptance"]>,
   t: Translator["t"],

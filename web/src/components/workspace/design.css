@@ -293,7 +293,7 @@
 .design-line-action {
   flex: none;
   color: var(--accent-text);
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
   font-weight: 500;
   white-space: nowrap;
 }

@@ -144,10 +144,14 @@ it("renders one closed model button, no native select, and a neutral loading sta
   expect(open).toContain("请等待回复完成。");
   expect(open).not.toMatch(/所有者|显式/);
 });
-it("a bare public error code keeps its untranslated code without claiming a completed read", () => {
+it("translates public error codes without claiming an uncertain operation failed", () => {
   const t = (key: string, vars?: Record<string, string>) =>
     translate("zh", key, vars);
   expect(describeError(t as never, "unavailable")).toBe("服务暂不可用。");
+  expect(describeError(t as never, "invalid")).toBe("请求无效。");
+  expect(describeError(t as never, "receipt-inconclusive")).toBe(
+    "结果尚未确认，请先查看状态再决定是否重试。",
+  );
   expect(describeError(t as never, "stale")).toBe("状态已更新，请刷新后重试。");
   expect(describeError(t as never, "corrupt-selected")).toBe("配置异常。");
   expect(describeError(t as never, "Send refused: stale")).toBe(

@@ -1,6 +1,6 @@
 // Zern WebUI upgrade: ExecutionDeck, read-only agent composer, transcript enhancements.
 import { randomUUID } from "node:crypto";
-import { act, type ReactNode } from "react";
+import { act, isValidElement, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +201,8 @@ describe("ExecutionDeck", () => {
     const visible = active.replace(/<[^>]*>/g, "");
     expect(visible).not.toMatch(/claude-sonnet|src\/index.ts|时间线/);
     expect(visible.match(/11%/g)).toHaveLength(4);
+    expect(visible).toContain("实施中");
+    expect(active).toContain("cadence-pulse working");
     expect(visible).toContain("3%");
     expect(active).toMatch(/<meter [^>]*max="1000000"[^>]*value="30000"/);
     expect(active).not.toContain("deck-details");
@@ -382,6 +384,181 @@ describe("ExecutionDeck", () => {
     expect(html).toContain(">0:12</span>");
     expect(html).not.toContain("60m");
   });
+
+  it("ignores outside pointer/focus and Escape events while a modal dialog (such as ReadingButton) is open", async () => {
+    const run = makeRun();
+    let openDialog: { closest: (sel: string) => unknown } | null = null;
+    const doc = Object.assign(new EventTarget(), {
+      documentElement: {},
+      title: "",
+      querySelector: (selector: string) =>
+        selector === "dialog[open]" ? openDialog : null,
+    });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("window", {
+      location: new URL("http://localhost/app"),
+      HTMLIFrameElement: class {},
+    });
+    vi.stubGlobal("document", doc);
+    class FakeElement {
+      constructor(private readonly inDialog: boolean) {}
+      closest(selector: string) {
+        return selector === "dialog[open]" && this.inDialog ? this : null;
+      }
+    }
+    vi.stubGlobal("Element", FakeElement);
+
+    const container = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: doc,
+    });
+    const root = createRoot(container as unknown as HTMLElement);
+    let tree!: ReactElement;
+    function Probe() {
+      const deck = ExecutionDeck({ client: dummyClient, runs: [run] });
+      if (!deck) return null;
+      const Bar = deck.type as (props: unknown) => ReactElement;
+      tree = Bar(deck.props);
+      return null;
+    }
+    const findAll = (
+      node: ReactNode,
+      pred: (el: ReactElement<Record<string, unknown>>) => boolean,
+    ): ReactElement<Record<string, unknown>>[] => {
+      if (Array.isArray(node)) return node.flatMap((c) => findAll(c, pred));
+      if (!isValidElement<Record<string, unknown>>(node)) return [];
+      return [
+        ...(pred(node) ? [node] : []),
+        ...findAll(node.props.children as ReactNode, pred),
+      ];
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <LocaleProvider initial="en">
+            <Probe />
+          </LocaleProvider>,
+        );
+      });
+      const [shellEl] = findAll(
+        tree,
+        (el) => el.type === "div" && el.props.className === "deck-shell",
+      );
+      const insideNode = new FakeElement(false);
+      const outsideNode = new FakeElement(false);
+      const dialogChild = new FakeElement(true);
+      (
+        shellEl.props.ref as {
+          current: { contains: (node: unknown) => boolean } | null;
+        }
+      ).current = { contains: (node) => node === insideNode };
+
+      const [toggleBtn] = findAll(
+        tree,
+        (el) =>
+          el.type === "button" && el.props.className === "ghost deck-toggle",
+      );
+      const triggerFocus = vi.fn();
+      await act(async () => {
+        (
+          toggleBtn.props.onClick as (event: {
+            currentTarget: { focus: () => void };
+          }) => void
+        )({ currentTarget: { focus: triggerFocus } });
+      });
+      expect(
+        findAll(
+          tree,
+          (el) =>
+            el.type === "button" && el.props.className === "ghost deck-toggle",
+        )[0].props["aria-expanded"],
+      ).toBe(true);
+
+      // Portaled ActionDialog opens: focusin/pointerdown outside shell and Escape must not collapse the deck.
+      openDialog = dialogChild;
+      const fireOutside = (type: string, target: unknown) => {
+        const ev = new Event(type, { cancelable: true });
+        Object.defineProperty(ev, "target", { value: target });
+        return doc.dispatchEvent(ev);
+      };
+      await act(async () => {
+        fireOutside("focusin", dialogChild);
+        fireOutside("pointerdown", dialogChild);
+      });
+      const escWithDialog = Object.assign(
+        new Event("keydown", { cancelable: true }),
+        { key: "Escape", isComposing: false },
+      );
+      Object.defineProperty(escWithDialog, "target", { value: dialogChild });
+      let escAllowed = true;
+      await act(async () => {
+        escAllowed = doc.dispatchEvent(escWithDialog);
+      });
+      expect(escAllowed).toBe(true);
+      expect(
+        findAll(
+          tree,
+          (el) =>
+            el.type === "button" && el.props.className === "ghost deck-toggle",
+        )[0].props["aria-expanded"],
+      ).toBe(true);
+
+      // Even when querySelector returns null, a target inside dialog[open] is still ignored.
+      openDialog = null;
+      await act(async () => {
+        fireOutside("focusin", dialogChild);
+      });
+      expect(
+        findAll(
+          tree,
+          (el) =>
+            el.type === "button" && el.props.className === "ghost deck-toggle",
+        )[0].props["aria-expanded"],
+      ).toBe(true);
+
+      // Once no dialog is open, Escape collapses the deck and returns focus to the trigger.
+      const escNoDialog = Object.assign(
+        new Event("keydown", { cancelable: true }),
+        { key: "Escape", isComposing: false },
+      );
+      Object.defineProperty(escNoDialog, "target", { value: outsideNode });
+      await act(async () => {
+        escAllowed = doc.dispatchEvent(escNoDialog);
+      });
+      expect(escAllowed).toBe(false);
+      expect(triggerFocus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(
+        findAll(
+          tree,
+          (el) =>
+            el.type === "button" && el.props.className === "ghost deck-toggle",
+        )[0].props["aria-expanded"],
+      ).toBe(false);
+
+      // Re-open and verify outside pointerdown collapses once no dialog is open.
+      await act(async () => {
+        (
+          toggleBtn.props.onClick as (event: {
+            currentTarget: { focus: () => void };
+          }) => void
+        )({ currentTarget: { focus: triggerFocus } });
+      });
+      await act(async () => {
+        fireOutside("pointerdown", outsideNode);
+      });
+      expect(
+        findAll(
+          tree,
+          (el) =>
+            el.type === "button" && el.props.className === "ghost deck-toggle",
+        )[0].props["aria-expanded"],
+      ).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("Zern transcript presentation", () => {
@@ -427,9 +604,9 @@ describe("Zern transcript presentation", () => {
     expect(html).toContain("首字耗时 1m12s");
     expect(html).toContain('class="read-batch"');
     expect(html).toContain("index.ts");
-    expect(html).toContain("styles.css");
-    expect(html).toContain("TS");
-    expect(html).toContain("CSS");
+    expect(html).toContain('class="read-pill-name">styles.css</span>');
+    expect(html).toContain('title="web/src/styles.css"');
+    expect(html).not.toMatch(/>(?:TS|CSS)<\/span>/);
     expect(html).toContain("12ms");
     expect(html).toContain("1.4s");
 
@@ -483,7 +660,10 @@ describe("Zern transcript presentation", () => {
     expect(html).not.toContain("等待并行子代理完成");
     expect(html).toContain("worker-a");
     expect(html).toContain("worker-b");
-    expect(html).toContain("7⚙");
+    expect(html).toContain("工具 7");
+    expect(html).toContain("src/index.ts");
+    expect(html).toContain("web/src/App.tsx");
+    expect(html).toContain("执行时间线");
   });
 
   it("loads live thinking preview asynchronously via useStepDetail without exposing it in SSR", async () => {

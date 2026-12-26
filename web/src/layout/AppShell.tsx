@@ -12,26 +12,22 @@ import {
 import {
   FiChevronDown,
   FiChevronRight,
-  FiCommand,
   FiDownload,
   FiFolder,
   FiGlobe,
-  FiLogOut,
   FiMenu,
-  FiMonitor,
   FiMoon,
   FiMoreHorizontal,
-  FiPlus,
-  FiRefreshCw,
-  FiSearch,
   FiServer,
   FiSidebar,
   FiSun,
   FiX,
 } from "react-icons/fi";
-import { formatShortcutHint } from "../app/use-app-shortcuts";
+import { formatShortcutHint, isApplePlatform } from "../components/ui/keyboard";
+import { NewConversationIcon } from "../components/workspace/ConversationActions";
 import { type MessageKey, useT } from "../i18n/locale";
 import { Crystal } from "../optics/Crystal";
+import { ConversationTitleHost } from "./ConversationTitle";
 import { ResizeHandle } from "./ResizeHandle";
 import { ToastStack } from "./ToastStack";
 import {
@@ -49,9 +45,8 @@ import { useSwipeDrawer } from "./use-swipe-drawer";
 const THEMES: Readonly<
   Record<ThemeChoice, readonly [typeof FiSun, MessageKey]>
 > = {
-  system: [FiMonitor, "System"],
-  light: [FiSun, "Light"],
-  dark: [FiMoon, "Dark"],
+  light: [FiSun, "Soft Mint"],
+  dark: [FiMoon, "Obsidian"],
 };
 
 type PanelLayout = ReturnType<typeof usePanelLayout>;
@@ -70,17 +65,11 @@ export function AppShell({
   mobileTitle,
   mobileBack,
   mobileStatusDot,
-  onRefresh,
-  onDisconnect,
   onOpenService,
   onPreloadService,
-  onOpenPalette,
-  onPreloadPalette,
   onNewChat,
-  onFindInChat,
   onExportMarkdown,
   roleSettings,
-  moreActions,
   content,
   overlay,
   modalOpen = false,
@@ -101,23 +90,17 @@ export function AppShell({
   mobileBack?(): void;
   /** Glanceable status indicator beside the mobile topbar title. */
   mobileStatusDot?: "ok" | "busy" | "error" | "";
-  onRefresh(): void;
-  onDisconnect?(): void;
   onOpenService?(): void;
   onPreloadService?(): void;
-  onOpenPalette?(): void;
-  onPreloadPalette?(): void;
   onNewChat?(): void;
-  onFindInChat?(): void;
   onExportMarkdown?(): void;
   roleSettings?: ReactNode;
-  moreActions?: ReactNode;
   content: ReactNode;
   /** A layer covering the whole centre column. The content under it stays
    * mounted, but is inert and hidden from assistive technology until the
    * overlay goes away. */
   overlay?: ReactNode;
-  /** True while a sibling top-level modal (e.g. CommandPalette) covers the shell. */
+  /** True while a sibling modal covers the shell. */
   modalOpen?: boolean;
 }) {
   const { t, locale, setLocale } = useT();
@@ -132,7 +115,7 @@ export function AppShell({
     current: t(themeName),
     next: t(THEMES[nextTheme(theme)][1]),
   });
-  const paletteHint = formatShortcutHint("Mod+K");
+  const [titleHost, setTitleHost] = useState<HTMLDivElement | null>(null);
   // Keep drag frames local to the shell, not the app that owns preferences.
   const [left, previewLeft] = useState<number>();
   const [right, previewRight] = useState<number>();
@@ -200,6 +183,8 @@ export function AppShell({
           className="panel-toggle navigation-toggle"
           aria-label={t("Toggle conversation navigation")}
           aria-expanded={mobile ? drawer === "left" : panels.navigation}
+          aria-keyshortcuts={isApplePlatform() ? "Meta+B" : "Control+B"}
+          title={`${t("Toggle conversation navigation")} · ${formatShortcutHint("Mod+B")}`}
           onClick={() => {
             setDetailsOpen(false);
             panels.toggle("left");
@@ -253,7 +238,7 @@ export function AppShell({
                     title={t("New conversation")}
                     onClick={onNewChat}
                   >
-                    <FiPlus aria-hidden="true" />
+                    <NewConversationIcon />
                   </button>
                 )}
               </div>
@@ -267,53 +252,29 @@ export function AppShell({
               </span>
               <h1 className="brand-name">Cadence</h1>
             </span>
-            <span className="tb-spacer" aria-hidden="true" />
-            {toolbar}
-            <span className="tb-spacer" aria-hidden="true" />
+            {toolbar ? (
+              <>
+                <span className="tb-spacer" aria-hidden="true" />
+                {toolbar}
+                <span className="tb-spacer" aria-hidden="true" />
+              </>
+            ) : (
+              <div
+                className="topbar-title"
+                ref={setTitleHost}
+                inert={overlay != null || drawer !== null}
+              />
+            )}
+            <div className="statusbar">{status}</div>
             <div className="tb-actions">
               {actions}
-              {onOpenPalette && (
-                <button
-                  type="button"
-                  className="chip chip-palette"
-                  aria-label={t("Command palette")}
-                  data-tip={`${t("Command palette")} (${paletteHint})`}
-                  onMouseEnter={onPreloadPalette}
-                  onFocus={onPreloadPalette}
-                  onClick={onOpenPalette}
-                >
-                  <FiSearch aria-hidden="true" />
-                  <span className="chip-palette-label">{t("Search…")}</span>
-                  <kbd className="chip-palette-kbd">{paletteHint}</kbd>
-                </button>
-              )}
-              <button
-                type="button"
-                className="chip chip-lang"
-                lang={locale === "zh" ? "en" : "zh-CN"}
-                aria-label={
-                  locale === "zh" ? "Switch to English" : "切换到中文"
-                }
-                data-tip={locale === "zh" ? "Switch to English" : "切换到中文"}
-                onClick={toggleLocale}
-              >
-                <FiGlobe aria-hidden="true" />
-                <span>{locale === "zh" ? "EN" : "中文"}</span>
-              </button>
-              <button
-                type="button"
-                className="chip chip-theme"
-                aria-label={themeTip}
-                data-tip={themeTip}
-                onClick={toggleTheme}
-              >
-                <ThemeIcon aria-hidden="true" />
-              </button>
               <details
                 className="more-menu"
                 ref={moreMenu}
                 onKeyDown={(event) => {
-                  if (event.key === "Escape" && moreMenu.current) {
+                  if (event.key === "Escape" && moreMenu.current?.open) {
+                    event.preventDefault();
+                    event.stopPropagation();
                     moreMenu.current.open = false;
                     moreMenu.current.querySelector("summary")?.focus();
                   }
@@ -331,19 +292,36 @@ export function AppShell({
                   <FiMoreHorizontal aria-hidden="true" />
                 </summary>
                 <div className="more-menu-items">
-                  {roleSettings}
-                  {moreActions}
                   <button
                     type="button"
-                    aria-label={t("Refresh status")}
-                    onClick={() => {
-                      closeMore();
-                      onRefresh();
-                    }}
+                    lang={locale === "zh" ? "en" : "zh-CN"}
+                    onClick={toggleLocale}
                   >
-                    <FiRefreshCw aria-hidden="true" />
-                    {t("Refresh status")}
+                    <FiGlobe aria-hidden="true" />
+                    {locale === "zh" ? "Switch to English" : "切换到中文"}
                   </button>
+                  <button
+                    type="button"
+                    title={themeTip}
+                    aria-label={themeTip}
+                    onClick={toggleTheme}
+                  >
+                    <ThemeIcon aria-hidden="true" />
+                    {t(themeName)}
+                  </button>
+                  {onExportMarkdown && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMore();
+                        onExportMarkdown();
+                      }}
+                    >
+                      <FiDownload aria-hidden="true" />
+                      <span>{t("Export conversation as Markdown")}</span>
+                    </button>
+                  )}
+                  {roleSettings}
                   {onOpenService && (
                     <button
                       type="button"
@@ -359,20 +337,6 @@ export function AppShell({
                       <span>{t("Cadence service")}</span>
                     </button>
                   )}
-                  {onDisconnect && (
-                    <button
-                      type="button"
-                      aria-label={t("Disconnect this page")}
-                      onClick={() => {
-                        closeMore();
-                        closeDrawer();
-                        onDisconnect();
-                      }}
-                    >
-                      <FiLogOut aria-hidden="true" />
-                      <span>{t("Disconnect this page")}</span>
-                    </button>
-                  )}
                 </div>
               </details>
             </div>
@@ -383,6 +347,10 @@ export function AppShell({
           className="panel-toggle has-label inspector-toggle"
           aria-label={t("Toggle workspace panels")}
           aria-expanded={mobile ? drawer === "right" : panels.inspector}
+          aria-keyshortcuts={
+            isApplePlatform() ? "Meta+Shift+B" : "Control+Shift+B"
+          }
+          title={`${t("Toggle workspace panels")} · ${formatShortcutHint("Mod+Shift+B")}`}
           onClick={() => {
             setDetailsOpen(false);
             panels.toggle("right");
@@ -436,16 +404,20 @@ export function AppShell({
         />
         {/* `.main-content` is `display: contents`: the content keeps its place
             among the column's flex children whether or not an overlay covers it. */}
-        <main className="main" inert={drawer !== null || detailsOpen}>
-          <div
-            className="main-content"
-            inert={overlay != null}
-            aria-hidden={overlay != null ? true : undefined}
-          >
-            {content}
-          </div>
-          {overlay}
-        </main>
+        <ConversationTitleHost.Provider
+          value={mobile || toolbar ? null : titleHost}
+        >
+          <main className="main" inert={drawer !== null || detailsOpen}>
+            <div
+              className="main-content"
+              inert={overlay != null}
+              aria-hidden={overlay != null ? true : undefined}
+            >
+              {content}
+            </div>
+            {overlay}
+          </main>
+        </ConversationTitleHost.Provider>
         <ResizeHandle
           side="right"
           width={display.right}
@@ -485,7 +457,7 @@ export function AppShell({
           </div>
         </section>
       </div>
-      {mobile ? (
+      {mobile && (
         <>
           <button
             type="button"
@@ -532,51 +504,21 @@ export function AppShell({
                   </div>
                 </div>
               )}
-              {(onOpenPalette || onFindInChat || onExportMarkdown) && (
+              {onExportMarkdown && (
                 <div className="mobile-details-section">
                   <h3>{t("Actions")}</h3>
                   <div className="mobile-details-actions">
-                    {onOpenPalette && (
-                      <button
-                        type="button"
-                        onMouseEnter={onPreloadPalette}
-                        onFocus={onPreloadPalette}
-                        onClick={() => {
-                          setDetailsOpen(false);
-                          closeDrawer();
-                          onOpenPalette();
-                        }}
-                      >
-                        <FiCommand aria-hidden="true" />
-                        <span>{t("Command palette")}</span>
-                      </button>
-                    )}
-                    {onFindInChat && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDetailsOpen(false);
-                          closeDrawer();
-                          onFindInChat();
-                        }}
-                      >
-                        <FiSearch aria-hidden="true" />
-                        <span>{t("Find in this conversation")}</span>
-                      </button>
-                    )}
-                    {onExportMarkdown && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDetailsOpen(false);
-                          closeDrawer();
-                          onExportMarkdown();
-                        }}
-                      >
-                        <FiDownload aria-hidden="true" />
-                        <span>{t("Export conversation as Markdown")}</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailsOpen(false);
+                        closeDrawer();
+                        onExportMarkdown();
+                      }}
+                    >
+                      <FiDownload aria-hidden="true" />
+                      <span>{t("Export conversation as Markdown")}</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -587,7 +529,6 @@ export function AppShell({
               <div className="mobile-details-section">
                 <h3>{t("Preferences")}</h3>
                 {roleSettings}
-                {moreActions}
                 <div className="mobile-details-actions">
                   <button
                     type="button"
@@ -612,17 +553,6 @@ export function AppShell({
                     <ThemeIcon aria-hidden="true" />
                     <span>{t(themeName)}</span>
                   </button>
-                  <button
-                    type="button"
-                    aria-label={t("Refresh status")}
-                    onClick={() => {
-                      setDetailsOpen(false);
-                      onRefresh();
-                    }}
-                  >
-                    <FiRefreshCw aria-hidden="true" />
-                    <span>{t("Refresh status")}</span>
-                  </button>
                   {onOpenService && (
                     <button
                       type="button"
@@ -636,30 +566,11 @@ export function AppShell({
                       <span>{t("Cadence service")}</span>
                     </button>
                   )}
-                  {onDisconnect && (
-                    <button
-                      type="button"
-                      aria-label={t("Disconnect this page")}
-                      onClick={() => {
-                        setDetailsOpen(false);
-                        closeDrawer();
-                        onDisconnect();
-                      }}
-                    >
-                      <FiLogOut aria-hidden="true" />
-                      <span>{t("Disconnect this page")}</span>
-                    </button>
-                  )}
                 </div>
               </div>
             </div>
           </section>
         </>
-      ) : (
-        <footer className="statusbar">
-          <div className="statusbar-left">{status}</div>
-          <div className="statusbar-right">{folder}</div>
-        </footer>
       )}
       <ToastStack />
     </div>

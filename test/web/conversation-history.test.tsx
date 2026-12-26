@@ -19,7 +19,6 @@ import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
 import { AppSidebar } from "../../web/src/app/AppSidebar";
 import { deriveAppShellCapabilities } from "../../web/src/app/app-capabilities";
-import { EMPTY_ACTIVE_RUNS } from "../../web/src/app/use-app-connection";
 import { useAppRosters } from "../../web/src/app/use-app-rosters";
 import {
   ObservationAccess,
@@ -1053,66 +1052,40 @@ it("suppresses transient unavailable history errors during active Send handoffs 
     }),
   });
   const access = new ObservationAccess();
-  const baseConn = {
-    api: { client },
+  const source = {
+    client,
     access,
-    entryRevoked: false,
-    execution: {
-      readiness: "running",
-      value: { epoch: "e1", workspaceId: "ws1", status: "running" },
-      refresh: vi.fn(),
-    },
-    independent: false,
-    executionStopped: false,
-    executionEpoch: "e1",
-    observeExecution: false,
-    workspace: {
-      attached: false,
-      workspace: undefined,
-      stream: undefined,
-      attachmentVersion: 1,
-      allocationSignal: new AbortController().signal,
-      epoch: "e1",
-      refresh: vi.fn(),
-    },
-    expectedWorkspace: "ws1",
+    attachmentVersion: 1,
+    allocationSignal: new AbortController().signal,
+    observeChats: false,
+    observeWorkflows: false,
+    historyAllowed: true,
+    rosterScope: "ws1",
+    modelEpoch: "e1",
     wrongWorkspace: false,
-    projectError: undefined,
-    viewerError: undefined,
     projectObserved: true,
     signInRequired: false,
     conversationAvailable: true,
-    retained: { refresh: vi.fn() },
-    chatWorkspace: { current: "ws1" },
-    activeRuns: EMPTY_ACTIVE_RUNS,
-    observationFresh: true,
+    connectionFailed: false,
+    connectionBusy: false,
+    connectionReady: true,
     allocated: () => true,
-    actions: { current: { depart: vi.fn() } },
+    refresh: () => true,
     chatKey: "p1:chat-1",
     readSelected: () => true,
-    connecting: false,
   };
   const nav = {
-    detached: false,
     chatId: "chat-1",
     freshChatId: null,
     newConversationCwd: "/project",
-    reported: undefined,
-    currentChatLocation: undefined,
-    agent: null,
-    scope: null,
-    taskTitle: "",
-    scopeTitle: "",
-    setError: vi.fn(),
-  } as unknown as Parameters<typeof useAppRosters>[0]["nav"];
+    filesConversationId: "files",
+    historyTitle: "",
+  };
 
   let rosters!: ReturnType<typeof useAppRosters>;
   function Probe({ handoffs }: { handoffs: number }) {
     rosters = useAppRosters({
-      conn: {
-        ...baseConn,
-        handoffs,
-      } as unknown as Parameters<typeof useAppRosters>[0]["conn"],
+      source: { ...source, handoffs },
       nav,
     });
     return null;

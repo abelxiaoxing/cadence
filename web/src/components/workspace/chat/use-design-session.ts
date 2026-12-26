@@ -233,9 +233,15 @@ export function useDesignSession({
           revision: next.revision,
           current: () =>
             currentView() &&
-            latestState.current?.revision === next.revision &&
+            !decisionBusy.current &&
+            latestState.current?.id === id &&
+            latestState.current.enabled &&
+            !latestState.current.notice &&
+            latestState.current.head === next.head &&
+            latestState.current.revision === next.revision &&
             latestState.current.design?.id === draft.id &&
-            latestState.current.design.revision === draft.revision,
+            latestState.current.design.revision === draft.revision &&
+            !latestState.current.design.submitted,
         });
       }
       return { kind: "saved", draft };

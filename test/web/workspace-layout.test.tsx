@@ -25,21 +25,14 @@ import {
   color,
   contrast,
   declaration,
-  declarations,
-  declarationsFor,
   GRAPHIC,
   over,
   type Rgba,
   ruleColor,
   ruleValue,
   type Scheme,
-  source,
+  declarations as sidebarRules,
 } from "./workspace-style-checks";
-
-const sidebarRules = new Map([
-  ...declarations,
-  ...declarationsFor([source("components/workspace/history-activity.css")]),
-]);
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -303,8 +296,7 @@ it.each(["light", "dark"] as const)(
       expect(ratio, selector).toBeGreaterThanOrEqual(AA);
       return ratio;
     };
-    // Solid tokens mixed with transparency in the running/branch row rules
-    // (or the leading stop of the selected running gradient).
+    // Solid tokens mixed with transparency in the activity count and tree.
     const tint = (selector: string, base: Rgba, prop = "background") => {
       const value = declaration(selector, prop, sidebarRules);
       const match =
@@ -349,7 +341,6 @@ it.each(["light", "dark"] as const)(
         scheme,
       ),
     );
-    const running = ".history-entry .session-item";
     const current = ".branch-rows.is-forked > .branch-item.current";
     for (const base of [
       over(glass, bg("body")),
@@ -370,19 +361,19 @@ it.each(["light", "dark"] as const)(
         wing,
         selected,
         bg(".session-item:hover:not(:disabled)"),
-        ...["running", "stale-running"].flatMap((state) => [
-          tint(`${running}.${state}`, wing),
-          tint(`${running}.${state}:hover:not(:disabled)`, wing),
-          tint(`${running}.active.${state}`, wing),
-        ]),
       ]) {
         const time = readable(".session-time", face);
+        // Activity now lives in a small mark, independent of row selection.
+        for (const token of ["--accent", "--amber-text", "--red-text"])
+          expect(contrast(color(token, scheme), face)).toBeGreaterThanOrEqual(
+            GRAPHIC,
+          );
+        readable(".history-waiting", face);
+        readable(".history-favorite", face);
         for (const title of [
           ".session-item",
           ".session-item.active",
           ".session-item:hover:not(:disabled)",
-          `${running}.running`,
-          `${running}.active.running`,
         ]) {
           expect(readable(title, face)).toBeGreaterThan(time);
         }
@@ -535,7 +526,6 @@ it("an overlay covers the whole centre column while the content under it stays m
     inspector: <aside>inspector</aside>,
     status: <span>status</span>,
     folder: <span>folder</span>,
-    onRefresh: () => {},
     content,
   };
   const centre = (html: string) => {
@@ -544,6 +534,24 @@ it("an overlay covers the whole centre column while the content under it stays m
     expect(start).toBeGreaterThanOrEqual(0);
     return html.slice(start, end + "</main>".length);
   };
+  const desktop = renderToStaticMarkup(
+    <AppShell {...chrome} onOpenService={vi.fn()} />,
+  );
+  expect(desktop).toContain('class="topbar-title"');
+  const exportOnly = renderToStaticMarkup(
+    <AppShell {...chrome} onExportMarkdown={vi.fn()} />,
+  );
+  expect(exportOnly).toMatch(
+    /<details class="more-menu"[^>]*>.*Export conversation as Markdown.*<\/details>/s,
+  );
+  expect(desktop).not.toContain("Export conversation as Markdown");
+  expect(desktop).toContain('aria-label="Cadence service"');
+  expect(desktop).not.toMatch(
+    /Command palette|Refresh status|Disconnect this page|Desktop notifications|Find in this conversation/,
+  );
+  expect(renderToStaticMarkup(<AppShell {...chrome} />)).toMatch(
+    /<details class="more-menu"[^>]*>.*切换到中文.*Theme: Obsidian.*<\/details>/s,
+  );
   // Closed: the wrapper draws nothing and the content is the column's own.
   expect(centre(renderToStaticMarkup(<AppShell {...chrome} />))).toBe(
     '<main class="main"><div class="main-content"><div class="probe-chat">chat</div></div></main>',
@@ -667,7 +675,6 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
   expect(z(".view-menu-items")).toBe(z(".more-menu-items"));
 
   // Viewport chrome and fixed overlays.
-  expect(z(".topbar")).toBe(z(".statusbar"));
   expect(z(".topbar")).toBeLessThan(
     z("@media (max-width: 900px) / .mobile-details-backdrop"),
   );
@@ -686,7 +693,7 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
   expect(z(".notices")).toBe(z(".ctx-menu"));
 });
 
-it("mobile details sheet exposes palette, in-chat search, and export actions, closing the sheet and drawers on click", async () => {
+it("mobile details retains export and closes the sheet and drawers on click", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
   vi.stubGlobal("window", {
     innerWidth: 390,
@@ -694,41 +701,13 @@ it("mobile details sheet exposes palette, in-chat search, and export actions, cl
     HTMLIFrameElement: class {},
   });
 
-  // FolderSetup omits conversation/palette actions so the mobile Actions section stays absent.
+  // FolderSetup has no conversation to export.
   const setupHtml = renderToStaticMarkup(
     <FolderSetup ready onChooseFolder={() => {}} onRefresh={() => {}} />,
   );
   expect(setupHtml).not.toContain("<h3>Actions</h3>");
 
-  // Responsive stylesheet hides redundant header actions on phones and aligns palette/search inputs.
-  expect(
-    declaration(
-      "@media (max-width: 900px) / .chat-workspace > .conversation-header > .conversation-actions",
-      "display",
-    ),
-  ).toBe("none");
-  expect(
-    declaration(
-      "@media (max-width: 900px) / .cmd-palette-head input",
-      "font-size",
-    ),
-  ).toBe("16px");
-  expect(
-    declaration(
-      "@media (max-width: 900px) / .chat-search-input-wrap input",
-      "font-size",
-    ),
-  ).toBe("16px");
-  expect(
-    declaration("@media (max-width: 900px) / .cmd-palette-layer", "top"),
-  ).toBe("var(--app-offset-top, 0px)");
-  expect(
-    declaration("@media (max-width: 900px) / .cmd-palette-layer", "height"),
-  ).toBe("var(--app-height, 100dvh)");
-
   const closeDrawer = vi.fn();
-  const onOpenPalette = vi.fn();
-  const onFindInChat = vi.fn();
   const onExportMarkdown = vi.fn();
   const mobilePanels = {
     ...workspaceLayout(390, DEFAULT_LAYOUT),
@@ -747,9 +726,6 @@ it("mobile details sheet exposes palette, in-chat search, and export actions, cl
     inspector: <aside>files</aside>,
     status: <span>ok</span>,
     folder: <span>/project</span>,
-    onRefresh: () => {},
-    onOpenPalette,
-    onFindInChat,
     onExportMarkdown,
     content: <div>chat</div>,
   };
@@ -808,19 +784,10 @@ it("mobile details sheet exposes palette, in-chat search, and export actions, cl
   try {
     await act(async () => root.render(<Probe />));
     await openSheet();
-    await clickSheetAction("Command palette");
-    expect(onOpenPalette).toHaveBeenCalledTimes(1);
-
-    await openSheet();
-    await clickSheetAction("Find in this conversation");
-    expect(onFindInChat).toHaveBeenCalledTimes(1);
-
-    await openSheet();
     await clickSheetAction("Export conversation as Markdown");
     expect(onExportMarkdown).toHaveBeenCalledTimes(1);
 
-    // Three sheet opens + three action clicks each close any open drawer.
-    expect(closeDrawer).toHaveBeenCalledTimes(6);
+    expect(closeDrawer).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
   }

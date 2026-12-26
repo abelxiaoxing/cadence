@@ -1,5 +1,6 @@
 // Controlled workspace renders and the real Send handler. No DOM, owner,
 // browser storage, installation or approval. Geometry belongs to the browser.
+import { setImmediate as nextTurn } from "node:timers/promises";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -36,6 +37,8 @@ const f = vi.hoisted(() => ({
   showLatest: undefined as (() => void) | undefined,
   putBack: undefined as (() => void) | undefined,
   useRecommendations: undefined as (() => void) | undefined,
+  retryDesign: undefined as (() => void) | undefined,
+  cached: false,
   lightBlur: undefined as (() => void) | undefined,
   design: undefined as DesignDraft | undefined,
   submit: undefined as ((event: unknown) => void) | undefined,
@@ -121,6 +124,8 @@ vi.mock("react/jsx-dev-runtime", async (load) => {
         f.edit = element.props.onClick;
       if (element.props.children === "Show the latest")
         f.showLatest = element.props.onClick;
+      if (element.props.children === "Retry sending choices")
+        f.retryDesign = element.props.onClick;
       if (
         React.Children.toArray(element.props.children).includes(
           "Put back in the message box",
@@ -253,6 +258,7 @@ vi.mock("../../web/src/components/workspace/ChatComposer", async (load) => {
 vi.mock("../../web/src/client/use-conversation", () => ({
   useConversation: () => ({
     summary: f.summary,
+    cached: f.cached,
     leaf: f.leaf,
     pinned: f.pinned,
     turns: f.turns,
@@ -323,8 +329,10 @@ afterEach(() => {
     f.showLatest =
     f.putBack =
     f.useRecommendations =
+    f.retryDesign =
     f.lightBlur =
       undefined;
+  f.cached = false;
   f.design = undefined;
   f.submit = undefined;
   f.pinned = f.hidden = false;
@@ -964,16 +972,16 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   expect(initial.html).toContain(
     '<span class="mode-toggle-label">Cadence</span>',
   );
-  expect(initial.html).toContain(
-    '<span class="mode-switch" aria-hidden="true">',
-  );
+  expect(initial.html).toContain('class="mode-chat" aria-pressed="true"');
+  expect(initial.html).toContain('placeholder="你想做什么？"');
   expect(initial.html).not.toContain("mode-pending");
   initial.input.cadence.onClick();
   const armed = w.draw(true, "zh");
   expect(w.command).not.toHaveBeenCalled();
   expect(armed.html).toContain('class="mode-toggle on armed"');
   expect(armed.html).toContain('aria-pressed="true"');
-  expect(armed.html).toContain('<span class="composer-hint"></span>');
+  expect(armed.html).toContain('placeholder="描述你的目标…"');
+  expect(armed.html).toContain("Enter 发送 · Shift+Enter 换行");
   expect(armed.html).not.toContain("mode-pending");
   // Clicking again cancels cleanly without sending.
   armed.input.cadence.onClick();
@@ -997,7 +1005,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   w.draw(true, "zh").input.onDraft("/cadence 手动进入目标");
   const prefixed = w.draw(true, "zh");
   expect(prefixed.html).toContain('class="mode-toggle on armed"');
-  expect(prefixed.html).toContain('<span class="composer-hint"></span>');
+  expect(prefixed.html).toContain('class="mode-chat" aria-pressed="false"');
   prefixed.input.cadence.onClick();
   expect(w.draw(true, "zh").input.draft).toBe("/cadence 手动进入目标");
   expect(currentToasts().at(-1)?.text).toContain("/cadence");
@@ -1019,7 +1027,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   const leaving = w.draw(true, "zh");
   expect(w.command).not.toHaveBeenCalled();
   expect(leaving.html).toContain('class="mode-toggle off leaving"');
-  expect(leaving.html).toContain('<span class="composer-hint"></span>');
+  expect(leaving.html).toContain('placeholder="你想做什么？"');
   // Typing /cadence while pending exit overrides back to ON.
   leaving.input.onDraft("/cadence 继续保持");
   expect(w.draw(true, "zh").html).toContain('class="mode-toggle on"');
@@ -1045,7 +1053,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   w.draw(true, "zh").input.onDraft("退出 Cadence");
   const phraseLeaving = w.draw(true, "zh");
   expect(phraseLeaving.html).toContain('class="mode-toggle off leaving"');
-  expect(phraseLeaving.html).toContain('<span class="composer-hint"></span>');
+  expect(phraseLeaving.html).toContain('class="mode-chat" aria-pressed="true"');
   phraseLeaving.input.onSend();
   await vi.waitFor(() => expect(w.command).toHaveBeenCalledTimes(1));
   expect(w.command.mock.calls[0][0]).toMatchObject({
@@ -1112,11 +1120,16 @@ it.each([
   ["uncertain", "identical"],
   ["refused", "different"],
   ["refused", "identical"],
+  ["blocked", "identical"],
+  ["retry", "different"],
+  ["changed", "different"],
 ] as const)(
   "a design-card Send (%s, %s draft) leaves the composer's own text and images untouched",
   async (outcome, wording) => {
     let sends = 0;
     let settle!: () => void;
+    const refused =
+      outcome === "refused" || outcome === "retry" || outcome === "changed";
     const accepted = (commandId: string) => ({
       kind: "ok" as const,
       value: { kind: "accepted" as const, commandId },
@@ -1160,12 +1173,15 @@ it.each([
                               kind: "error",
                               error: publicError("unavailable", "uncertain"),
                             }
-                          : outcome !== "refused"
-                            ? accepted(cmd.commandId)
-                            : {
+                          : refused
+                            ? {
                                 kind: "error",
-                                error: publicError("stale", "none"),
-                              },
+                                error: publicError(
+                                  outcome === "refused" ? "stale" : "capacity",
+                                  "none",
+                                ),
+                              }
+                            : accepted(cmd.commandId),
                       );
                   }),
       }),
@@ -1218,6 +1234,21 @@ it.each([
     expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
       "cadence-design-edit",
     ]);
+    if (outcome === "blocked") {
+      // A cached frame between saving and admission cannot grant Send. Once
+      // observation recovers, the original receipt still needs a user click.
+      f.cached = true;
+      await nextTurn();
+      w.draw();
+      expect(w.draw().html).not.toContain("Retry sending choices");
+      f.cached = false;
+      expect(w.draw().html).toContain("Choices saved, but not sent.");
+      expect(w.draw().html).toContain("Retry sending choices");
+      expect(w.command).toHaveBeenCalledTimes(1);
+      if (!f.retryDesign) throw Error("missing design retry");
+      f.retryDesign();
+      f.retryDesign();
+    }
     await vi.waitFor(() => {
       w.draw();
       expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
@@ -1263,7 +1294,8 @@ it.each([
       await vi.waitFor(() =>
         expect(w.draw().html).toContain(undeliveredRow(message, "unknown")),
       );
-      expect(w.draw().html).not.toContain("Failed to send choices.");
+      expect(w.draw().html).not.toContain("Choices saved, but not sent.");
+      expect(w.draw().html).not.toContain("Retry sending choices");
       expect(w.command).toHaveBeenCalledTimes(2);
       f.commands = [designSend.commandId]; // observe, never replay
     }
@@ -1272,8 +1304,41 @@ it.each([
     kept(settled.input, false);
     expect(settled.input.canSend).toBe(true);
     expect(w.command).toHaveBeenCalledTimes(2);
-    if (outcome === "refused") {
-      expect(settled.html).toContain("Failed to send choices.");
+    if (refused) {
+      expect(settled.html).toContain("Choices saved, but not sent.");
+      expect(settled.html).toContain("Retry sending choices");
+      if (!f.retryDesign) throw Error("missing design retry");
+      const retry = f.retryDesign;
+      if (outcome === "changed") {
+        f.revision += 2;
+        expect(w.draw().html).not.toContain("Retry sending choices");
+        retry(); // Even an already captured callback must recheck its receipt.
+        await nextTurn();
+        expect(w.command).toHaveBeenCalledTimes(2);
+        kept(w.draw().input, false);
+        return;
+      }
+      if (outcome === "retry") {
+        expect(settled.html).toContain(undeliveredRow(message, "failed"));
+        retry();
+        retry();
+        const retrying = w.draw();
+        kept(retrying.input, true);
+        expect(retrying.html).toMatch(echoRows(message));
+        expect(retrying.html).not.toContain("chat-undelivered");
+        await vi.waitFor(() => kept(w.draw().input, false));
+        expect(w.command).toHaveBeenCalledTimes(3);
+        const retried = w.command.mock.calls[2][0];
+        expect(retried).toMatchObject({
+          kind: "cadence-send",
+          intent: "design",
+          revision: f.revision + 1,
+          text: message,
+        });
+        expect(retried.commandId).not.toBe(designSend.commandId);
+        expect(w.draw().html).not.toContain("Retry sending choices");
+        return;
+      }
       // Nothing was delivered: the design message waits as its own row, and
       // its way back appends only that text to the draft still in the box.
       expect(settled.html).toContain(undeliveredRow(message, "failed"));
@@ -1289,6 +1354,7 @@ it.each([
       expect(back.html).not.toContain("chat-undelivered");
       expect(w.command).toHaveBeenCalledTimes(2); // no replay or approval
     } else {
+      expect(settled.html).not.toContain("Retry sending choices");
       // Accepted: the receipt consumes neither the draft nor its images; the
       // service's own row then takes over from the echo.
       expect(settled.html).toMatch(echoRows(message));

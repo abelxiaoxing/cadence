@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useId } from "react";
-import { isComposingEvent } from "../../app/use-app-shortcuts";
+import { isComposingEvent } from "./keyboard";
 
 function moveTab(event: KeyboardEvent<HTMLButtonElement>) {
   if (

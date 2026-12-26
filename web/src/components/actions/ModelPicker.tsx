@@ -21,7 +21,6 @@ import {
   FiX,
 } from "react-icons/fi";
 import { decodeModelSelector } from "../../../../src/service-contract.ts";
-import { isComposingEvent } from "../../app/use-app-shortcuts";
 import type {
   ModelAvailability,
   ModelCatalogRead,
@@ -35,6 +34,7 @@ import type {
   ServiceClient,
 } from "../../types";
 import { containTab, useTabPanel } from "../ui/dialog-keyboard";
+import { isComposingEvent } from "../ui/keyboard";
 import {
   renderModelPickerList,
   renderModelPickerNotes,

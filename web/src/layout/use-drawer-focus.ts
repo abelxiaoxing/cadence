@@ -1,5 +1,5 @@
 import { type RefObject, useEffect } from "react";
-import { isComposingEvent } from "../app/use-app-shortcuts";
+import { isComposingEvent } from "../components/ui/keyboard";
 import type { DrawerSide } from "./swipe-drawer";
 
 function focusableNodes(panel: HTMLElement | null): HTMLElement[] {

@@ -131,6 +131,9 @@ type Controls = {
   className?: string;
   chat?: ChatSummary;
   selected?: boolean;
+  favorite?: boolean;
+  unread?: boolean;
+  onFavorite?(): void;
   value?: string;
   onClick(): void;
   onChange(event: { target: { value: string } }): void;
@@ -145,6 +148,78 @@ function controls(tree: ReactNode, key: string): Controls[] {
   return match ? [tree.props] : controls(tree.props.children, key);
 }
 
+it("only flags background completions and lists favorites once across day groups", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key),
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const client = new ServiceClient(transport());
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  let tree!: ReactNode;
+  let selected = "first";
+  const first = chat("first");
+  const second = chat("second");
+  let chats: ChatSummary[] = [first, { ...second, status: "running" }];
+  let activeChats = [chats[1]];
+  function Probe() {
+    tree = TaskSidebar({
+      client,
+      taskId: null,
+      scope: null,
+      runs: [],
+      canCancel: false,
+      canceling: new Set(),
+      onCancel() {},
+      onTask() {},
+      onScope() {},
+      conversationId: selected,
+      chats,
+      activeChats,
+    });
+    return null;
+  }
+  const draw = (key = 0) => act(() => root.render(<Probe key={key} />));
+  const rows = () => controls(tree, "row");
+  try {
+    draw();
+    expect(rows().some((r) => r.unread)).toBe(false);
+    activeChats = [];
+    draw();
+    expect(rows().some((r) => r.unread)).toBe(false);
+    chats = [first, second];
+    draw();
+    expect(
+      rows()
+        .filter((r) => r.unread)
+        .map((r) => r.chat),
+    ).toEqual([second]);
+    act(() => rows()[1].onFavorite?.());
+    expect(rows().map((r) => r.chat)).toEqual([second, first]);
+    selected = second.id;
+    draw();
+    selected = first.id;
+    chats = [first, { ...second, updatedAt: 0 }];
+    draw();
+    expect(rows().some((r) => r.unread)).toBe(false);
+    draw(1);
+    expect(rows()[0].favorite).toBe(true);
+    act(() => rows()[0].onFavorite?.());
+    expect(rows().map((r) => r.chat)).toEqual([first]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
 it("sidebar filtering keeps every matching conversation with linear group traversal", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
