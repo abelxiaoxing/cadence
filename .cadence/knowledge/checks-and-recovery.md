@@ -56,9 +56,10 @@ Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workf
 
 ### Write-scope guard, protected tests and independent Verifier
 
-`evaluateWriteScope` enforces per-task `writeScope` (`allow`, `denyHotspots?`) against `git diff` before acceptance/cherry-pick; repeated violations escalate (`ScopeViolationEscalation`).
-`lockProtectedTests` fingerprints `protectedTestPaths` against silent deletion/weakening; real conflicts use `spec_dispute` with audited `amend-spec` (`MAX_SPEC_AMENDMENT_ROUNDS`) or `SpecDisputeEscalation`.
-After Phase 2 gates pass, `verifyWithIndependentReviewer` runs a fresh readonly `independent-verifier` (`cadence_verdict`) on Goal Contract, diff and check logs, with bounded repair (`maxVerifierRepairs`).
+Check per-task `writeScope` against `git diff` before acceptance and integration; repeated violations escalate.
+Locked `protectedTestPaths` cannot change without an audited `amend-spec`; unresolved disputes escalate.
+Red probes require argv, the expected exit and matching output; ambiguous failures prove nothing.
+After Phase 2 gates, a fresh readonly Verifier checks contract, diff and logs via `cadence_verdict` with bounded repair (`maxVerifierRepairs`).
 
 Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/service/workflows/protected-tests.ts#lockProtectedTests`, `src/service/workflows/independent-verifier.ts#verifyWithIndependentReviewer`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`
 

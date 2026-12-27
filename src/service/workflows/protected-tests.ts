@@ -64,29 +64,33 @@ export interface AcceptanceCommandResult {
   outcome: "completed" | "failed" | "timeout" | "canceled" | "unknown";
   output: string;
   stepId?: string;
+  truncated?: boolean;
+  confirmRed?: () => void;
 }
 
 export type AcceptanceCommandRunner = (
-  command: string,
-  label: string,
-  options?: { expectedRed?: boolean },
+  command: string | string[],
+  label: "red-baseline" | "green-criteria",
 ) => Promise<AcceptanceCommandResult>;
 
-/** Standalone shell command executor for unit tests and direct invocations. */
+/** Standalone command executor for unit tests and direct invocations. */
 export function execAcceptanceCommand(
   cwd: string,
   env?: Readonly<NodeJS.ProcessEnv>,
 ): AcceptanceCommandRunner {
   return async (command) => {
-    const shell =
-      process.platform === "win32"
-        ? (env?.COMSPEC ?? process.env.COMSPEC ?? "cmd.exe")
-        : "/bin/sh";
-    const args =
-      process.platform === "win32"
-        ? ["/d", "/s", "/c", command]
-        : ["-c", command];
-    const done = spawnSync(shell, args, {
+    const argv = Array.isArray(command)
+      ? command
+      : process.platform === "win32"
+        ? [
+            env?.COMSPEC ?? process.env.COMSPEC ?? "cmd.exe",
+            "/d",
+            "/s",
+            "/c",
+            command,
+          ]
+        : ["/bin/sh", "-c", command];
+    const done = spawnSync(argv[0], argv.slice(1), {
       cwd,
       encoding: "utf8",
       env: { ...process.env, ...(env ?? {}) },
@@ -115,40 +119,49 @@ export function runnerCommandExecutor(
   live: Live,
   cwd: string,
 ): AcceptanceCommandRunner {
-  return async (command, label, options) => {
+  return async (command, label) => {
+    const baseline = label === "red-baseline";
     const { result, step } = await runner.check(
       live,
       cwd,
-      { name: label, command, tier: "fast" },
+      {
+        name: label,
+        command: Array.isArray(command) ? JSON.stringify(command) : command,
+        tier: "fast",
+      },
       label,
       {
-        purpose: options?.expectedRed ? "baseline" : "shell",
+        purpose: baseline ? "baseline" : "shell",
         candidate: null,
         revision: live.run.revision ?? null,
       },
+      Array.isArray(command) ? command : undefined,
     );
-    if (!settledExit(result)) {
+    if (!settledExit(result) || result.signal || live.abort.signal.aborted)
       runner.success(result, step);
-    }
-    if (
-      options?.expectedRed &&
-      result.outcome === "failed" &&
-      result.exitCode !== 0
-    ) {
-      step.expectedRed = true;
-      store.save(live);
-    }
     return {
       exitCode: result.exitCode,
       outcome: result.outcome,
       output: result.output || result.text,
+      truncated: result.truncated,
       stepId: step.id,
+      confirmRed: baseline
+        ? () => {
+            step.expectedRed = true;
+            store.save(live);
+          }
+        : undefined,
     };
   };
 }
 
 export interface RedBaselineResult {
-  status: "confirmed-red" | "unexpected-green" | "skipped" | "not-run";
+  status:
+    | "confirmed-red"
+    | "unexpected-green"
+    | "unconfirmed"
+    | "skipped"
+    | "not-run";
   observed: "failed" | "skipped" | "not-run";
   description: string;
   exitCode?: number | null;
@@ -156,6 +169,10 @@ export interface RedBaselineResult {
   stepId?: string;
   detail?: string;
 }
+
+// A failing launcher can echo the probe source, including the expected marker.
+const LAUNCH_FAILURE =
+  /\b(?:ENOENT|EACCES|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|SyntaxError)\b|command not found|not recognized as an internal or external command|不是内部或外部命令|syntax error|unterminated quoted string/iu;
 
 /** Execute `acceptance.redBaseline` BEFORE Builder edits to prove the target
  * bug is reproducible or feature is unimplemented. */
@@ -175,12 +192,21 @@ export async function runRedBaseline(
   if (!red.command) {
     return {
       status: "not-run",
-      observed: red.observed ?? "not-run",
+      observed: "not-run",
       description: red.description,
     };
   }
+  if (!Array.isArray(red.command) || !red.outputAssertions?.mustMatch?.length) {
+    return {
+      status: "unconfirmed",
+      observed: "not-run",
+      description: red.description,
+      detail:
+        "Red baseline unconfirmed: no direct argv probe with required failure output.",
+    };
+  }
   const run = execute ?? execAcceptanceCommand(cwd);
-  const res = await run(red.command, "red-baseline", { expectedRed: true });
+  const res = await run(red.command, "red-baseline");
   if (
     res.outcome === "canceled" ||
     res.outcome === "timeout" ||
@@ -188,29 +214,50 @@ export async function runRedBaseline(
   ) {
     throw new WorkflowFailure(
       res.outcome,
-      `Red baseline command did not settle (${res.outcome}): ${red.command}`,
+      `Red baseline command did not settle (${res.outcome}): ${red.description}`,
       res.stepId,
     );
   }
-  if (res.outcome === "failed" && res.exitCode !== 0) {
-    return {
-      status: "confirmed-red",
-      observed: "failed",
-      description: red.description,
-      exitCode: res.exitCode,
-      output: res.output,
-      stepId: res.stepId,
-    };
-  }
-  return {
-    status: "unexpected-green",
-    observed: "not-run",
+  const evidence = {
     description: red.description,
     exitCode: res.exitCode,
     output: res.output,
     stepId: res.stepId,
-    detail: `Red baseline command exited 0 before implementation edits: ${red.command}`,
   };
+  if (res.outcome === "completed" && res.exitCode === 0) {
+    return {
+      ...evidence,
+      status: "unexpected-green",
+      observed: "not-run",
+      detail: `Red baseline command exited 0 before implementation edits: ${red.description}`,
+    };
+  }
+  const expected = red.expectedExitCode ?? 1;
+  let problem: string | undefined;
+  if (
+    res.outcome !== "failed" ||
+    res.exitCode !== expected ||
+    expected < 1 ||
+    expected > 125
+  )
+    problem = `expected exit ${expected}, got ${res.exitCode ?? "no exit code"}`;
+  else if (res.truncated || !res.output.trim())
+    problem = "missing or truncated probe output";
+  else if (LAUNCH_FAILURE.test(res.output))
+    problem = "probe reported a command or syntax error";
+  else
+    problem = evaluateOutputAssertions(res.output, red.outputAssertions)
+      .failures[0];
+  if (problem) {
+    return {
+      ...evidence,
+      status: "unconfirmed",
+      observed: "not-run",
+      detail: `Red baseline unconfirmed: ${problem}. ${red.description}`,
+    };
+  }
+  res.confirmRed?.();
+  return { ...evidence, status: "confirmed-red", observed: "failed" };
 }
 
 export interface GreenCriteriaResult {

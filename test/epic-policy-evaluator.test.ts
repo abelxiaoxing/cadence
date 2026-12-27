@@ -308,6 +308,34 @@ describe("PolicyEvaluator", () => {
     expect(allowedInstall.approved).toBe(true);
   });
 
+  it("applies command and installation policy to Red argv, including Windows executables", () => {
+    for (const [command, rule] of [
+      [["git", "push", "origin", "main"], "forbidden-command"],
+      [
+        ["C:\\Program Files\\Git\\bin\\git.exe", "reset", "--hard"],
+        "forbidden-command",
+      ],
+      [["npm.cmd", "install", "lodash"], "unauthorized-install"],
+    ] as const) {
+      const route = validRoute();
+      route.tasks[0].acceptance!.redBaseline = {
+        description: "forbidden launch",
+        command: [...command],
+        outputAssertions: { mustMatch: ["failed"] },
+      };
+      const result = evaluator.evaluateWavePlan({
+        contract: baseContract(),
+        plan: basePlan(),
+        route,
+        waveIndex: 0,
+        completedWaves: [],
+      });
+      expect(result.violations).toContainEqual(
+        expect.objectContaining({ rule, taskId: "task-a" }),
+      );
+    }
+  });
+
   it("enforces pairwise-disjoint parallel writeScope.allow and denyHotspots", () => {
     // Directory overlap between independent stage-1 tasks fails.
     const overlapRoute = validRoute({

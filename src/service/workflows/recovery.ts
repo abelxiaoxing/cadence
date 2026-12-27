@@ -207,7 +207,7 @@ export async function runEngineer(
       red.status === "confirmed-red"
         ? `Red baseline confirmed (exit ${red.exitCode}): ${red.description}`
         : (red.detail ?? `Red baseline (${red.status}): ${red.description}`),
-      red.status === "unexpected-green",
+      red.status === "unexpected-green" || red.status === "unconfirmed",
     );
     redBaselineNote =
       red.status === "confirmed-red"

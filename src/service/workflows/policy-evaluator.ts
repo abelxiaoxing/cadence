@@ -642,10 +642,22 @@ export class PolicyEvaluator {
       })),
     ];
     for (const task of route.tasks) {
-      if (task.acceptance?.redBaseline?.command)
+      const red = task.acceptance?.redBaseline?.command;
+      if (red)
         commandEntries.push({
           source: `task:${task.id}:redBaseline`,
-          command: task.acceptance.redBaseline.command,
+          // Scan the executable and its arguments, not a JSON display string.
+          command: Array.isArray(red)
+            ? red
+                .map((arg, index) =>
+                  index === 0
+                    ? arg
+                        .replace(/^.*[\\/]/u, "")
+                        .replace(/\.(?:exe|cmd|bat)$/iu, "")
+                    : arg,
+                )
+                .join(" ")
+            : red,
           taskId: task.id,
         });
       if (task.acceptance?.greenCriteria?.command)

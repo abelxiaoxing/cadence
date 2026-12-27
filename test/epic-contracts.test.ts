@@ -424,6 +424,72 @@ it("decodes .cadence/config.json concurrency.maxWorkers and check metadata confl
   );
 });
 
+it("requires bounded failure evidence from planners and preserves historical Red records", () => {
+  const probe = {
+    description: "sum is wrong",
+    command: ["node", "test/sum check.mjs"],
+    expectedExitCode: 3,
+    outputAssertions: { mustMatch: ["expected 5"], mustNotMatch: ["skipped"] },
+  };
+  const route = (redBaseline: unknown) => ({
+    tasks: [
+      {
+        id: "sum",
+        title: "Sum",
+        instructions: "Fix the sum",
+        writes: ["sum.mjs"],
+        acceptance: { redBaseline, greenCriteria: { description: "sum is 5" } },
+      },
+    ],
+  });
+  const prepared = validateToolArguments(
+    {
+      name: "cadence_route",
+      description: "",
+      parameters: ROUTE_PLAN_PARAMETERS,
+    },
+    {
+      type: "toolCall",
+      id: "sum",
+      name: "cadence_route",
+      arguments: JSON.parse(
+        JSON.stringify(prepareRouteArguments(route(probe))),
+      ),
+    },
+  );
+  expect(
+    decodeRoutePlan(JSON.stringify(prepared)).tasks[0].acceptance?.redBaseline,
+  ).toEqual(probe);
+  const legacy = {
+    description: "sum",
+    command: "node check.mjs",
+    observed: "failed",
+  };
+  const stored = decodeRoutePlan(JSON.stringify(route(legacy)), {
+    stored: true,
+  });
+  expect(stored.tasks[0].acceptance?.redBaseline).toEqual(legacy);
+  for (const invalid of [
+    legacy,
+    { description: "sum", command: "node check.mjs" },
+    { ...probe, observed: "failed" },
+    { ...probe, command: [] },
+    { ...probe, command: ["node", "x".repeat(4096)] },
+    { ...probe, command: ["node", "secret-input"] },
+    { ...probe, expectedExitCode: 0 },
+    { ...probe, expectedExitCode: 126 },
+    { ...probe, outputAssertions: undefined },
+    { ...probe, outputAssertions: { mustMatch: [".*"] } },
+    { ...probe, outputAssertions: { mustNotMatch: ["skipped"] } },
+    { ...probe, outputAssertions: { mustMatch: ["["] } },
+  ])
+    expect(() =>
+      decodeRoutePlan(JSON.stringify(route(invalid)), {
+        secrets: ["secret-input"],
+      }),
+    ).toThrow();
+});
+
 it("decodes Phase B RoutePlan, spec_dispute report, cadence_verdict tool and verify purpose", async () => {
   expect(roleForPurpose("verify")).toBe("independent-verifier");
   expect(

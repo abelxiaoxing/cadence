@@ -48,6 +48,8 @@ export function decodeRoutePlan(
     secrets?: readonly string[];
     agreementDocuments?: readonly string[];
     buildOutputs?: readonly string[];
+    /** Only for a previously persisted owner route, never a worker submission. */
+    stored?: boolean;
   } = {},
 ): RoutePlan {
   const secrets = options.secrets ?? [];
@@ -279,7 +281,7 @@ export function decodeRoutePlan(
                   decoded = decodeAcceptanceSpec(t.acceptance);
                 } catch {
                   refuse(
-                    `${prefix}.acceptance must provide greenCriteria and optional redBaseline/protectedTestPaths`,
+                    `${prefix}.acceptance requires greenCriteria; a redBaseline probe needs command argv and outputAssertions.mustMatch naming the specific failure (expectedExitCode 1–125, default 1)`,
                   );
                 }
                 const greenDescription = clean(
@@ -295,27 +297,37 @@ export function decodeRoutePlan(
                         decoded.greenCriteria.command,
                         4096,
                       );
-                const redBaseline = decoded.redBaseline
-                  ? {
-                      description: clean(
-                        `${prefix}.acceptance.redBaseline.description`,
-                        decoded.redBaseline.description,
-                        2048,
-                      ),
-                      ...(decoded.redBaseline.command === undefined
-                        ? {}
-                        : {
-                            command: clean(
-                              `${prefix}.acceptance.redBaseline.command`,
-                              decoded.redBaseline.command,
-                              4096,
-                            ),
-                          }),
-                      ...(decoded.redBaseline.observed === undefined
-                        ? {}
-                        : { observed: decoded.redBaseline.observed }),
+                const redBaseline = decoded.redBaseline;
+                if (redBaseline) {
+                  const field = `${prefix}.acceptance.redBaseline`;
+                  if (!options.stored && redBaseline.observed !== undefined)
+                    refuse(`${field}.observed is recorded by the owner only`);
+                  if (
+                    !options.stored &&
+                    typeof redBaseline.command === "string"
+                  )
+                    refuse(
+                      `${field}.command must be an argv array, not shell text`,
+                    );
+                  redBaseline.description = clean(
+                    `${field}.description`,
+                    redBaseline.description,
+                    2048,
+                  );
+                  for (const values of [
+                    typeof redBaseline.command === "string"
+                      ? [redBaseline.command]
+                      : redBaseline.command,
+                    redBaseline.outputAssertions?.mustMatch,
+                    redBaseline.outputAssertions?.mustNotMatch,
+                  ]) {
+                    for (const value of values ?? []) {
+                      noControl(field, value);
+                      if (sanitizeText(value, secrets) !== value)
+                        refuse(`${field} contains protected text`);
                     }
-                  : undefined;
+                  }
+                }
                 const accProtected = decoded.protectedTestPaths?.map((p, j) =>
                   checkedPath(
                     p,

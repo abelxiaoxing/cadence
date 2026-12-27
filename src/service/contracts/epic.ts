@@ -176,7 +176,10 @@ export interface WriteScope {
 export interface AcceptanceSpec {
   redBaseline?: {
     description: string;
-    command?: string;
+    /** New probes use argv. Shell strings are historical records only. */
+    command?: string[] | string;
+    expectedExitCode?: number;
+    outputAssertions?: WorkflowCheckOutputAssertions;
     observed?: "failed" | "skipped" | "not-run";
   };
   greenCriteria: {
@@ -737,13 +740,38 @@ export function decodeAcceptanceSpec(v: unknown): AcceptanceSpec {
       : (() => {
           const r = closed(o.redBaseline, [
             "description",
-            ...["command", "observed"].filter((k) => has(o.redBaseline, k)),
+            ...[
+              "command",
+              "expectedExitCode",
+              "outputAssertions",
+              "observed",
+            ].filter((k) => has(o.redBaseline, k)),
           ]);
+          const command = Array.isArray(r.command)
+            ? list(r.command, 64, (arg) => text(arg, 4096, true))
+            : r.command === undefined
+              ? undefined
+              : text(r.command, 4096, true);
+          const outputAssertions =
+            r.outputAssertions === undefined
+              ? undefined
+              : decodeWorkflowCheckOutputAssertions(r.outputAssertions);
+          if (Array.isArray(command)) {
+            text(command.join(" "), 4096, true);
+            if (
+              !outputAssertions?.mustMatch?.some((p) => !new RegExp(p).test(""))
+            )
+              throw new ContractError("invalid");
+          } else if (outputAssertions || r.expectedExitCode !== undefined) {
+            throw new ContractError("invalid");
+          }
           return {
             description: text(r.description, 2048, true),
-            ...(r.command === undefined
+            ...(command === undefined ? {} : { command }),
+            ...(r.expectedExitCode === undefined
               ? {}
-              : { command: text(r.command, 4096, true) }),
+              : { expectedExitCode: integer(r.expectedExitCode, 1, 125) }),
+            ...(outputAssertions ? { outputAssertions } : {}),
             ...(r.observed === undefined
               ? {}
               : {
@@ -1144,11 +1172,11 @@ export interface ParsedSpecMarkdown {
 const HEADING_PREFIX_RE =
   /^(?:[（(](?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[）)]\s*[:：.、\-–—]?\s*|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)\s*[.、)）:：\-–—]\s*|第\s*(?:\d+|[一二三四五六七八九十]+)\s*[部分章节步阶段]?\s*[:：.、\s\-–—]\s*|(?:step|part|section)\s+\d+\s*[:：.\-–—]\s*)/iu;
 const MILESTONE_HEADING =
-  /(?:^|[\s/&|（(【\[:：–—])(?:milestones?|roadmap)(?=$|[\s/&|）)】\]:：–—,，])|^(?:(?:delivery|implementation|execution|project|development|rolling)\s+)?(?:waves?|phases?)(?=$|\s*[&/|（(【\[:：–—]|\s+-|\s+(?:and|plan|breakdown|schedule|criteria|pass|acceptance|milestones?|overview)\b)|(?:里程碑|波次|路线图)|(?:^|[\s/·])(?:(?:研发|开发|实施|交付|执行|主要|各|分)?阶段(?:划分|计划|规划|目标|拆分|安排|清单|列表|任务|里程碑)?)(?=$|[\s/&|与及和（(【\[:：–—,，])/iu;
+  /(?:^|[\s/&|（(【[:：–—])(?:milestones?|roadmap)(?=$|[\s/&|）)】\]:：–—,，])|^(?:(?:delivery|implementation|execution|project|development|rolling)\s+)?(?:waves?|phases?)(?=$|\s*[&/|（(【[:：–—]|\s+-|\s+(?:and|plan|breakdown|schedule|criteria|pass|acceptance|milestones?|overview)\b)|(?:里程碑|波次|路线图)|(?:^|[\s/·])(?:(?:研发|开发|实施|交付|执行|主要|各|分)?阶段(?:划分|计划|规划|目标|拆分|安排|清单|列表|任务|里程碑)?)(?=$|[\s/&|与及和（(【[:：–—,，])/iu;
 const NON_GOALS_HEADING =
-  /(?:^|[\s/&|（(【\[:：–—])(?:non[- ]?goals?|out[- ]?of[- ]?scope|exclusions?)(?=$|[\s/&|）)】\]:：–—,，])|(?:非目标|不做|不在范围|范围外|排除项)/iu;
+  /(?:^|[\s/&|（(【[:：–—])(?:non[- ]?goals?|out[- ]?of[- ]?scope|exclusions?)(?=$|[\s/&|）)】\]:：–—,，])|(?:非目标|不做|不在范围|范围外|排除项)/iu;
 const ACCEPTANCE_HEADING =
-  /(?:^|[\s/&|（(【\[:：–—])(?:acceptance(?:\s+criteria)?|verification(?:\s+criteria)?|definition\s+of\s+done|done(?:\s+criteria)?|(?:pass|success)\s+criteria)(?=$|[\s/&|）)】\]:：–—,，])|(?:验收(?:标准|条件|要求)?|完成标准|通过标准|验证标准)/iu;
+  /(?:^|[\s/&|（(【[:：–—])(?:acceptance(?:\s+criteria)?|verification(?:\s+criteria)?|definition\s+of\s+done|done(?:\s+criteria)?|(?:pass|success)\s+criteria)(?=$|[\s/&|）)】\]:：–—,，])|(?:验收(?:标准|条件|要求)?|完成标准|通过标准|验证标准)/iu;
 
 function stripHeadingPrefix(label: string): string {
   return label.trim().replace(HEADING_PREFIX_RE, "").trim();

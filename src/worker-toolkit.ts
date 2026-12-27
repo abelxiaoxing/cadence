@@ -428,6 +428,8 @@ export function prepareReportArguments(input: unknown): unknown {
 }
 const id = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
 const paths = Type.Array(Type.String());
+// Keep the model-facing DAG compact; decodeRoutePlan validates the complete
+// scope, dependencies and output assertions both here and at the owner.
 export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
     action: Type.Optional(Type.Enum(["plan", "blocked"])),
@@ -444,21 +446,18 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
             title: Type.String(),
             instructions: Type.String(),
             writes: paths,
-            after: Type.Optional(Type.Array(id)),
+            after: Type.Optional(paths),
             stage: Type.Optional(Type.Enum([0, 1, 2])),
-            writeScope: Type.Optional(
-              Type.Object(
-                { allow: paths, denyHotspots: Type.Optional(paths) },
-                { additionalProperties: false },
-              ),
-            ),
+            writeScope: Type.Optional(Type.Object({ allow: paths })),
             denyHotspots: Type.Optional(paths),
             acceptance: Type.Optional(
               Type.Object({
                 redBaseline: Type.Optional(
                   Type.Object({
                     description: Type.String(),
-                    command: Type.Optional(Type.String()),
+                    command: Type.Optional(Type.Array(Type.String())),
+                    expectedExitCode: Type.Optional(Type.Integer()),
+                    outputAssertions: Type.Optional(Type.Object({})),
                   }),
                 ),
                 greenCriteria: Type.Object({
@@ -498,29 +497,26 @@ function cleanRouteAcceptance(v: unknown): unknown {
     isEmptyPlaceholderValue(out.protectedTestPaths)
   )
     delete out.protectedTestPaths;
-  if (Object.hasOwn(out, "redBaseline")) {
-    if (
-      isEmptyPlaceholderValue(out.redBaseline) ||
-      isAllEmptyRecord(out.redBaseline)
-    ) {
-      delete out.redBaseline;
-    } else if (isPlainRecord(out.redBaseline)) {
-      const rb: Record<string, unknown> = { ...out.redBaseline };
-      if (rb.command == null || rb.command === "") delete rb.command;
-      if (rb.observed == null || rb.observed === "") delete rb.observed;
-      out.redBaseline = rb;
+  for (const key of ["redBaseline", "greenCriteria"]) {
+    if (!isPlainRecord(out[key])) continue;
+    const probe = { ...out[key] };
+    if (isEmptyPlaceholderValue(probe.command)) delete probe.command;
+    if (key === "redBaseline") {
+      if (probe.observed == null || probe.observed === "")
+        delete probe.observed;
+      if (probe.expectedExitCode == null || probe.expectedExitCode === "")
+        delete probe.expectedExitCode;
     }
+    const assertions = cleanRouteOutputAssertions(probe.outputAssertions);
+    if (assertions === undefined) delete probe.outputAssertions;
+    else probe.outputAssertions = assertions;
+    out[key] = probe;
   }
-  if (isPlainRecord(out.greenCriteria)) {
-    const gc: Record<string, unknown> = { ...out.greenCriteria };
-    if (gc.command == null || gc.command === "") delete gc.command;
-    if (Object.hasOwn(gc, "outputAssertions")) {
-      const cleaned = cleanRouteOutputAssertions(gc.outputAssertions);
-      if (cleaned === undefined) delete gc.outputAssertions;
-      else gc.outputAssertions = cleaned;
-    }
-    out.greenCriteria = gc;
-  }
+  if (
+    isEmptyPlaceholderValue(out.redBaseline) ||
+    isAllEmptyRecord(out.redBaseline)
+  )
+    delete out.redBaseline;
   return Object.keys(out).length ? out : undefined;
 }
 

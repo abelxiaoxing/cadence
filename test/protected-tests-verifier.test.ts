@@ -23,6 +23,7 @@ import {
   handleSpecDispute,
   lockProtectedTests,
   ProtectedTestTamperError,
+  runnerCommandExecutor,
   runRedBaseline,
   SpecDisputeEscalation,
   verifyProtectedTests,
@@ -111,7 +112,8 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     const spec: AcceptanceSpec = {
       redBaseline: {
         description: "sum(2, 3) fails before implementation",
-        command: "node test/sum-check.mjs",
+        command: ["node", "test/sum-check.mjs"],
+        outputAssertions: { mustMatch: ["FAIL expected 5 got 0"] },
       },
       greenCriteria: {
         description: "sum(2, 3) returns 5 and prints PASS",
@@ -161,6 +163,102 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     // Red baseline on an already-passing implementation flags unexpected-green.
     const unexpectedGreen = await runRedBaseline(repo.root, spec);
     expect(unexpectedGreen.status).toBe("unexpected-green");
+  });
+
+  it("marks only a matching argv failure as expected, even when a launcher echoes the marker", async () => {
+    const repo = repository();
+    homes.push(repo.home);
+    const d = repo.delivery("Inspect baseline evidence");
+    await d.create();
+    const execute = runnerCommandExecutor(
+      d.engine.store,
+      d.engine.runner,
+      d.live,
+      d.cwd,
+    );
+    const marker = 'MISSING "item" && !';
+    const probe = "test/probe with spaces.mjs";
+    writeRepoFile(
+      d.cwd,
+      probe,
+      "console.error(process.argv[2]); process.exit(1);",
+    );
+    const run = (message: string) =>
+      runRedBaseline(
+        d.cwd,
+        {
+          redBaseline: {
+            description: "missing item",
+            command: ["node", probe, message],
+            outputAssertions: { mustMatch: [marker] },
+          },
+          greenCriteria: { description: "item present" },
+        },
+        execute,
+      );
+    const broken = await run(
+      `${marker}\n'!' 不是内部或外部命令，也不是可运行的程序`,
+    );
+    expect(broken).toMatchObject({ status: "unconfirmed", exitCode: 1 });
+    const actual = await run(marker);
+    expect(actual).toMatchObject({
+      status: "confirmed-red",
+      exitCode: 1,
+      output: marker,
+    });
+    expect(
+      d.live.run.steps.filter((s) => s.expectedRed).map((s) => s.id),
+    ).toEqual([actual.stepId]);
+  });
+
+  it("does not treat a missing binary, wrong exit, unrelated error or legacy claim as proof", async () => {
+    const greenCriteria = { description: "item present" };
+    const redBaseline = {
+      description: "missing item",
+      command: ["node", "check.mjs"],
+      expectedExitCode: 3,
+      outputAssertions: {
+        mustMatch: ["missing item"],
+        mustNotMatch: ["skipped"],
+      },
+    };
+    const missing = await runRedBaseline(process.cwd(), {
+      greenCriteria,
+      redBaseline: {
+        ...redBaseline,
+        command: [join(process.cwd(), "nonexistent-probe")],
+      },
+    });
+    expect(missing).toMatchObject({ status: "unconfirmed", exitCode: null });
+    const legacy = await runRedBaseline(process.cwd(), {
+      greenCriteria,
+      redBaseline: {
+        description: "old shell probe",
+        command: `bash -c 'test -r README.md && ! grep -Fq "item" README.md'`,
+        observed: "failed",
+      },
+    });
+    expect(legacy).toMatchObject({
+      status: "unconfirmed",
+      observed: "not-run",
+    });
+    const outcome = (exitCode: number, output: string, truncated = false) =>
+      runRedBaseline(
+        process.cwd(),
+        { greenCriteria, redBaseline },
+        async () => ({ outcome: "failed", exitCode, output, truncated }),
+      );
+    for (const code of [1, 2, 126, 127, 9009])
+      expect((await outcome(code, "missing item")).status).toBe("unconfirmed");
+    for (const message of [
+      "different assertion failed",
+      "missing item skipped",
+      "SyntaxError: missing item",
+      "missing item: command not found",
+    ])
+      expect((await outcome(3, message)).status).toBe("unconfirmed");
+    expect((await outcome(3, "missing item", true)).status).toBe("unconfirmed");
+    expect((await outcome(3, "missing item")).status).toBe("confirmed-red");
   });
 
   it("programmatically detects deleting, renaming, emptying, commenting out, focus/skip, removing tests, weakening assertions, and locked edits on protectedTestPaths", async () => {
@@ -316,7 +414,8 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
       acceptance: {
         redBaseline: {
           description: "locked test fails before impl",
-          command: "node test/locked-sum.mjs",
+          command: ["node", "test/locked-sum.mjs"],
+          outputAssertions: { mustMatch: ["0 !== 5"] },
         },
         greenCriteria: {
           description: "locked test passes after impl",
