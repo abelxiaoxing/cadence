@@ -972,7 +972,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   expect(initial.html).toContain(
     '<span class="mode-toggle-label">Cadence</span>',
   );
-  expect(initial.html).toContain('class="mode-chat" aria-pressed="true"');
+  expect(initial.html).not.toContain("mode-chat");
   expect(initial.html).toContain('placeholder="你想做什么？"');
   expect(initial.html).not.toContain("mode-pending");
   initial.input.cadence.onClick();
@@ -1005,7 +1005,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   w.draw(true, "zh").input.onDraft("/cadence 手动进入目标");
   const prefixed = w.draw(true, "zh");
   expect(prefixed.html).toContain('class="mode-toggle on armed"');
-  expect(prefixed.html).toContain('class="mode-chat" aria-pressed="false"');
+  expect(prefixed.html).toContain('aria-label="Cadence" aria-pressed="true"');
   prefixed.input.cadence.onClick();
   expect(w.draw(true, "zh").input.draft).toBe("/cadence 手动进入目标");
   expect(currentToasts().at(-1)?.text).toContain("/cadence");
@@ -1053,7 +1053,9 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   w.draw(true, "zh").input.onDraft("退出 Cadence");
   const phraseLeaving = w.draw(true, "zh");
   expect(phraseLeaving.html).toContain('class="mode-toggle off leaving"');
-  expect(phraseLeaving.html).toContain('class="mode-chat" aria-pressed="true"');
+  expect(phraseLeaving.html).toContain(
+    'aria-label="Cadence" aria-pressed="false"',
+  );
   phraseLeaving.input.onSend();
   await vi.waitFor(() => expect(w.command).toHaveBeenCalledTimes(1));
   expect(w.command.mock.calls[0][0]).toMatchObject({

@@ -636,14 +636,18 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(
       contrast(ruleColor(".mode-toggle.off", "color", scheme), capsule),
     ).toBeGreaterThanOrEqual(AA);
-    const selectorFace = ruleColor(".composer-mode", "background", scheme);
-    for (const choice of [
-      '.mode-chat[aria-pressed="true"]',
-      ".mode-toggle.on",
-    ]) {
-      const face = over(ruleColor(choice, "background", scheme), selectorFace);
+    expect(declaration(".mode-toggle", "border")).toBe("1px solid transparent");
+    expect(declaration(".mode-toggle", "border-radius")).toBe("999px");
+    for (const surface of [capsule, fallback]) {
+      const face = over(
+        ruleColor(".mode-toggle.on", "background", scheme),
+        surface,
+      );
       expect(
-        contrast(ruleColor(choice, "color", scheme), face),
+        contrast(ruleColor(".mode-toggle.on", "color", scheme), face),
+      ).toBeGreaterThanOrEqual(AA);
+      expect(
+        contrast(ruleColor(".mode-toggle.on:disabled", "color", scheme), face),
       ).toBeGreaterThanOrEqual(AA);
       expect(contrast(color("--focus", scheme), face)).toBeGreaterThanOrEqual(
         GRAPHIC,
@@ -652,9 +656,9 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     expect(declaration(".mode-toggle.on .mode-toggle-icon", "fill")).toBe(
       "currentColor",
     );
-    expect(
-      declaration(".composer-mode button:focus-visible", "outline"),
-    ).toContain("var(--focus)");
+    expect(declaration(".mode-toggle:focus-visible", "outline")).toContain(
+      "var(--focus)",
+    );
     // Pending states use the same selection as their committed counterparts.
     for (const obsolete of [
       ".mode-toggle.on.armed { border }",

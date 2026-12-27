@@ -206,7 +206,7 @@
   border: 0;
   justify-content: flex-end;
 }
-.composer-toolbar > .composer-mode {
+.composer-toolbar > .mode-toggle {
   margin-inline-start: auto;
 }
 .composer-toolbar > .composer-mobile-sep + .composer-delivery {

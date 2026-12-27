@@ -4,7 +4,7 @@ In a trusted Pi terminal or a WebUI conversation in an explicitly selected proje
 Cadence stays enabled for the entire conversation, including after a goal finishes.
 Continue using normal messages; do not repeat the command for clarification or another goal.
 Type `退出 Cadence` or `exit cadence` (in Pi also `/cadence exit`) to leave the mode explicitly.
-In the browser, select **Chat** or **Cadence** beside **Send**.
+In the browser, toggle **Cadence** beside **Send**.
 The selection takes effect on your next Send, not when you select the mode.
 Leaving, closing Pi/browser and switching conversations detach; they do not cancel accepted work.
 Browser conversation mode is retained by the project owner, not by a browser-only toggle, and works without a live Pi terminal.

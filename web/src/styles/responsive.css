@@ -580,14 +580,13 @@
     min-height: 28px;
     padding: 0 7px;
   }
-  .chat-composer .composer-mode {
+  .chat-composer .mode-toggle {
     grid-column: 3 / -1;
     grid-row: 6;
     justify-self: end;
     margin: 4px 8px 4px 2px;
-  }
-  .chat-composer .composer-mode button {
-    padding-inline: 7px;
+    min-height: 28px;
+    padding: 2px 9px 2px 7px;
   }
   .chat-composer .composer-mobile-sep {
     display: block;
@@ -869,7 +868,6 @@
   }
   .chat-turn .msg-action,
   .chat-composer .mode-toggle,
-  .chat-composer .mode-chat,
   .chat-composer .island-latest,
   .deck-shortcut,
   .workflow-step-expand,

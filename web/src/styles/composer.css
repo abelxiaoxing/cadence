@@ -634,14 +634,12 @@
 .composer-toolbar > .primary:enabled:hover {
   background: color-mix(in srgb, var(--action-fill) 93%, black);
 }
-.chat-composer:has(.mode-chat[aria-pressed="true"])
-  .composer-delivery
-  > .primary:enabled {
+.chat-composer:has(.mode-toggle.off) .composer-delivery > .primary:enabled {
   background: var(--text-primary);
   color: var(--bg-canvas);
   box-shadow: none;
 }
-.chat-composer:has(.mode-chat[aria-pressed="true"])
+.chat-composer:has(.mode-toggle.off)
   .composer-delivery
   > .primary:enabled:hover {
   background: var(--workspace-prose-fg);
@@ -1168,24 +1166,17 @@
   }
 }
 
-/* The two choices describe the next Send, not whether a task is running. */
-.composer-mode {
+/* Single pill toggle beside Send: borderless ghost off, soft tinted pill on. */
+.mode-toggle {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   flex: none;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--bg);
-}
-.mode-chat,
-.mode-toggle {
-  min-height: 28px;
-  padding: 3px 9px;
   gap: 5px;
+  min-height: 30px;
+  padding: 3px 11px 3px 9px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 999px;
   background: transparent;
   color: var(--workspace-meta-fg);
   font-size: var(--workspace-meta-size);
@@ -1193,48 +1184,60 @@
   line-height: 1.5;
   white-space: nowrap;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .mode-toggle {
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      transform 120ms ease;
+  }
+  .mode-toggle:active:enabled {
+    transform: scale(0.97);
+  }
+}
 .mode-toggle-icon {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
-.mode-chat:disabled,
+.mode-toggle.off {
+  color: var(--workspace-meta-fg);
+}
+.mode-toggle.on {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 550;
+}
+.mode-toggle.on .mode-toggle-icon {
+  fill: currentColor;
+}
 .mode-toggle:disabled {
   opacity: 1;
   color: var(--text-secondary);
   box-shadow: none;
 }
-.mode-toggle.off {
-  color: var(--workspace-meta-fg);
-}
-.composer-mode button[aria-pressed="true"] {
-  font-weight: 600;
-  cursor: default;
-  border-color: var(--border);
-}
-.mode-chat[aria-pressed="true"] {
-  background: var(--bg-elev2);
-  color: var(--text-primary);
-}
-.mode-toggle.on {
-  background: var(--accent-soft);
+.mode-toggle.on:disabled {
   color: var(--accent-text);
 }
-.mode-toggle.on .mode-toggle-icon {
-  fill: currentColor;
-}
-.composer-mode button:focus-visible {
+.mode-toggle:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 @media (hover: hover) {
-  .composer-mode button[aria-pressed="false"]:enabled:hover {
+  .mode-toggle.off:enabled:hover {
+    border-color: transparent;
     background: var(--bg-elev2);
     color: var(--text-primary);
   }
+  .mode-toggle.on:enabled:hover {
+    border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
 }
 @media (forced-colors: active) {
-  .composer-mode button[aria-pressed="true"] {
+  .mode-toggle.on {
     border-color: Highlight;
   }
 }

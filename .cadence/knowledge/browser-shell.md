@@ -84,7 +84,7 @@ Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.t
 Routine loading uses a skeleton or ring with `.visually-hidden` text; surface errors stay brief without wire codes (logged to `console.warn` and kept in status `<details>`).
 `describeError` maps every public `ErrorCode` to translated text, leaving free-form text untouched.
 Disabled descriptions do not replace the composer's progress live region.
-The Chat/Cadence toggle stages the next Send's mode without mutating owner state; explicit `cadence-exit` settles silently.
+The Cadence toggle stages the next Send's mode without mutating owner state; explicit `cadence-exit` settles silently.
 Design cards show `Discuss` / `Implement directly` as a compact header tag.
 
 Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `web/src/components/workspace/CadenceModeButton.tsx`, `web/src/components/workspace/DesignCard.tsx`, `test/web/locale.test.tsx`

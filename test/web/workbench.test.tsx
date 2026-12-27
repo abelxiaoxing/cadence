@@ -1423,8 +1423,9 @@ it("folder setup keeps a text draft and model preselection, never a Send intent"
   expect(html).toMatch(/<textarea[^>]*>An unsent first message<\/textarea>/);
   expect(html).not.toContain("<form");
   expect(html).toMatch(/<button[^>]*class="mode-toggle off"[^>]*disabled=""/);
+  expect(html).toContain('aria-label="Cadence" aria-pressed="false"');
   expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
-  expect(html).toContain('class="mode-chat" aria-pressed="true" disabled=""');
+  expect(html).not.toContain("mode-chat");
   expect(html).not.toContain("Cadence state unavailable");
   expect(html).toContain('title="Choose a working folder first"');
   expect(html).toMatch(/<button[^>]*class="primary"[^>]*disabled=""/);

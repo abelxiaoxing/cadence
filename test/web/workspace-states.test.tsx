@@ -116,24 +116,44 @@ it.each(["en", "zh"] as const)(
         </LocaleProvider>,
       );
     const chinese = locale === "zh";
-    for (const [active, armed, cls, pressed] of [
-      [false, false, "off", "false"],
-      [false, true, "on armed", "true"],
-      [true, true, "on", "true"],
-      [true, false, "off leaving", "false"],
+    for (const [active, armed, cls, pressed, hint] of [
+      [
+        false,
+        false,
+        "off",
+        "false",
+        chinese ? "直到你主动退出" : "until you exit",
+      ],
+      [
+        false,
+        true,
+        "on armed",
+        "true",
+        chinese ? "发送普通消息，不进入 Cadence。" : "without entering Cadence",
+      ],
+      [
+        true,
+        true,
+        "on",
+        "true",
+        chinese
+          ? "下次发送时退出 Cadence。"
+          : "Leave Cadence on the next send.",
+      ],
+      [
+        true,
+        false,
+        "off leaving",
+        "false",
+        chinese ? "直到你主动退出" : "until you exit",
+      ],
     ] as const) {
       const html = render(active, armed);
       expect(html).toContain(`class="mode-toggle ${cls}"`);
-      expect(html).toContain('aria-label="Cadence"');
-      expect(html).toContain(
-        `<fieldset class="composer-mode" aria-label="${chinese ? "下次发送的模式" : "Mode for next send"}"`,
-      );
-      expect(html).toContain(
-        `class="mode-chat" aria-pressed="${pressed === "false"}"`,
-      );
-      expect(html).toContain(`>${chinese ? "对话" : "Chat"}</button>`);
+      expect(html).not.toContain("composer-mode");
+      expect(html).not.toContain("mode-chat");
       expect(html).toContain(`aria-label="Cadence" aria-pressed="${pressed}"`);
-      expect(html).toContain(chinese ? "直到你主动退出" : "until you exit");
+      expect(html).toContain(hint);
       expect(html).toContain('class="mode-toggle-icon"');
       expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
       expect(html).not.toMatch(/disabled=/);
@@ -151,7 +171,7 @@ it.each(["en", "zh"] as const)(
       expect(html).toContain(
         '<span class="mode-toggle-label">Cadence</span></button>',
       );
-      expect(html).toContain('class="mode-chat" disabled=""');
+      expect(html).not.toContain("mode-chat");
       expect(html).not.toContain("aria-pressed=");
     }
     expect(click).not.toHaveBeenCalled();
@@ -168,12 +188,7 @@ it.each(["en", "zh"] as const)(
         ownerDocument: new EventTarget(),
       });
       const root = createRoot(container as unknown as HTMLElement);
-      let tree!: ReactElement<{
-        children: ReactElement<{ onClick?(): void }>[];
-      }>;
-      const selectBoth = () => {
-        for (const button of tree.props.children) button.props.onClick?.();
-      };
+      let tree!: ReactElement<{ onClick?(): void }>;
       function Probe({ active, armed }: { active: boolean; armed: boolean }) {
         tree = CadenceModeButton({
           active,
@@ -193,9 +208,8 @@ it.each(["en", "zh"] as const)(
           ),
         );
         expect(renderToStaticMarkup(tree)).not.toContain("data-transition=");
-        selectBoth();
+        tree.props.onClick?.();
         expect(click).toHaveBeenCalledTimes(1);
-        expect(tree.props.children[0].props.onClick).toBeUndefined();
         await act(async () =>
           root.render(
             <LocaleProvider initial="en">
@@ -204,9 +218,8 @@ it.each(["en", "zh"] as const)(
           ),
         );
         expect(renderToStaticMarkup(tree)).toContain('data-transition="enter"');
-        selectBoth();
+        tree.props.onClick?.();
         expect(click).toHaveBeenCalledTimes(2);
-        expect(tree.props.children[1].props.onClick).toBeUndefined();
         await act(async () => {
           vi.advanceTimersByTime(460);
         });

@@ -139,8 +139,6 @@ export const zh = {
   "Toggle workspace panels": "展开或收起辅助面板",
   "Conversation navigation": "会话导航",
   "Cadence state unavailable": "Cadence 状态未确认",
-  Chat: "对话",
-  "Mode for next send": "下次发送的模式",
   "Leave Cadence on the next send.": "下次发送时退出 Cadence。",
   "Send a regular message without entering Cadence.":
     "发送普通消息，不进入 Cadence。",
