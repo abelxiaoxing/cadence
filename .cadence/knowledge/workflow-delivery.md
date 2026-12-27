@@ -12,11 +12,11 @@ Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/co
 
 ### Rolling-wave Epic orchestration, PolicyEvaluator and Circuit Breaker
 
-Single-milestone deliveries degenerate to 1 Wave without route-planning overhead; multi-milestone `local-merge` Epics run rolling waves via `RollingWaveOrchestrator`.
-Each wave plans only its own DAG in a fresh context anchored to target-branch HEAD (zero prior wave transcript leakage), persists `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
-Deterministic `PolicyEvaluator` gates wave plans/transitions; any of the 4 red lines pauses the run (`status: "paused"`) for confirmed `resume` or `rollback-wave`.
+Single-milestone runs degenerate to 1 Wave with one Engineer unless `local-merge` sets explicit `limits.maxParallel > 1` or a `planning` role; multi-milestone `local-merge` Epics run rolling waves via `RollingWaveOrchestrator`.
+Each wave plans its DAG fresh from target-branch HEAD, persists `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
+`WorkflowRunner` accumulates `usage.costUsd` into `spentBudgetUsd`; `PolicyEvaluator` gates plans/transitions and trips `status: "paused"` for confirmed `workflow-resume` or `workflow-rollback`.
 
-Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`, `test/epic-multi-wave-e2e.test.ts`
+Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/runner.ts#spentBudgetUsd`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`
 
 ### Omission differs from an explicit empty list
 
@@ -41,7 +41,7 @@ Anchors: `src/cadence-preferences.ts#preferencesStore`, `src/service/contracts/m
 ### Start with one Engineer or a 3-stage Wave DAG
 
 After setup and preconditions a working copy or ordinary single-milestone delivery goes directly to one Engineer.
-Parallel local delivery, multi-wave Epics or an explicitly bound planning role asks a readonly planner for a Wave DAG partitioned into Stage 0 (optional serial contract/skeleton), Stage 1 (parallel disjoint `writeScope` detached worktrees bounded by `concurrency.maxWorkers` / `limits.maxParallel`), and Stage 2 (serial integration and hotspots on the integration worktree).
+Parallel local delivery (explicit `limits.maxParallel > 1`), multi-wave Epics or an explicitly bound planning role asks a readonly planner for a Wave DAG partitioned into Stage 0 (optional serial contract/skeleton), Stage 1 (parallel disjoint `writeScope` detached worktrees bounded by `concurrency.maxWorkers` / `limits.maxParallel`), and Stage 2 (serial integration and hotspots on the integration worktree).
 A retained continuation refuses route planning; a blocked route dispatches no edits.
 
 Anchors: `src/service/workflows.ts#implement`, `src/service/workflows/engineer.ts#EngineerSession`, `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`
@@ -54,8 +54,9 @@ Dependents receive the upstream summary and the actual commit diffstat after int
 Advance the verified input snapshot with the integration tip inside the Git lease.
 Capture its reference inside the child creation lease, not from scheduling completion: cleanup can outlast the integration and siblings can finish later.
 After any failure join outstanding children, preserving their real outcomes.
+Epic retries scope child paths per wave/retry and clear them via `forceRemoveChild`, releasing workspace leases even if already absent.
 
-Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflows/recovery.ts#runEngineer`, `test/workflow-assignments.test.ts`
+Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflow-delivery.ts#forceRemoveChild`, `src/service/workflows/recovery.ts#runEngineer`, `test/workflow-assignments.test.ts`
 
 ### Progress is not authority
 
