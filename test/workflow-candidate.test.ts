@@ -133,6 +133,36 @@ describe("contract and candidate validation", () => {
     ).rejects.toThrow(/cannot be empty/i);
   });
 
+  it("carries locked upstream tests without granting permission to declare protected paths", async () => {
+    const cwd = tempDir();
+    const prior = "test_switch.py";
+    const added = "test_host.py";
+    for (const path of [prior, added])
+      writeFileSync(join(cwd, path), "assert True\n");
+    const carried = await prepareCandidate(
+      cwd,
+      [],
+      [],
+      false,
+      [prior],
+      [prior],
+    );
+    expect(carried.tests).toEqual([prior]);
+    const extended = await prepareCandidate(
+      cwd,
+      [added],
+      [added],
+      false,
+      [prior],
+      [prior],
+    );
+    expect(extended.tests).toEqual([added, prior]);
+    expect(extended.frozenFiles[prior]).toMatch(/^[a-f0-9]{64}$/);
+    await expect(
+      prepareCandidate(cwd, [prior], [prior], false, [prior]),
+    ).rejects.toThrow(/protected paths/);
+  });
+
   type Completion = { status: "completed"; summary: string; tests?: string[] };
   async function verify(
     rounds: (

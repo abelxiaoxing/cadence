@@ -183,13 +183,14 @@ export async function prepareCandidate(
   changed: readonly string[],
   git: boolean,
   protectedPaths: readonly string[],
+  prior: readonly string[] = [],
 ): Promise<{ tests: string[]; frozenFiles: Record<string, string> }> {
   const existing = (path: string) =>
     !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
-  const tests = declared ? [...declared] : [];
-  if (new Set(tests).size !== tests.length)
+  const reported = new Set(declared);
+  if (reported.size !== (declared?.length ?? 0))
     throw new AcceptanceInputError("List each changed test file once");
-  for (const path of tests) {
+  for (const path of reported) {
     if (
       !workflowBoundary(path) ||
       !executableTestPath(path) ||
@@ -201,6 +202,16 @@ export async function prepareCandidate(
         `Expected a changed executable test file (exclude helpers, fixtures, deleted, or protected paths): ${path}`,
       );
   }
+  // The owner carries obligations, not write permissions. A later task may
+  // lock an earlier task's test; it must still be pinned and run unchanged.
+  for (const path of prior) if (existing(path)) reported.add(path);
+  if (reported.size < prior.length) {
+    const missing = prior.filter((path) => !reported.has(path));
+    throw new AcceptanceInputError(
+      `Previously declared test(s) were removed without replacement (${missing.join(", ")}). Restore them or declare a new executable test file in tests for each missing path.`,
+    );
+  }
+  const tests = [...reported];
   const guarded = [
     ...new Set([
       ...tests,

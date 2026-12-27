@@ -35,7 +35,7 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
       "- `stage: 0` (optional serial contract/skeleton): shared types, schemas, interfaces or stubs; runs sequentially and integrates onto the checkpoint before any Stage 1 task starts.",
       "- `stage: 1` (parallel multi-worktree dev): 2..N tasks with pairwise-disjoint `writeScope.allow` running concurrently in isolated detached worktrees; place shared hotspot files (`README.md`, root configs, shared index/router registrations) in `denyHotspots` / route `hotspots`.",
       "- `stage: 2` (optional serial integration): runs sequentially on the integration worktree after all Stage 1 tasks integrate to wire shared entrypoints and hotspot files.",
-      "For each task provide `writeScope: { allow, denyHotspots? }` and executable `acceptance: { redBaseline?, greenCriteria, protectedTestPaths? }` where applicable. List locked regression tests in `protectedTestPaths` (never modified by Builder without `spec_dispute`).",
+      "For each task provide `writeScope: { allow, denyHotspots? }` and executable `acceptance: { redBaseline?, greenCriteria, protectedTestPaths? }` where applicable. Global protectedTestPaths lock existing regressions for every task. Lock newly created tests only in downstream tasks, never globally or for their creator.",
       'Optional redBaseline probes run before edits. Give description, command as direct argv (e.g. ["node","test/check.mjs"]), expectedExitCode (default 1) and outputAssertions: {mustMatch:["expected 5 got 0"]} with a regex specific to the missing behavior. No shell quoting or observed verdict. Omit when no reliable probe exists. greenCriteria.command remains shell text.',
     );
   }

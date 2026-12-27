@@ -424,6 +424,41 @@ it("decodes .cadence/config.json concurrency.maxWorkers and check metadata confl
   );
 });
 
+it("rejects a route that locks its own output but lets a later task protect it", () => {
+  const path = "tests/switch.js";
+  const writer = {
+    id: "create",
+    title: "Create",
+    instructions: "Write the test",
+    writes: [path],
+  };
+  const docs = {
+    id: "docs",
+    title: "Docs",
+    instructions: "Update docs",
+    writes: ["README.md"],
+    after: [writer.id],
+    stage: 2,
+    acceptance: {
+      protectedTestPaths: [path],
+      greenCriteria: { description: "Docs match" },
+    },
+  };
+  const tasks = [writer, docs];
+  expect(() =>
+    decodeRoutePlan(JSON.stringify({ tasks, protectedTestPaths: [path] })),
+  ).toThrow(/tasks\[0\]\.writes: tests\/switch.js is locked/);
+  expect(() =>
+    decodeRoutePlan(
+      JSON.stringify({ tasks: [{ ...writer, protectedTestPaths: ["tests"] }] }),
+    ),
+  ).toThrow(/protectedTestPaths/);
+  expect(
+    decodeRoutePlan(JSON.stringify({ tasks })).tasks[1].acceptance
+      ?.protectedTestPaths,
+  ).toEqual([path]);
+});
+
 it("requires bounded failure evidence from planners and preserves historical Red records", () => {
   const probe = {
     description: "sum is wrong",

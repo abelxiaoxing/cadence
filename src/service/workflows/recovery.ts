@@ -1,5 +1,3 @@
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
 import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import { DEFAULT_EPIC_LIMITS, type WriteScope } from "../contracts/epic.ts";
@@ -455,28 +453,13 @@ export async function runEngineer(
       throw new EngineerExhausted(
         "No source change since the failed check; not repeating it.",
       );
-    const existing = (path: string) =>
-      !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
-    const prior = fixed.tests;
-    const requiredPrior = prior.filter(existing);
-    const declared = [...new Set([...(report.tests ?? []), ...requiredPrior])];
-    // A surviving test cannot also replace a missing one. Every new path
-    // must pass candidate validation before it replaces a prior obligation.
-    if (declared.length < prior.length) {
-      const missing = prior.filter((path) => !requiredPrior.includes(path));
-      throw new AcceptanceInputError(
-        `Previously declared test(s) were removed without replacement (${missing.join(", ")}). Restore them or declare a new executable test file in tests for each missing path.`,
-      );
-    }
-    const candidateFiles = [
-      ...new Set([...changed, ...files, ...live.delivered, ...requiredPrior]),
-    ];
     const candidate = await prepareCandidate(
       cwd,
-      declared,
-      candidateFiles,
+      report.tests,
+      [...new Set([...changed, ...live.delivered])],
       !!head,
       protection(),
+      fixed.tests,
     );
     saveBaseline(
       recordBaseline(p.digest, inputs, candidate.tests, candidate.frozenFiles),

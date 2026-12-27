@@ -22,6 +22,7 @@ import {
   WorkflowInputError,
   type WorkflowTask,
   workflowBoundary,
+  workflowCovers,
   workflowOrder,
   workflowPath,
   workflowTaskId,
@@ -351,6 +352,18 @@ export function decodeRoutePlan(
                   ...(accProtected ? { protectedTestPaths: accProtected } : {}),
                 };
               })();
+        if (!options.stored) {
+          const locked = [
+            ...(protectedTestPaths ?? []),
+            ...(taskProtectedTestPaths ?? []),
+            ...(acceptance?.protectedTestPaths ?? []),
+          ];
+          const conflict = writes.find((path) => workflowCovers(locked, path));
+          if (conflict)
+            refuse(
+              `${prefix}.writes: ${conflict} is locked by protectedTestPaths. Keep existing regression tests read-only; protect new tests only in downstream tasks, not globally or in their creator.`,
+            );
+        }
         return {
           id,
           title: clean(`${prefix}.title`, t.title, 256),

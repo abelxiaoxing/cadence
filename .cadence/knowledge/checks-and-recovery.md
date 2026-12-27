@@ -20,6 +20,8 @@ The Engineer edits code, tests, helpers and fixtures together within scope.
 The owner rejects empty changed tests and new focus/skip markers, pins declared executable tests (not helpers or fixtures) and runs them through the configured runner plus all gates.
 Failed rounds clear candidate hashes, not test obligations.
 Warm and fresh repairs keep surviving tests and require a distinct, newly declared executable replacement for each removed path.
+Only new declarations need write permission.
+Prior tests locked by a later task remain immutable and still participate in fresh verification.
 
 Anchors: `src/service/workflow-acceptance.ts#executableTestPath`, `src/service/workflows/acceptance.ts#prepareCandidate`, `src/service/workflows/acceptance.ts#runDeclaredTests`, `src/service/workflows/recovery.ts#runEngineer`, `test/workflow-candidate.test.ts`
 
