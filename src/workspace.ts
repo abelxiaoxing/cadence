@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import {
+  basename,
   dirname,
   isAbsolute,
   join,
@@ -307,6 +308,19 @@ export function privateRootFor(
     canonicalAmbientRoot(stateHome),
     "cadence-assistant-v1",
     createHash("sha256").update(canonicalRoot).digest("hex"),
+  );
+}
+/** Git for Windows limits the administrative worktree path even with
+ * core.longpaths. Keep a 128-bit project key and the full allocation UUID. */
+export function projectWorktreeRoot(
+  stateHome: string,
+  privateRoot: string,
+): string {
+  const key = basename(privateRoot);
+  return join(
+    stateHome,
+    "cadence-worktrees-v1",
+    process.platform === "win32" ? key.slice(0, 32) : key,
   );
 }
 export function contains(root: string, path: string): boolean {

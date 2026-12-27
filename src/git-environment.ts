@@ -16,6 +16,7 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
 export function gitArguments(args: readonly string[]): string[] {
   return [
     "--no-replace-objects",
+    ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []),
     ...(process.platform !== "win32" && process.getuid?.() === 0
       ? ["-c", "safe.directory=", "-c", "core.fsmonitor=false"]
       : []),

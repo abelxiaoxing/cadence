@@ -12,6 +12,7 @@ import { LIMITS } from "../../worker-public.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
 import { executionDirectory } from "../../worker-workspace.ts";
 import {
+  projectWorktreeRoot,
   resolveWorkspace,
   safeDirectory,
   withinWorkspace,
@@ -111,10 +112,9 @@ export class WorkflowStore {
     this.cwd = realpathSync(o.coordination.store.root);
     // Outside the private service namespace (access material, journals): a
     // worker's relative path from its worktree cannot land on them.
-    this.worktreeRoot = join(
+    this.worktreeRoot = projectWorktreeRoot(
       o.coordination.stateHome,
-      "cadence-worktrees-v1",
-      basename(o.coordination.store.privateRoot),
+      o.coordination.store.privateRoot,
     );
   }
 

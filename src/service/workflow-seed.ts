@@ -8,7 +8,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { sanitizeText } from "../worker-redaction.ts";
 import { readBounded, safeDirectory } from "../workspace.ts";
 import {
@@ -157,8 +157,19 @@ function verifySource(
     run.execution.checkoutRoot !== store.cwd
   )
     refuse("source project, folder or target branch differs");
-  const source = join(store.worktreeRoot, id, "integration");
-  if (d.worktreeRoot !== source || !safeDirectory(source))
+  const source = d.worktreeRoot;
+  const allowedRoots = [store.worktreeRoot];
+  // Previously retained Windows deliveries still name the full project key.
+  if (process.platform === "win32") {
+    const { stateHome, store: checkout } = store.o.coordination;
+    allowedRoots.push(
+      join(stateHome, "cadence-worktrees-v1", basename(checkout.privateRoot)),
+    );
+  }
+  if (
+    !allowedRoots.some((root) => source === join(root, id, "integration")) ||
+    !safeDirectory(source)
+  )
     refuse("missing or misplaced worktree");
   const identity = worktreeIdentity(source);
   if (

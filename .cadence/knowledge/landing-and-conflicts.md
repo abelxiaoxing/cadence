@@ -4,7 +4,7 @@
 
 ### Candidates are sealed on their own base and replayed onto the branch's real head
 
-Local delivery runs detached in `<stateHome>/cadence-worktrees-v1/<project-hash>/<run-id>/integration`, pinning intermediate commits under private `refs/cadence/runs/<run-id>/checkpoints/<n>` refs.
+Local delivery runs detached under `projectWorktreeRoot` (shorter project key on Windows), pinning commits at `refs/cadence/runs/<allocation-id>/checkpoints/<n>`.
 `candidate` seals one commit on the commit the work stands on, reads `refs/heads/<B>` from Git and, when it moved, has `absorb` bring that commit onto the new head; the builds rerun and the result is sealed there.
 The merge base is the sealed commit's parent, so a rewritten history is followed too.
 Under lease, residue retains the worktree without a remove step; exact-OID checkpoint deletion follows confirmed removal, never deleting `taskBranch`.

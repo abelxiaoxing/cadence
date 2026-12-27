@@ -12,8 +12,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, opendirSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { canonicalAmbientRoot, withinWorkspace } from "../workspace.ts";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import {
+  canonicalAmbientRoot,
+  projectWorktreeRoot,
+  withinWorkspace,
+} from "../workspace.ts";
 import {
   ContractError,
   closed,
@@ -3160,10 +3164,6 @@ const ACTIVE_WAVE_STATES = new Set([
   "verifying",
 ]);
 
-function waveWorktreeBase(c: ServiceCoordination, p: ProjectFiles): string {
-  return join(c.stateHome, "cadence-worktrees-v1", basename(p.privateRoot));
-}
-
 function safeSubdirNames(dirPath: string): string[] {
   const out: string[] = [];
   let dir: ReturnType<typeof opendirSync>;
@@ -3212,7 +3212,7 @@ function analyzeWaveWorktrees(
   c: ServiceCoordination,
   p: ProjectFiles,
 ): AnalyzedWaveWorktrees {
-  const worktreeBase = waveWorktreeBase(c, p);
+  const worktreeBase = projectWorktreeRoot(c.stateHome, p.privateRoot);
   const runsDir = join(p.service, "workflows-v1", "runs");
   const hasWorktreeBase = existsSync(worktreeBase);
   const runIds = existsSync(runsDir)

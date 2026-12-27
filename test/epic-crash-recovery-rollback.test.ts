@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import {
@@ -33,6 +33,7 @@ import {
   saveEpicLedger,
 } from "../src/service/workflows/epic-store.ts";
 import { Workflows } from "../src/service/workflows.ts";
+import { projectWorktreeRoot } from "../src/workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const GIT_IDENTITY = [
@@ -99,10 +100,9 @@ function initGitRepo() {
   const wave0Commit = git("rev-parse", "HEAD");
 
   const coordination = new ServiceCoordination(root, state);
-  const worktreeBase = join(
-    state,
-    "cadence-worktrees-v1",
-    basename(coordination.store.privateRoot),
+  const worktreeBase = projectWorktreeRoot(
+    coordination.stateHome,
+    coordination.store.privateRoot,
   );
   mkdirSync(worktreeBase, { recursive: true, mode: 0o700 });
   return {
