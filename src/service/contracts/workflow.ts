@@ -1784,6 +1784,7 @@ export function workflowPlanInput(
     }
   }
   if (
+    plan.continueFrom === undefined &&
     plan.parallel === undefined &&
     plan.delivery === "local-merge" &&
     typeof explicitMaxParallel === "number" &&

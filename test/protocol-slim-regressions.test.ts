@@ -82,6 +82,8 @@ import {
 } from "../src/service/workflow-derived.ts";
 import { discoverManagedLinks } from "../src/service/workflow-links.ts";
 import { workflowResultDetail } from "../src/service/workflow-result.ts";
+import { createInitialEpicLedger } from "../src/service/workflows/epic-store.ts";
+import { isMultiWaveEpic } from "../src/service/workflows/rolling-wave.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { archivedPlans, plan, recordedPlan } from "./helpers/workflow-plan.ts";
 
@@ -1669,5 +1671,61 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
     ).description;
     expect(limitsDesc).toContain("maxWaves");
     expect(limitsDesc).toContain("maxParallel");
+  });
+
+  it("allows slim continueFrom with limits.maxParallel > 1 without self-contradiction and guards isMultiWaveEpic against continuations", () => {
+    const sourceId = randomUUID();
+    const multiSpec = [
+      "## Milestones",
+      "- [m1] First milestone — core works",
+      "- [m2] Second milestone — wiring works",
+      "## Acceptance",
+      "All checks pass.",
+    ].join("\n");
+
+    const normalized = normalizeDeliverArguments({
+      goal: "Continue multi-milestone delivery",
+      spec: multiSpec,
+      checks: ["node -v"],
+      continueFrom: sourceId,
+      limits: { maxParallel: 3 },
+    });
+    const continuedPlan = workflowPlanInput(normalized);
+    expect(continuedPlan.continueFrom).toBe(sourceId);
+    expect(continuedPlan.limits?.maxParallel).toBe(3);
+    expect(Boolean(continuedPlan.parallel)).toBe(false);
+    expect(continuedPlan.contract?.milestones).toHaveLength(2);
+
+    // Explicit parallel: true + continueFrom stays rejected.
+    expect(() =>
+      workflowPlanInput({
+        ...normalized,
+        parallel: true,
+      }),
+    ).toThrow("continueFrom: cannot combine with parallel worktrees");
+
+    // isMultiWaveEpic MUST return false for any continuation even with multi-milestone spec/ledger.
+    const multiLedger = createInitialEpicLedger({
+      runId: randomUUID(),
+      contract: continuedPlan.contract!,
+      targetBranch: "refs/heads/main",
+      baseCommit: "a".repeat(40),
+    });
+    expect(multiLedger.waves).toHaveLength(2);
+    expect(isMultiWaveEpic(continuedPlan)).toBe(false);
+    expect(isMultiWaveEpic(continuedPlan, multiLedger)).toBe(false);
+
+    // Without continueFrom, the identical multi-milestone local-merge plan IS multi-wave.
+    const freshPlan = workflowPlanInput(
+      normalizeDeliverArguments({
+        goal: "Fresh multi-milestone delivery",
+        spec: multiSpec,
+        checks: ["node -v"],
+        limits: { maxParallel: 3 },
+      }),
+    );
+    expect(freshPlan.parallel).toBe(true);
+    expect(isMultiWaveEpic(freshPlan)).toBe(true);
+    expect(isMultiWaveEpic(freshPlan, multiLedger)).toBe(true);
   });
 });

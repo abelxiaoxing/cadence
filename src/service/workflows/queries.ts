@@ -80,6 +80,7 @@ import {
   sourceAgreement,
 } from "../workflow-seed.ts";
 import {
+  latestCompletedWaveCommit,
   readEpicLedger,
   sanitizeEpicProjection,
   saveEpicLedger,
@@ -889,6 +890,8 @@ export class WorkflowQueries {
       const updatedRun = syncEpicStateFile(this.store, runId, persisted, {
         status: "canceled",
         phase: "finished",
+        mergedCommit:
+          savedRun.mergedCommit ?? latestCompletedWaveCommit(persisted),
         notice: this.store.notice(
           `Aborted at wave ${activeBreaker.waveIndex} per user decision on breaker ${activeBreaker.id}.${r.note ? ` Note: ${r.note}` : ""}`,
         ),
@@ -1010,6 +1013,8 @@ export class WorkflowQueries {
       epoch,
       execution,
       ...(freshDelivery ? { delivery: freshDelivery } : {}),
+      mergedCommit:
+        savedRun.mergedCommit ?? latestCompletedWaveCommit(persistedLedger),
       status: "queued",
       phase: "planning",
       stage: "Prepare",

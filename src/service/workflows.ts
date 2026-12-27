@@ -26,6 +26,7 @@ import { WorkflowCarryOver } from "./workflows/carryover.ts";
 import { assertSeedCurrent } from "./workflows/continuation.ts";
 import {
   rollbackWave as executeRollbackWave,
+  latestCompletedWaveCommit,
   sanitizeEpicProjection,
 } from "./workflows/epic-store.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
@@ -430,6 +431,9 @@ export class Workflows {
       }
     } finally {
       live.finishing = true;
+      if (live.epic) {
+        live.run.mergedCommit ??= latestCompletedWaveCommit(live.epic);
+      }
       let retentionNotice = "";
       if (
         live.environment &&

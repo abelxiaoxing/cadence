@@ -1403,6 +1403,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     });
     try {
       const workerCosts: number[] = [];
+      let planCalls = 0;
       const origWorker = f.workflows.runner.worker.bind(f.workflows.runner);
       vi.spyOn(f.workflows.runner, "worker").mockImplementation(
         async (...args) => {
@@ -1541,6 +1542,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         };
 
         if (req.purpose === "plan") {
+          planCalls += 1;
           return submitTool(
             "cadence_route",
             {
@@ -1596,15 +1598,33 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       await f.workflows.join(runId);
 
       // Planner ($0.35) + Engineer ($0.40) + Verifier ($0.25) = $1.00 >= $0.75 maxBudgetUsd!
+      // Wave 0 was already verified before the cap was crossed, so it MUST land and
+      // checkpoint cleanly onto main, and pause cleanly at Wave 1 BEFORE Wave 1's Planner runs!
       const view = f.workflows.view(runId);
       if (view.kind !== "workflow" || view.response.type !== "run")
         throw new Error("expected paused run");
       expect(workerCosts, view.response.run.notice).toEqual([0.35, 0.4, 0.25]);
+      expect(planCalls).toBe(1);
       expect(view.response.run.status).toBe("paused");
       const ledger = readEpicLedger(f.workflows.store, runId)!;
       expect(ledger.spentBudgetUsd).toBe(1);
+      expect(ledger.waves[0].status).toBe("done");
+      expect(ledger.waves[0].checkpointCommit).toBeTruthy();
+      expect(f.git("rev-parse", "refs/heads/main")).toBe(
+        ledger.waves[0].checkpointCommit,
+      );
+      expect(f.git("rev-parse", ledger.waves[0].checkpointRef!)).toBe(
+        ledger.waves[0].checkpointCommit,
+      );
+      expect(existsSync(join(f.root, "budget-w0.txt"))).toBe(true);
+      expect(readFileSync(join(f.root, "budget-w0.txt"), "utf8")).toBe("ok\n");
+      expect(ledger.activeBreaker?.waveIndex).toBe(1);
+      expect(ledger.activeBreaker?.completedWaves).toEqual([0]);
       expect(ledger.activeBreaker?.reason).toBe("budget-or-wave-cap");
       expect(ledger.activeBreaker?.summary).toContain("$1.00");
+      expect(view.response.run.mergedCommit).toBe(
+        ledger.waves[0].checkpointCommit,
+      );
     } finally {
       f.close();
     }
@@ -1624,6 +1644,9 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     try {
       let wave0Attempt = 0;
       let wave1MergedCommitBeforeLand: string | null | undefined;
+      let wave1IntegrationBeforeLand:
+        | { status: string; after: string | null }
+        | undefined;
       let observedKeepTaskOnRetry:
         | { retries: number; scopeViolations: number; evidence: string[] }
         | undefined;
@@ -1668,6 +1691,12 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
           }
           if (waveIndex === 1) {
             wave1MergedCommitBeforeLand = live.run.mergedCommit;
+            wave1IntegrationBeforeLand = live.delivery
+              ? {
+                  status: live.delivery.view.integration.status,
+                  after: live.delivery.view.integration.after,
+                }
+              : undefined;
           }
           return origAssignments(live, cwd, proposal);
         },
@@ -1791,20 +1820,473 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         evidence: [],
       });
 
-      // 2. alignWaveWorktree cleared live.run.mergedCommit = null before Wave 1 executed!
-      expect(wave1MergedCommitBeforeLand).toBeNull();
-
       const ledger = readEpicLedger(f.workflows.store, runId)!;
       expect(ledger.status).toBe("completed");
       expect(ledger.waves[0].checkpointCommit).not.toBe(
         ledger.waves[1].checkpointCommit,
       );
+
+      // 2. alignWaveWorktree reset delivery.view.integration to pending/after:null before Wave 1 landed
+      //    while preserving live.run.mergedCommit === wave0Commit!
+      expect(wave1IntegrationBeforeLand).toEqual({
+        status: "pending",
+        after: null,
+      });
+      expect(wave1MergedCommitBeforeLand).toBe(
+        ledger.waves[0].checkpointCommit,
+      );
+
       const settledKeep = ledger.waves[0].tasks.find(
         (t) => t.id === "keep-task",
       )!;
       expect(settledKeep.retries).toBe(1);
       expect(settledKeep.scopeViolations).toBe(1);
       expect(settledKeep.evidence).toEqual(["attempt-0-violation"]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("lands and completes a verified single-wave delivery even when its final Verifier crosses maxBudgetUsd", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [{ name: "single-ok", command: "test -f single-budget.txt" }],
+      },
+    });
+    try {
+      launchWorkerOverride.impl = async (prepared, cwd, _signal, options) => {
+        const req = (prepared as unknown as { request: WorkerPublicRequest })
+          .request;
+        let seq = 1;
+        const coverage = {
+          observed: "complete" as const,
+          source: "complete" as const,
+          redacted: false,
+          omissions: [],
+        };
+        const source = {
+          disposition: "unavailable" as const,
+          value: null,
+        };
+        const emit = (event: CaptureFrame["event"]) =>
+          options.onFrame(
+            {
+              protocol: 2,
+              childRunId: req.childRunId,
+              workerSeq: seq++,
+              observedMs: Date.now(),
+              event,
+            },
+            [],
+          );
+        const submitTool = async (
+          toolName: "cadence_report" | "cadence_verdict",
+          payload: Record<string, unknown>,
+          costUsd: number,
+        ) => {
+          if (options.onRouteCheck) {
+            const objection = await options.onRouteCheck(
+              JSON.stringify(payload),
+              [],
+            );
+            expect(objection).toBeNull();
+          }
+          const body = canonicalJson({
+            content: [{ type: "text", text: "ok" }],
+            details: payload,
+          });
+          emit({
+            kind: "message-start",
+            messageId: "m1",
+            role: "assistant",
+            source,
+            resultCallId: null,
+          });
+          emit({
+            kind: "tool-start",
+            callId: "c1",
+            declaration: null,
+            source,
+            name: toolName,
+            argsDetailId: null,
+          });
+          emit({
+            kind: "detail-begin",
+            detailId: "d1",
+            descriptor: {
+              field: "tool-result",
+              encoding: "canonical-json",
+              owner: {
+                kind: "tool",
+                callId: "c1",
+                blockId: "b1",
+                index: 0,
+                stage: "result",
+              },
+            },
+          });
+          emit({
+            kind: "detail-chunk",
+            detailId: "d1",
+            offset: 0,
+            text: body,
+          });
+          emit({
+            kind: "detail-end",
+            detailId: "d1",
+            bytes: Buffer.byteLength(body, "utf8"),
+            sha256: "0".repeat(64),
+            coverage,
+          });
+          emit({
+            kind: "tool-end",
+            callId: "c1",
+            declaration: null,
+            source,
+            name: toolName,
+            resultDetailId: "d1",
+            isError: false,
+            association: "execution-only",
+            startObserved: true,
+          });
+          emit({
+            kind: "message-end",
+            messageId: "m1",
+            finalDetailId: null,
+            finalBlockCount: 0,
+            stopReason: "stop",
+            usage: {
+              input: 100,
+              output: 50,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 150,
+              costUsd,
+            },
+          });
+          options.onNative(
+            {
+              outcome: "completed",
+              closure: "direct-child-closed",
+              exitCode: 0,
+              signal: null,
+              durationMs: 5,
+              stdin: "delivered",
+              final: "valid",
+              cleanup: "settled",
+              capture: coverage,
+            },
+            "m1",
+          );
+          return { ...OK_RESULT };
+        };
+
+        if (req.purpose === "verify") {
+          return submitTool(
+            "cadence_verdict",
+            { verdict: "approved", summary: "ok", findings: [] },
+            0.35,
+          );
+        }
+        writeFileSync(join(cwd, "single-budget.txt"), "verified\n");
+        return submitTool(
+          "cadence_report",
+          { status: "completed", summary: "wrote single-budget.txt" },
+          0.4,
+        );
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Single-wave budget finish",
+          spec: "Create single-budget.txt and verify it exists.",
+          limits: { maxBudgetUsd: 0.5 },
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw new Error("expected completed run");
+      expect(view.response.run.status, view.response.run.notice).toBe(
+        "completed",
+      );
+      expect(readFileSync(join(f.root, "single-budget.txt"), "utf8")).toBe(
+        "verified\n",
+      );
+      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      expect(ledger.status).toBe("completed");
+      expect(ledger.spentBudgetUsd).toBe(0.75);
+      expect(view.response.run.mergedCommit).toBe(
+        ledger.waves[0].checkpointCommit,
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+  const runWave1PreservationScenario = async (
+    mode: "pause" | "cancel" | "fail",
+  ) => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [{ name: "w0-ok", command: "test -f wave0.txt" }],
+      },
+    });
+    try {
+      const origBranchHead = f.workflows.merge.branchHead.bind(
+        f.workflows.merge,
+      );
+      if (mode === "fail") {
+        vi.spyOn(f.workflows.merge, "branchHead").mockImplementation(
+          async (live) => {
+            if ((live.epic?.currentWave ?? 0) === 1) {
+              // Also clear mergedCommit to prove defense-in-depth restore in
+              // runMultiWaveEpic / workflows.ts finally settlement!
+              live.run.mergedCommit = null;
+              throw new Error("unhandled wave 1 git failure");
+            }
+            return origBranchHead(live);
+          },
+        );
+      }
+      const origAssignments = f.workflows.planner.assignments.bind(
+        f.workflows.planner,
+      );
+      vi.spyOn(f.workflows.planner, "assignments").mockImplementation(
+        async (live, cwd, proposal) => {
+          const waveIndex = live.epic?.currentWave ?? 0;
+          if (waveIndex === 1) {
+            if (mode === "pause") {
+              throw Object.assign(new Error("Wave 1 scope breaker"), {
+                breakerReason: "conflict-or-scope",
+                taskId: "w1",
+                evidence: ["touched protected file"],
+              });
+            }
+            if (mode === "cancel") {
+              f.workflows.command(randomUUID(), f.epoch, {
+                action: "cancel",
+                runId: live.run.id,
+              });
+              throw new Error("canceled mid-wave-1");
+            }
+          }
+          return origAssignments(live, cwd, proposal);
+        },
+      );
+
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const waveIndex = live.epic?.currentWave ?? 0;
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: "ok",
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (ro && kind === "planning") {
+          const reply = JSON.stringify({
+            action: "plan",
+            tasks: [
+              {
+                id: `w${waveIndex}`,
+                title: `Wave ${waveIndex}`,
+                instructions: `Write wave${waveIndex}.txt`,
+                writes: [`wave${waveIndex}.txt`],
+                after: [],
+              },
+            ],
+          });
+          expect(await submit?.(reply, [])).toBeNull();
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        writeFileSync(join(cwd, `wave${waveIndex}.txt`), `wave${waveIndex}\n`);
+        const report = { status: "completed" as const, summary: "done" };
+        expect(await submit?.(JSON.stringify(report), [])).toBeNull();
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: `Preserve mergedCommit on Wave 1 ${mode}`,
+          spec: [
+            "## Milestones",
+            "- [m1] Wave 0 — wave0.txt",
+            "- [m2] Wave 1 — wave1.txt",
+          ].join("\n"),
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      const wave0Commit = ledger.waves[0].checkpointCommit;
+      expect(wave0Commit).toBeTruthy();
+      expect(f.git("rev-parse", "refs/heads/main")).toBe(wave0Commit);
+
+      const rawState = JSON.parse(
+        readFileSync(f.workflows.store.path(runId, "state.json"), "utf8"),
+      ) as { status: string; mergedCommit: string | null };
+      expect(rawState.mergedCommit, mode).toBe(wave0Commit);
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw new Error("expected workflow run");
+      expect(view.response.run.mergedCommit, mode).toBe(wave0Commit);
+      if (mode === "pause") expect(rawState.status).toBe("paused");
+      if (mode === "cancel") expect(rawState.status).toBe("canceled");
+      if (mode === "fail") expect(rawState.status).toBe("failed");
+    } finally {
+      f.close();
+    }
+  };
+
+  it("preserves wave0 mergedCommit in state.json when Wave 1 pauses on a circuit breaker after Wave 0 merged", async () => {
+    await runWave1PreservationScenario("pause");
+  });
+
+  it("preserves wave0 mergedCommit in state.json when Wave 1 is canceled after Wave 0 merged", async () => {
+    await runWave1PreservationScenario("cancel");
+  });
+
+  it("preserves wave0 mergedCommit in state.json when Wave 1 fails after Wave 0 merged", async () => {
+    await runWave1PreservationScenario("fail");
+  });
+
+  it("refuses with quarantine instead of reusing wave0Commit as wave-1 if lander.land returns without updating delivery.view.integration", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [{ name: "w0-ok", command: "test -f wave0.txt" }],
+      },
+    });
+    try {
+      const origLand = f.workflows.lander.land.bind(f.workflows.lander);
+      vi.spyOn(f.workflows.lander, "land").mockImplementation(
+        async (live, integration, proposal) => {
+          if ((live.epic?.currentWave ?? 0) === 1) {
+            // Stale-OID simulation: return on Wave 1 without setting
+            // delivery.view.integration.status = "applied" / after = newCommit,
+            // while live.run.mergedCommit still holds wave0Commit!
+            return;
+          }
+          return origLand(live, integration, proposal);
+        },
+      );
+
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const waveIndex = live.epic?.currentWave ?? 0;
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: "ok",
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (ro && kind === "planning") {
+          const reply = JSON.stringify({
+            action: "plan",
+            tasks: [
+              {
+                id: `w${waveIndex}`,
+                title: `Wave ${waveIndex}`,
+                instructions: `Write wave${waveIndex}.txt`,
+                writes: [`wave${waveIndex}.txt`],
+                after: [],
+              },
+            ],
+          });
+          expect(await submit?.(reply, [])).toBeNull();
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        writeFileSync(join(cwd, `wave${waveIndex}.txt`), `wave${waveIndex}\n`);
+        const report = { status: "completed" as const, summary: "done" };
+        expect(await submit?.(JSON.stringify(report), [])).toBeNull();
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Reject stale-OID wave-1 checkpoint reuse",
+          spec: [
+            "## Milestones",
+            "- [m1] Wave 0 — wave0.txt",
+            "- [m2] Wave 1 — lander returns without integration.after",
+          ].join("\n"),
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw new Error("expected workflow run");
+      const run = view.response.run;
+      expect(run.status).toBe("failed");
+      expect(run.notice).toContain("quarantine");
+
+      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      const wave0Commit = ledger.waves[0].checkpointCommit;
+      expect(wave0Commit).toBeTruthy();
+      expect(ledger.waves[0].status).toBe("done");
+      expect(ledger.waves[1].checkpointCommit).toBeNull();
+      expect(ledger.waves[1].checkpointRef).toBeNull();
+      expect(ledger.waves[1].status).not.toBe("done");
+      expect(ledger.waves[1].status).not.toBe("merged");
+
+      // Wave 1 checkpoint ref MUST NOT have been pinned to wave0Commit!
+      expect(() =>
+        f.git("rev-parse", "--verify", epicCheckpointRef(ledger.epicId, 1)),
+      ).toThrow();
+
+      // Already-merged Wave 0 commit is STILL preserved in state.json!
+      const rawState = JSON.parse(
+        readFileSync(f.workflows.store.path(runId, "state.json"), "utf8"),
+      ) as { status: string; mergedCommit: string | null };
+      expect(rawState.status).toBe("failed");
+      expect(rawState.mergedCommit).toBe(wave0Commit);
     } finally {
       f.close();
     }

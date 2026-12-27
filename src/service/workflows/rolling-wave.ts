@@ -34,6 +34,7 @@ import {
 import { restoreContinuation } from "./continuation.ts";
 import {
   createInitialEpicLedger,
+  latestCompletedWaveCommit,
   pinWaveCheckpoint,
   saveEpicLedger,
 } from "./epic-store.ts";
@@ -56,6 +57,8 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
+
+export { latestCompletedWaveCommit };
 
 const ZERO_OID = "0".repeat(40);
 
@@ -81,6 +84,7 @@ export function isMultiWaveEpic(
   ledger?: EpicLedger,
 ): boolean {
   if (plan.delivery !== "local-merge") return false;
+  if (plan.continueFrom !== undefined) return false;
   const count = ledger?.waves.length ?? plan.contract?.milestones.length ?? 1;
   return count > 1;
 }
@@ -590,408 +594,431 @@ export class RollingWaveOrchestrator {
     // preserved across persistLedger() calls and evaluated accurately.
     const getLedger = () => live.epic ?? initialLedger;
 
-    // Prepare integration worktree once for this active execution slice.
-    delivery.prepareHome();
-    await this.runner.gitStep(
-      live,
-      this.store.cwd,
-      "worktree-integration",
-      (run) => delivery.create(run),
-    );
-    await assertWorktree(this.store.cwd, integration);
-    await this.store.provisionLinks(live, integration, p, "candidate");
-    await this.store.provisionLinks(live, integration, p, "worktree");
-    await this.runner.setup(live, integration, p, "candidate");
-    await this.runner.setup(live, integration, p);
-
-    const baselineSteps: WorkflowStep[] = [];
-    if (
-      (await this.runner.checks(
+    try {
+      // Prepare integration worktree once for this active execution slice.
+      delivery.prepareHome();
+      await this.runner.gitStep(
         live,
-        integration,
-        plan,
-        true,
-        baselineSteps,
-      )) !== "passed"
-    ) {
-      const currentLedger = getLedger();
-      const failures = baselineSteps.filter(
-        (s) => s.status !== "completed" && s.status !== "not-run",
+        this.store.cwd,
+        "worktree-integration",
+        (run) => delivery.create(run),
       );
-      const breaker = createCircuitBreaker({
-        id: `breaker-w${currentLedger.currentWave}-baseline-${Date.now().toString(36)}`,
-        reason: "out-of-contract",
-        waveIndex: currentLedger.currentWave,
-        summary:
-          "Agreed baseline precondition failed before rolling-wave planning.",
-        completedWaves: completedWaveIds(currentLedger),
-        evidence: failures.map((s) => s.id),
-      });
-      return await this.pauseWithBreaker(
-        live,
-        currentLedger,
-        currentLedger.currentWave,
-        breaker,
-        integration,
-      );
-    }
+      await assertWorktree(this.store.cwd, integration);
+      await this.store.provisionLinks(live, integration, p, "candidate");
+      await this.store.provisionLinks(live, integration, p, "worktree");
+      await this.runner.setup(live, integration, p, "candidate");
+      await this.runner.setup(live, integration, p);
 
-    await this.runner.unchangedHead(
-      integration,
-      delivery.view.binding.target.head,
-    );
-    await assertWorkflowScope(
-      integration,
-      this.store.scope(live, p),
-      this.store.confirmedLinks(live, integration),
-    );
-    live.knowledge.managed = await this.knowledge.storeDeliverable(
-      live,
-      integration,
-    );
-    const baselineResidue = new Set(await worktreeResidue(integration));
-    const deliveredAll = new Set<string>(live.delivered);
-
-    for (
-      let waveIndex = getLedger().currentWave;
-      waveIndex < getLedger().waves.length;
-      waveIndex++
-    ) {
-      this.store.assertRunning(live);
-      const startLedger = getLedger();
-      const startWave = startLedger.waves[waveIndex];
-      // Never re-execute waves that already merged/completed!
-      if (startWave.status === "done" || startWave.status === "merged")
-        continue;
-
-      const capOverride =
-        startWave.breaker?.reason === "budget-or-wave-cap" &&
-        startWave.breaker.resolution?.action === "resume";
-
-      // Pre-wave PolicyEvaluator check (wave cap, budget cap, pre-existing violation limits).
-      const preTransition = this.policy.evaluateWaveTransition({
-        ledger: startLedger,
-        waveIndex,
-        capOverride,
-      });
-      if (!preTransition.approved) {
-        return await this.pauseWithBreaker(
+      const baselineSteps: WorkflowStep[] = [];
+      if (
+        (await this.runner.checks(
           live,
-          startLedger,
-          waveIndex,
-          preTransition.breaker,
           integration,
-        );
-      }
-
-      // Observe the target branch's latest merged HEAD from Git.
-      const observedHead = await this.merge.branchHead(live);
-      if (!observedHead) {
+          plan,
+          true,
+          baselineSteps,
+        )) !== "passed"
+      ) {
         const currentLedger = getLedger();
+        const failures = baselineSteps.filter(
+          (s) => s.status !== "completed" && s.status !== "not-run",
+        );
         const breaker = createCircuitBreaker({
-          id: `breaker-w${waveIndex}-branch-gone-${Date.now().toString(36)}`,
+          id: `breaker-w${currentLedger.currentWave}-baseline-${Date.now().toString(36)}`,
           reason: "out-of-contract",
-          waveIndex,
-          summary: `${completedSummaryPrefix(currentLedger)}Target branch ${currentLedger.targetBranch} no longer exists.`,
+          waveIndex: currentLedger.currentWave,
+          summary:
+            "Agreed baseline precondition failed before rolling-wave planning.",
           completedWaves: completedWaveIds(currentLedger),
-          evidence: [`targetBranch=${currentLedger.targetBranch}`],
+          evidence: failures.map((s) => s.id),
         });
         return await this.pauseWithBreaker(
           live,
           currentLedger,
-          waveIndex,
+          currentLedger.currentWave,
           breaker,
           integration,
         );
       }
-      const latestHead: string = observedHead;
 
-      // Align the integration worktree & per-wave live state cleanly onto latestHead.
-      await this.alignWaveWorktree(
+      await this.runner.unchangedHead(
+        integration,
+        delivery.view.binding.target.head,
+      );
+      await assertWorkflowScope(
+        integration,
+        this.store.scope(live, p),
+        this.store.confirmedLinks(live, integration),
+      );
+      live.knowledge.managed = await this.knowledge.storeDeliverable(
         live,
         integration,
-        latestHead,
-        baselineResidue,
       );
+      const baselineResidue = new Set(await worktreeResidue(integration));
+      const deliveredAll = new Set<string>(live.delivered);
 
-      {
-        const planningLedger = getLedger();
-        const planningWave = planningLedger.waves[waveIndex];
-        planningWave.baseCommit = latestHead;
-        planningWave.status = "planning";
-        planningWave.startedAt ??= Date.now();
-        planningLedger.currentWave = waveIndex;
-        planningLedger.status = "active";
-        this.persistLedger(planningLedger, live);
-      }
-
-      // Bounded wave execution & retry loop.
-      for (;;) {
+      for (
+        let waveIndex = getLedger().currentWave;
+        waveIndex < getLedger().waves.length;
+        waveIndex++
+      ) {
         this.store.assertRunning(live);
-        const waveProposal = buildWaveProposal(
-          p,
-          getLedger(),
+        const startLedger = getLedger();
+        const startWave = startLedger.waves[waveIndex];
+        // Never re-execute waves that already merged/completed!
+        if (startWave.status === "done" || startWave.status === "merged")
+          continue;
+
+        const capOverride =
+          startWave.breaker?.reason === "budget-or-wave-cap" &&
+          startWave.breaker.resolution?.action === "resume";
+
+        // Pre-wave PolicyEvaluator check (wave cap, budget cap, pre-existing violation limits).
+        const preTransition = this.policy.evaluateWaveTransition({
+          ledger: startLedger,
           waveIndex,
+          capOverride,
+        });
+        if (!preTransition.approved) {
+          return await this.pauseWithBreaker(
+            live,
+            startLedger,
+            waveIndex,
+            preTransition.breaker,
+            integration,
+          );
+        }
+
+        // Observe the target branch's latest merged HEAD from Git.
+        const observedHead = await this.merge.branchHead(live);
+        if (!observedHead) {
+          const currentLedger = getLedger();
+          const breaker = createCircuitBreaker({
+            id: `breaker-w${waveIndex}-branch-gone-${Date.now().toString(36)}`,
+            reason: "out-of-contract",
+            waveIndex,
+            summary: `${completedSummaryPrefix(currentLedger)}Target branch ${currentLedger.targetBranch} no longer exists.`,
+            completedWaves: completedWaveIds(currentLedger),
+            evidence: [`targetBranch=${currentLedger.targetBranch}`],
+          });
+          return await this.pauseWithBreaker(
+            live,
+            currentLedger,
+            waveIndex,
+            breaker,
+            integration,
+          );
+        }
+        const latestHead: string = observedHead;
+
+        // Align the integration worktree & per-wave live state cleanly onto latestHead.
+        await this.alignWaveWorktree(
+          live,
+          integration,
           latestHead,
+          baselineResidue,
         );
-        try {
-          await withWaveProposal(live, waveProposal, async () => {
-            // 1. Plan ONLY current wave's DAG via planner.planRoute.
-            live.routing.planned = undefined;
-            await this.planner.planRoute(live, integration, waveProposal);
-            const route = live.routing.planned as RoutePlan | undefined;
-            if (!route) {
-              throw new WorkflowFailure(
-                "failed",
-                `Wave ${waveIndex} planner did not produce a route.`,
+
+        {
+          const planningLedger = getLedger();
+          const planningWave = planningLedger.waves[waveIndex];
+          planningWave.baseCommit = latestHead;
+          planningWave.status = "planning";
+          planningWave.startedAt ??= Date.now();
+          planningLedger.currentWave = waveIndex;
+          planningLedger.status = "active";
+          this.persistLedger(planningLedger, live);
+        }
+
+        // Bounded wave execution & retry loop.
+        for (;;) {
+          this.store.assertRunning(live);
+          const waveProposal = buildWaveProposal(
+            p,
+            getLedger(),
+            waveIndex,
+            latestHead,
+          );
+          try {
+            await withWaveProposal(live, waveProposal, async () => {
+              // 1. Plan ONLY current wave's DAG via planner.planRoute.
+              live.routing.planned = undefined;
+              await this.planner.planRoute(live, integration, waveProposal);
+              const route = live.routing.planned as RoutePlan | undefined;
+              if (!route) {
+                throw new WorkflowFailure(
+                  "failed",
+                  `Wave ${waveIndex} planner did not produce a route.`,
+                );
+              }
+              this.store.persist(
+                this.store.path(
+                  live.run.id,
+                  `waves/wave-${waveIndex}.route.json`,
+                ),
+                route,
+              );
+
+              // 2. Deterministic PolicyEvaluator gate on the planned wave.
+              const evalLedger = getLedger();
+              const planEval = this.policy.evaluateWavePlan({
+                contract: evalLedger.contract,
+                plan: waveProposal.plan,
+                route,
+                waveIndex,
+                completedWaves: completedWaveIds(evalLedger),
+                targetBranch: evalLedger.targetBranch,
+                spentBudgetUsd: evalLedger.spentBudgetUsd,
+                capOverride,
+              });
+              if (!planEval.approved) {
+                throw new PolicyBreakerSignal(planEval.breaker);
+              }
+
+              // 3. Record wave task ledger & digest before launching execution.
+              const execWave = evalLedger.waves[waveIndex];
+              const priorTasks =
+                execWave.retries > 0
+                  ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
+                  : undefined;
+              execWave.planDigest = hash(canonicalJson(route));
+              execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
+                const prev = priorTasks?.get(task.id);
+                return {
+                  id: task.id,
+                  title: task.title,
+                  stage: task.stage ?? 1,
+                  after: [...task.after],
+                  writeScope: task.writeScope
+                    ? {
+                        allow: [...task.writeScope.allow],
+                        ...(task.writeScope.denyHotspots
+                          ? { denyHotspots: [...task.writeScope.denyHotspots] }
+                          : {}),
+                      }
+                    : {
+                        allow: [...task.writes],
+                        ...(task.denyHotspots
+                          ? { denyHotspots: [...task.denyHotspots] }
+                          : {}),
+                      },
+                  ...(task.acceptance
+                    ? { acceptance: structuredClone(task.acceptance) }
+                    : {}),
+                  state: "pending",
+                  retries: prev ? prev.retries : 0,
+                  scopeViolations: prev ? prev.scopeViolations : 0,
+                  evidence: prev ? [...prev.evidence] : [],
+                };
+              });
+              execWave.status = "executing";
+              this.persistLedger(evalLedger, live);
+
+              // 4. Execute & verify the current wave.
+              live.run.stage = "Implement";
+              this.store.save(live);
+              await this.planner.assignments(live, integration, waveProposal);
+
+              // Re-read live.epic so verifierVerdict / scopeViolations / specDispute
+              // attached during assignments/verification are preserved and checked.
+              const postLedger = getLedger();
+              postLedger.waves[waveIndex].status = "integrating";
+              this.persistLedger(postLedger, live);
+
+              // 5. Post-execution policy check (catches verifier escalation,
+              // scope violation counters, or spec disputes attached by Phase B).
+              // Skip wave/budget caps here so an already-verified wave lands first;
+              // the next wave's preTransition enforces caps before spending more.
+              const postEval = this.policy.evaluateWaveTransition({
+                ledger: getLedger(),
+                waveIndex,
+                capOverride,
+                enforceCaps: false,
+              });
+              if (!postEval.approved) {
+                throw new PolicyBreakerSignal(postEval.breaker);
+              }
+
+              // 6. Land current wave onto local target branch.
+              live.run.stage = "Deliver";
+              this.store.save(live);
+              await this.lander.land(live, integration, waveProposal);
+            });
+            break;
+          } catch (error) {
+            const errLedger = getLedger();
+            if (
+              live.abort.signal.aborted ||
+              this.store.o.owner.state !== "idle" ||
+              (error instanceof WorkflowFailure &&
+                (error.outcome === "canceled" ||
+                  error.outcome === "unknown" ||
+                  error.outcome === "timeout"))
+            ) {
+              live.run.mergedCommit ??= latestCompletedWaveCommit(errLedger);
+              throw error;
+            }
+            if (error instanceof PolicyBreakerSignal) {
+              return await this.pauseWithBreaker(
+                live,
+                errLedger,
+                waveIndex,
+                error.breaker,
+                integration,
               );
             }
-            this.store.persist(
-              this.store.path(
-                live.run.id,
-                `waves/wave-${waveIndex}.route.json`,
-              ),
-              route,
-            );
-
-            // 2. Deterministic PolicyEvaluator gate on the planned wave.
-            const evalLedger = getLedger();
-            const planEval = this.policy.evaluateWavePlan({
-              contract: evalLedger.contract,
-              plan: waveProposal.plan,
-              route,
-              waveIndex,
-              completedWaves: completedWaveIds(evalLedger),
-              targetBranch: evalLedger.targetBranch,
-              spentBudgetUsd: evalLedger.spentBudgetUsd,
-              capOverride,
-            });
-            if (!planEval.approved) {
-              throw new PolicyBreakerSignal(planEval.breaker);
+            const structured = extractStructuredEscalation(error);
+            if (structured) {
+              const breaker = createCircuitBreaker({
+                id: `breaker-w${waveIndex}-${structured.reason}-${Date.now().toString(36)}`,
+                reason: structured.reason,
+                waveIndex,
+                taskId: structured.taskId,
+                summary: `${completedSummaryPrefix(errLedger)}Wave ${waveIndex} paused (${structured.reason}): ${structured.summary}`,
+                completedWaves: completedWaveIds(errLedger),
+                evidence: structured.evidence,
+              });
+              return await this.pauseWithBreaker(
+                live,
+                errLedger,
+                waveIndex,
+                breaker,
+                integration,
+              );
+            }
+            // Immediate red-line escalations (non-retryable).
+            if (
+              (error instanceof WorkflowFailure &&
+                error.message.startsWith("Route planning blocked:")) ||
+              error instanceof Unlandable ||
+              error instanceof ConflictRepair
+            ) {
+              const breaker = this.classifyExecutionFailure(
+                errLedger,
+                waveIndex,
+                error,
+                capOverride,
+              );
+              return await this.pauseWithBreaker(
+                live,
+                errLedger,
+                waveIndex,
+                breaker,
+                integration,
+              );
             }
 
-            // 3. Record wave task ledger & digest before launching execution.
-            const execWave = evalLedger.waves[waveIndex];
-            const priorTasks =
-              execWave.retries > 0
-                ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
-                : undefined;
-            execWave.planDigest = hash(canonicalJson(route));
-            execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
-              const prev = priorTasks?.get(task.id);
-              return {
-                id: task.id,
-                title: task.title,
-                stage: task.stage ?? 1,
-                after: [...task.after],
-                writeScope: task.writeScope
-                  ? {
-                      allow: [...task.writeScope.allow],
-                      ...(task.writeScope.denyHotspots
-                        ? { denyHotspots: [...task.writeScope.denyHotspots] }
-                        : {}),
-                    }
-                  : {
-                      allow: [...task.writes],
-                      ...(task.denyHotspots
-                        ? { denyHotspots: [...task.denyHotspots] }
-                        : {}),
-                    },
-                ...(task.acceptance
-                  ? { acceptance: structuredClone(task.acceptance) }
-                  : {}),
-                state: "pending",
-                retries: prev ? prev.retries : 0,
-                scopeViolations: prev ? prev.scopeViolations : 0,
-                evidence: prev ? [...prev.evidence] : [],
-              };
-            });
-            execWave.status = "executing";
-            this.persistLedger(evalLedger, live);
-
-            // 4. Execute & verify the current wave.
-            live.run.stage = "Implement";
-            this.store.save(live);
-            await this.planner.assignments(live, integration, waveProposal);
-
-            // Re-read live.epic so verifierVerdict / scopeViolations / specDispute
-            // attached during assignments/verification are preserved and checked.
-            const postLedger = getLedger();
-            postLedger.waves[waveIndex].status = "integrating";
-            this.persistLedger(postLedger, live);
-
-            // 5. Post-execution policy check (catches verifier escalation,
-            // scope violation counters, or spec disputes attached by Phase B).
-            const postEval = this.policy.evaluateWaveTransition({
+            // Retryable verification/execution failure: increment retry counter and check PolicyEvaluator.
+            const errWave = errLedger.waves[waveIndex];
+            errWave.retries += 1;
+            for (const task of errWave.tasks) {
+              const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
+              if (runTask?.state === "failed" || task.state === "failed") {
+                task.state = "failed";
+                task.retries += 1;
+              }
+            }
+            this.persistLedger(errLedger, live);
+            const retryEval = this.policy.evaluateWaveTransition({
               ledger: getLedger(),
               waveIndex,
               capOverride,
+              evidence: [describeError(error)],
             });
-            if (!postEval.approved) {
-              throw new PolicyBreakerSignal(postEval.breaker);
+            if (!retryEval.approved) {
+              return await this.pauseWithBreaker(
+                live,
+                getLedger(),
+                waveIndex,
+                retryEval.breaker,
+                integration,
+              );
             }
 
-            // 6. Land current wave onto local target branch.
-            live.run.stage = "Deliver";
-            this.store.save(live);
-            await this.lander.land(live, integration, waveProposal);
-          });
-          break;
-        } catch (error) {
-          const errLedger = getLedger();
-          if (
-            live.abort.signal.aborted ||
-            this.store.o.owner.state !== "idle" ||
-            (error instanceof WorkflowFailure &&
-              (error.outcome === "canceled" ||
-                error.outcome === "unknown" ||
-                error.outcome === "timeout"))
-          ) {
-            throw error;
-          }
-          if (error instanceof PolicyBreakerSignal) {
-            return await this.pauseWithBreaker(
+            // Retry wave cleanly from latestHead.
+            await this.alignWaveWorktree(
               live,
-              errLedger,
-              waveIndex,
-              error.breaker,
               integration,
+              latestHead,
+              baselineResidue,
             );
           }
-          const structured = extractStructuredEscalation(error);
-          if (structured) {
-            const breaker = createCircuitBreaker({
-              id: `breaker-w${waveIndex}-${structured.reason}-${Date.now().toString(36)}`,
-              reason: structured.reason,
-              waveIndex,
-              taskId: structured.taskId,
-              summary: `${completedSummaryPrefix(errLedger)}Wave ${waveIndex} paused (${structured.reason}): ${structured.summary}`,
-              completedWaves: completedWaveIds(errLedger),
-              evidence: structured.evidence,
-            });
-            return await this.pauseWithBreaker(
-              live,
-              errLedger,
-              waveIndex,
-              breaker,
-              integration,
-            );
-          }
-          // Immediate red-line escalations (non-retryable).
-          if (
-            (error instanceof WorkflowFailure &&
-              error.message.startsWith("Route planning blocked:")) ||
-            error instanceof Unlandable ||
-            error instanceof ConflictRepair
-          ) {
-            const breaker = this.classifyExecutionFailure(
-              errLedger,
-              waveIndex,
-              error,
-              capOverride,
-            );
-            return await this.pauseWithBreaker(
-              live,
-              errLedger,
-              waveIndex,
-              breaker,
-              integration,
-            );
-          }
-
-          // Retryable verification/execution failure: increment retry counter and check PolicyEvaluator.
-          const errWave = errLedger.waves[waveIndex];
-          errWave.retries += 1;
-          for (const task of errWave.tasks) {
-            const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
-            if (runTask?.state === "failed" || task.state === "failed") {
-              task.state = "failed";
-              task.retries += 1;
-            }
-          }
-          this.persistLedger(errLedger, live);
-          const retryEval = this.policy.evaluateWaveTransition({
-            ledger: getLedger(),
-            waveIndex,
-            capOverride,
-            evidence: [describeError(error)],
-          });
-          if (!retryEval.approved) {
-            return await this.pauseWithBreaker(
-              live,
-              getLedger(),
-              waveIndex,
-              retryEval.breaker,
-              integration,
-            );
-          }
-
-          // Retry wave cleanly from latestHead.
-          await this.alignWaveWorktree(
-            live,
-            integration,
-            latestHead,
-            baselineResidue,
-          );
         }
+
+        // Wave landed on target branch: verify the per-wave landing witness via
+        // `delivery.view.integration` (reset to pending/after=null by
+        // alignWaveWorktree before each wave) so a prior wave's preserved
+        // `live.run.mergedCommit` can never be mistaken for a fresh landing.
+        const integrationAfter =
+          live.delivery?.view.integration.status === "applied"
+            ? live.delivery.view.integration.after
+            : null;
+        const landedCommit =
+          integrationAfter && integrationAfter === live.run.mergedCommit
+            ? integrationAfter
+            : null;
+        if (!landedCommit) throw new ContractError("quarantine");
+        const mergedLedger = getLedger();
+        const checkpointRef = await this.runner.gitStep(
+          live,
+          this.store.cwd,
+          `epic-checkpoint-wave-${waveIndex}`,
+          async (runGit) =>
+            pinWaveCheckpoint(
+              this.store.cwd,
+              mergedLedger.epicId,
+              waveIndex,
+              landedCommit,
+              runGit,
+            ),
+        );
+        const mergedWave = mergedLedger.waves[waveIndex];
+        mergedWave.checkpointCommit = landedCommit;
+        mergedWave.checkpointRef = checkpointRef;
+        mergedWave.status = "merged";
+        this.persistLedger(mergedLedger, live);
+
+        const doneLedger = getLedger();
+        const doneWave = doneLedger.waves[waveIndex];
+        for (const task of doneWave.tasks) {
+          if (task.state !== "completed") task.state = "completed";
+          task.commit ??= landedCommit;
+        }
+        for (const path of await committedPaths(
+          integration,
+          latestHead,
+          landedCommit,
+        )) {
+          deliveredAll.add(path);
+        }
+        doneWave.status = "done";
+        doneWave.settledAt = Date.now();
+        doneLedger.currentWave = waveIndex + 1;
+        this.persistLedger(doneLedger, live);
+        this.runner.checkpoint(
+          live,
+          `epic-wave-${waveIndex}-done`,
+          `Wave ${waveIndex} (${doneWave.milestoneIds.join(", ")}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).`,
+        );
       }
 
-      // Wave landed on target branch: record checkpointCommit + private local ref.
-      const landedCommit = live.run.mergedCommit;
-      if (!landedCommit) throw new ContractError("quarantine");
-      const mergedLedger = getLedger();
-      const checkpointRef = await this.runner.gitStep(
+      // All waves completed!
+      const completedLedger = getLedger();
+      completedLedger.status = "completed";
+      completedLedger.activeBreaker = null;
+      this.persistLedger(completedLedger, live);
+      this.store.recordDelivered(live, [...deliveredAll].sort());
+      this.store.assertRunning(live);
+      await this.cleanupMergedDelivery(live, integration);
+      this.store.writePrivateReport(
         live,
-        this.store.cwd,
-        `epic-checkpoint-wave-${waveIndex}`,
-        async (runGit) =>
-          pinWaveCheckpoint(
-            this.store.cwd,
-            mergedLedger.epicId,
-            waveIndex,
-            landedCommit,
-            runGit,
-          ),
+        plan,
+        [...live.delivered].sort(),
+        true,
       );
-      const mergedWave = mergedLedger.waves[waveIndex];
-      mergedWave.checkpointCommit = landedCommit;
-      mergedWave.checkpointRef = checkpointRef;
-      mergedWave.status = "merged";
-      this.persistLedger(mergedLedger, live);
-
-      const doneLedger = getLedger();
-      const doneWave = doneLedger.waves[waveIndex];
-      for (const task of doneWave.tasks) {
-        if (task.state !== "completed") task.state = "completed";
-        task.commit ??= landedCommit;
-      }
-      for (const path of await committedPaths(
-        integration,
-        latestHead,
-        landedCommit,
-      )) {
-        deliveredAll.add(path);
-      }
-      doneWave.status = "done";
-      doneWave.settledAt = Date.now();
-      doneLedger.currentWave = waveIndex + 1;
-      this.persistLedger(doneLedger, live);
-      this.runner.checkpoint(
-        live,
-        `epic-wave-${waveIndex}-done`,
-        `Wave ${waveIndex} (${doneWave.milestoneIds.join(", ")}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).`,
-      );
+    } finally {
+      live.run.mergedCommit ??= latestCompletedWaveCommit(getLedger());
     }
-
-    // All waves completed!
-    const completedLedger = getLedger();
-    completedLedger.status = "completed";
-    completedLedger.activeBreaker = null;
-    this.persistLedger(completedLedger, live);
-    this.store.recordDelivered(live, [...deliveredAll].sort());
-    this.store.assertRunning(live);
-    await this.cleanupMergedDelivery(live, integration);
-    this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
   }
 
   /** Align the integration worktree and per-wave live sub-states cleanly onto
@@ -1031,17 +1058,23 @@ export class RollingWaveOrchestrator {
       );
       await this.store.cleanAddedResidue(live, integration, baselineResidue);
       delivery.moved(targetHead);
-      delivery.view.binding.target.head = targetHead;
-      delivery.view.integration = {
-        status: "pending",
-        before: targetHead,
-        after: null,
-        reason: "",
-      };
+    } else if (
+      delivery.view.candidate !== null ||
+      delivery.view.acceptance !== null
+    ) {
+      delivery.moved(targetHead);
     }
+    delivery.view.binding.target.head = targetHead;
+    delivery.view.integration = {
+      status: "pending",
+      before: targetHead,
+      after: null,
+      reason: "",
+    };
 
-    // Reset per-wave in-memory state so each wave begins with a clean slate.
-    live.run.mergedCommit = null;
+    // Preserve the latest already-merged wave's commit on live.run.mergedCommit
+    // (null before any wave lands) while resetting all per-wave in-memory state.
+    live.run.mergedCommit = latestCompletedWaveCommit(live.epic);
     live.landing.landed = this.merge.markLane(delivery.view);
     live.landing.ticket = undefined;
     live.landing.merging = undefined;
@@ -1132,6 +1165,7 @@ export class RollingWaveOrchestrator {
     ledger.status = "blocked";
     ledger.currentWave = waveIndex;
     ledger.activeBreaker = breaker;
+    live.run.mergedCommit ??= latestCompletedWaveCommit(ledger);
     const saved = this.persistLedger(ledger, live);
 
     if (integration && live.delivery) {
@@ -1361,6 +1395,7 @@ export class RollingWaveOrchestrator {
         ledger: postLedger,
         waveIndex: 0,
         capOverride,
+        enforceCaps: false,
       });
       if (!postEval.approved) {
         throw new PolicyBreakerSignal(postEval.breaker);

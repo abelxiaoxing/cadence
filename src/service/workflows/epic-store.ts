@@ -38,6 +38,25 @@ export function epicLedgerPath(store: WorkflowStore, runId: string): string {
   return store.path(decodeId(runId), "epic.json");
 }
 
+/** Return the `checkpointCommit` of the highest-index wave with
+ * `status === "done" || status === "merged"`, or `null` if none has landed. */
+export function latestCompletedWaveCommit(ledger?: EpicLedger): string | null {
+  if (!ledger) return null;
+  let bestIndex = -1;
+  let bestCommit: string | null = null;
+  for (const wave of ledger.waves) {
+    if (
+      (wave.status === "done" || wave.status === "merged") &&
+      wave.checkpointCommit &&
+      wave.index > bestIndex
+    ) {
+      bestIndex = wave.index;
+      bestCommit = wave.checkpointCommit;
+    }
+  }
+  return bestCommit;
+}
+
 /** Sanitize an EpicProjection before writing to public `state.json` or views. */
 export function sanitizeEpicProjection(
   ledger: EpicLedger,

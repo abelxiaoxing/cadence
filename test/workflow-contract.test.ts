@@ -1183,3 +1183,49 @@ it("enables plan.parallel on local-merge only when limits.maxParallel > 1 is exp
     }).parallel,
   ).toBe(false);
 });
+
+it("does not auto-enable plan.parallel on continueFrom with limits.maxParallel > 1 while still rejecting explicit parallel: true", () => {
+  const sourceId = randomUUID();
+  const slimBase = {
+    goal: "Continue retained delivery",
+    spec: "## Acceptance\nChecks pass.",
+    checks: ["node -v"],
+  };
+
+  // continueFrom + limits.maxParallel > 1 succeeds cleanly without self-contradicting parallel: true.
+  const continued = workflowPlanInput({
+    ...slimBase,
+    continueFrom: sourceId,
+    limits: { maxParallel: 3 },
+  });
+  expect(continued.continueFrom).toBe(sourceId);
+  expect(continued.limits?.maxParallel).toBe(3);
+  expect(continued.parallel).toBeUndefined();
+  expect(Boolean(continued.parallel)).toBe(false);
+
+  // Explicit parallel: false + continueFrom + limits.maxParallel > 1 also succeeds.
+  const explicitFalse = workflowPlanInput({
+    ...slimBase,
+    continueFrom: sourceId,
+    parallel: false,
+    limits: { maxParallel: 3 },
+  });
+  expect(explicitFalse.parallel).toBe(false);
+
+  // Explicit parallel: true + continueFrom continues to be rejected as invalid.
+  expect(() =>
+    workflowPlanInput({
+      ...slimBase,
+      continueFrom: sourceId,
+      parallel: true,
+    }),
+  ).toThrow("continueFrom: cannot combine with parallel worktrees");
+  expect(() =>
+    workflowPlanInput({
+      ...slimBase,
+      continueFrom: sourceId,
+      parallel: true,
+      limits: { maxParallel: 3 },
+    }),
+  ).toThrow("continueFrom: cannot combine with parallel worktrees");
+});

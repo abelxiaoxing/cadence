@@ -77,6 +77,10 @@ export interface WaveTransitionEvaluationInput {
   waveIndex: number;
   /** True when the user explicitly approved resuming past a wave/budget cap on this wave. */
   capOverride?: boolean;
+  /** When false, skip `wave-cap` and `budget-cap` checks while still enforcing
+   * all integrity/safety rules (retry-limit, scope-violations, conflict,
+   * out-of-contract, spec-dispute, verifierVerdict). Defaults to true. */
+  enforceCaps?: boolean;
   /** Optional conflict description observed during merge/landing. */
   conflictDetail?: string;
   /** Optional out-of-contract blocker detail (e.g. destructive migration or requirement ambiguity). */
@@ -825,8 +829,9 @@ export class PolicyEvaluator {
     const limits = ledger.contract.limits;
     const completed = completedWaveIndices(ledger.waves);
     const wave = ledger.waves[waveIndex];
+    const enforceCaps = input.enforceCaps !== false;
 
-    if (!input.capOverride && waveIndex >= limits.maxWaves) {
+    if (enforceCaps && !input.capOverride && waveIndex >= limits.maxWaves) {
       violations.push({
         rule: "wave-cap",
         reason: "budget-or-wave-cap",
@@ -835,6 +840,7 @@ export class PolicyEvaluator {
       });
     }
     if (
+      enforceCaps &&
       !input.capOverride &&
       limits.maxBudgetUsd !== undefined &&
       ledger.spentBudgetUsd !== undefined &&

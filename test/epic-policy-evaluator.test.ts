@@ -706,6 +706,178 @@ describe("PolicyEvaluator", () => {
     ).toBe(true);
   });
 
+  it("supports enforceCaps: false to skip only wave-cap and budget-cap while still enforcing all integrity and safety rules", () => {
+    const capLedger = makeLedger(
+      baseContract({ limits: { maxWaves: 1, maxBudgetUsd: 5 } }),
+    );
+    capLedger.spentBudgetUsd = 7.5;
+
+    // Default enforceCaps (true) rejects wave-cap and budget-cap.
+    const defaultRes = evaluator.evaluateWaveTransition({
+      ledger: capLedger,
+      waveIndex: 1,
+    });
+    expect(defaultRes.approved).toBe(false);
+    if (!defaultRes.approved) {
+      expect(defaultRes.violations.map((v) => v.rule)).toEqual([
+        "wave-cap",
+        "budget-cap",
+      ]);
+    }
+
+    // enforceCaps: false skips wave-cap and budget-cap so an already-verified wave can land.
+    expect(
+      evaluator.evaluateWaveTransition({
+        ledger: capLedger,
+        waveIndex: 1,
+        enforceCaps: false,
+      }),
+    ).toEqual({ approved: true, violations: [] });
+
+    // Integrity/safety rules MUST STILL be enforced when enforceCaps: false!
+    // 1. Verifier escalation
+    const escalateLedger = makeLedger(
+      baseContract({ limits: { maxWaves: 1, maxBudgetUsd: 5 } }),
+      [
+        {
+          status: "verifying",
+          verifierVerdict: {
+            verdict: "escalate",
+            summary: "Out-of-contract schema mutation",
+            findings: [{ severity: "blocker", detail: "Schema drift" }],
+            reviewedAt: 1_700_000_002_000,
+            attempt: 1,
+          },
+        },
+      ],
+    );
+    escalateLedger.spentBudgetUsd = 9;
+    const escalateRes = evaluator.evaluateWaveTransition({
+      ledger: escalateLedger,
+      waveIndex: 0,
+      enforceCaps: false,
+    });
+    expect(escalateRes.approved).toBe(false);
+    if (!escalateRes.approved) {
+      expect(escalateRes.breaker.reason).toBe("out-of-contract");
+      expect(escalateRes.violations.map((v) => v.rule)).toEqual([
+        "out-of-contract",
+      ]);
+    }
+
+    // 2. Scope violations limit
+    const scopeLedger = makeLedger(
+      baseContract({
+        limits: { maxWaves: 1, maxBudgetUsd: 5, maxScopeViolations: 1 },
+      }),
+      [
+        {
+          status: "executing",
+          tasks: [
+            {
+              id: "worker-a",
+              title: "Worker A",
+              stage: 1,
+              after: [],
+              writeScope: { allow: ["src/a.ts"] },
+              state: "failed",
+              retries: 0,
+              scopeViolations: 2,
+              evidence: ["touched src/index.ts"],
+            },
+          ],
+        },
+      ],
+    );
+    scopeLedger.spentBudgetUsd = 9;
+    const scopeRes = evaluator.evaluateWaveTransition({
+      ledger: scopeLedger,
+      waveIndex: 0,
+      enforceCaps: false,
+    });
+    expect(scopeRes.approved).toBe(false);
+    if (!scopeRes.approved) {
+      expect(scopeRes.breaker.reason).toBe("conflict-or-scope");
+      expect(scopeRes.violations.map((v) => v.rule)).toEqual([
+        "scope-violations",
+      ]);
+    }
+
+    // 3. Unresolved spec dispute
+    const disputeLedger = makeLedger(
+      baseContract({ limits: { maxWaves: 1, maxBudgetUsd: 5 } }),
+      [
+        {
+          status: "executing",
+          tasks: [
+            {
+              id: "builder",
+              title: "Builder",
+              stage: 1,
+              after: [],
+              writeScope: { allow: ["src/a.ts"] },
+              state: "blocked",
+              retries: 0,
+              scopeViolations: 0,
+              evidence: [],
+              specDispute: {
+                id: "disp-cap",
+                taskId: "builder",
+                kind: "contradiction",
+                protectedPath: "test/locked.test.ts",
+                expected: "200",
+                observed: "201",
+                proposal: "Clarify expected code",
+              },
+            },
+          ],
+        },
+      ],
+    );
+    disputeLedger.spentBudgetUsd = 9;
+    const disputeRes = evaluator.evaluateWaveTransition({
+      ledger: disputeLedger,
+      waveIndex: 0,
+      enforceCaps: false,
+    });
+    expect(disputeRes.approved).toBe(false);
+    if (!disputeRes.approved) {
+      expect(disputeRes.breaker.reason).toBe("spec-dispute");
+      expect(disputeRes.violations.map((v) => v.rule)).toEqual([
+        "spec-dispute",
+      ]);
+    }
+
+    // 4. Exhausted verifier repairs & retry limits & explicit conflict/out-of-contract details
+    const exhaustedLedger = makeLedger(
+      baseContract({
+        limits: { maxWaves: 1, maxBudgetUsd: 5, maxVerifierRepairs: 1 },
+      }),
+      [
+        {
+          status: "verifying",
+          verifierVerdict: {
+            verdict: "changes_requested",
+            summary: "Still failing acceptance",
+            findings: [{ severity: "blocker", detail: "Missing edge case" }],
+            reviewedAt: 1_700_000_003_000,
+            attempt: 2,
+          },
+        },
+      ],
+    );
+    exhaustedLedger.spentBudgetUsd = 9;
+    const exhaustedRes = evaluator.evaluateWaveTransition({
+      ledger: exhaustedLedger,
+      waveIndex: 0,
+      enforceCaps: false,
+    });
+    expect(exhaustedRes.approved).toBe(false);
+    if (!exhaustedRes.approved) {
+      expect(exhaustedRes.breaker.reason).toBe("retry-limit");
+    }
+  });
+
   it("extracts Phase B structured escalation errors and builds valid CircuitBreakerRecord", () => {
     const err = Object.assign(new Error("Scope violated 3 times"), {
       breakerReason: "conflict-or-scope",
