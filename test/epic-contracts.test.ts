@@ -715,3 +715,78 @@ it("decodes workflow-resume, workflow-rollback, workflow-detail 1-based paging, 
     ).toThrow();
   }
 });
+
+it("parseSpecMarkdown relaxes English/Chinese qualified and numbered headings without misclassifying Architecture/Context/Design", () => {
+  const combined = parseSpecMarkdown(
+    [
+      "## Architecture",
+      "Keep modules decoupled.",
+      "",
+      "## Context",
+      "Runs on local branch.",
+      "",
+      "## Design",
+      "Single orchestrator.",
+      "",
+      "## Milestones & Pass Criteria",
+      "- [m1] Contracts — schema checks pass",
+      "- [m2] Engine — retry leases released",
+      "",
+      "## Non-Goals (Out of Scope)",
+      "- No implicit remote push",
+      "",
+      "## 预期行为与验收标准",
+      "All fast tests and typechecks pass.",
+    ].join("\n"),
+  );
+  expect(combined.milestones.map((m) => m.id)).toEqual(["m1", "m2"]);
+  expect(combined.nonGoals).toEqual(["No implicit remote push"]);
+  expect(combined.acceptance).toBe("All fast tests and typechecks pass.");
+  expect(combined.design).toContain("## Architecture");
+  expect(combined.design).toContain("## Context");
+  expect(combined.design).toContain("## Design");
+  expect(combined.design).not.toContain("No implicit remote push");
+
+  for (const heading of [
+    "## 1. Milestones",
+    "## Step 1: Milestones",
+    "## 里程碑与验收",
+    "## 研发里程碑",
+    "## 阶段划分",
+    "## 一、研发里程碑",
+    "## 2) 阶段划分",
+  ]) {
+    const parsed = parseSpecMarkdown(
+      [
+        "## Architecture",
+        "Stay clean.",
+        heading,
+        "- [m1] First — ok",
+        "- [m2] Second — ok",
+        "## 2) Non-Goals",
+        "- No publish",
+        "## Step 3: Acceptance Criteria",
+        "Green checks.",
+      ].join("\n"),
+    );
+    expect(
+      parsed.milestones.map((m) => m.id),
+      heading,
+    ).toEqual(["m1", "m2"]);
+    expect(parsed.nonGoals, heading).toEqual(["No publish"]);
+    expect(parsed.acceptance, heading).toBe("Green checks.");
+    expect(parsed.design, heading).toContain("Stay clean.");
+  }
+
+  // Subheadings inside Milestones (including Phase/Milestone prefixes) stay as milestone items.
+  const subheaded = parseSpecMarkdown(
+    [
+      "## Milestones",
+      "### Phase 1: Core — core works",
+      "### Milestone 2: Polish — polish works",
+    ].join("\n"),
+  );
+  expect(subheaded.milestones).toHaveLength(2);
+  expect(subheaded.milestones[0].title).toBe("Phase 1: Core");
+  expect(subheaded.milestones[1].title).toBe("Milestone 2: Polish");
+});

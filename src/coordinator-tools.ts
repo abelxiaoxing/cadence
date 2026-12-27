@@ -122,7 +122,7 @@ const DELIVER_LIMITS = Type.Object(
   },
   {
     description:
-      "Optional execution bounds for rolling-wave Epics. Omit for standard single-wave delivery.",
+      "Optional execution bounds (e.g. maxWaves for multi-wave Epics, maxParallel > 1 for parallel worktree delivery). Omit for standard single-wave delivery.",
   },
 );
 
@@ -318,7 +318,7 @@ export function deliverParameters(
   });
   const specSchema = Type.String({
     description:
-      "Structured Markdown specification: milestones & pass criteria, expected behavior & acceptance criteria, Non-goals, and key constraints.",
+      "Structured Markdown specification using ## Milestones (one item per wave for multi-wave work), ## Non-Goals, and ## Acceptance headings, plus key design constraints.",
   });
   return Type.Object({
     goal: continuable ? Type.Optional(goalSchema) : goalSchema,
@@ -521,7 +521,7 @@ export function createCoordinatorTools(
     {
       name: "cadence_deliver",
       description:
-        "Validate and immediately start background implementation, verification, and agreed delivery under the persistent owner. Provide goal and structured Markdown spec (optional checks, delivery, installs, limits); the owner auto-derives builds, dependency links, test commands, and any submitted design choices. Call only for explicit implementation requests once aligned. Once accepted, report the started status and end your turn immediately without polling cadence_status.",
+        "Validate and immediately start background implementation, verification, and agreed delivery under the persistent owner. Provide goal and structured Markdown spec (use ## Milestones, ## Non-Goals, and ## Acceptance headings) plus optional checks, delivery, installs, and limits (e.g. maxWaves/maxParallel for multi-wave or parallel delivery); the owner auto-derives builds, dependency links, test commands, and any submitted design choices. Call only for explicit implementation requests once aligned. Once accepted, report the started status and end your turn immediately without polling cadence_status.",
       parameters: deliverParameters({ continuable }),
       prepareArguments: (raw) =>
         guard.prepare("cadence_deliver", raw, preparePlanArguments),

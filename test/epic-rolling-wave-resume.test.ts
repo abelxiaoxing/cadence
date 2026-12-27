@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -12,13 +13,38 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
+import { canonicalJson } from "../src/service/contracts/core.ts";
 import { epicCheckpointRef } from "../src/service/contracts/epic.ts";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowPlan } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { parseWorktrees } from "../src/service/workflow-landing.ts";
 import { readEpicLedger } from "../src/service/workflows/epic-store.ts";
 import { Workflows } from "../src/service/workflows.ts";
+import type {
+  CaptureFrame,
+  WorkerPublicRequest,
+} from "../src/worker-public.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
+
+const launchWorkerOverride = vi.hoisted(() => ({
+  impl: null as
+    | null
+    | typeof import("../src/subagent-process.ts").launchWorkflowWorker,
+}));
+vi.mock("../src/subagent-process.ts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/subagent-process.ts")>();
+  return {
+    ...actual,
+    launchWorkflowWorker: (
+      ...args: Parameters<typeof actual.launchWorkflowWorker>
+    ) =>
+      launchWorkerOverride.impl
+        ? launchWorkerOverride.impl(...args)
+        : actual.launchWorkflowWorker(...args),
+  };
+});
 
 const GIT_IDENTITY = [
   "-c",
@@ -43,6 +69,7 @@ const OK_RESULT = {
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  launchWorkerOverride.impl = null;
   vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -143,6 +170,14 @@ function createEpicRepoFixture(
     models: {
       workerSettings: () => fixtureRuntime(),
       assertCurrent() {},
+      catalog: () => ({ entries: [] }),
+      prepareTracked: (arg: { request: unknown }) => ({
+        result: Promise.resolve({
+          status: "prepared",
+          prepared: { request: arg.request },
+        }),
+        settled: Promise.resolve(),
+      }),
     } as never,
     choice: {
       snapshot: () => ({ version, selected: model }),
@@ -988,6 +1023,788 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(done.activeBreaker).toBeNull();
       expect(done.waves[1].status).toBe("done");
       expect(existsSync(join(f.root, "wave1.txt"))).toBe(true);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("releases workspace leases via forceRemoveChild and scopes child paths when a Stage 1 child fails before integrateChild and the wave retries with the same task.id", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [
+          {
+            name: "worktree-ok",
+            command: "test -f README.md",
+            tier: "fast",
+            scope: "worktree",
+          },
+          {
+            name: "alpha-beta",
+            command:
+              "test -f alpha.txt && test -f beta.txt && ( ! test -f wave1.txt || grep -q DONE wave1.txt )",
+            tier: "integration",
+            scope: "integration-only",
+          },
+        ],
+      },
+    });
+    const workspaceLockDir = join(
+      f.coordination.files.namespace,
+      "delivery-resources-v1",
+      "workspace",
+    );
+    const listWorkspaceLocks = () =>
+      existsSync(workspaceLockDir) ? readdirSync(workspaceLockDir) : [];
+    try {
+      const childPathsByAttempt: Record<string, string[]> = {
+        alpha: [],
+        beta: [],
+      };
+      let alphaAttempts = 0;
+      let locksObservedAfterRetryCleanup = -1;
+
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const waveIndex = live.epic?.currentWave ?? 0;
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: `Wave ${waveIndex} verified`,
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (ro && kind === "planning") {
+          if (waveIndex === 0 && (live.epic?.waves[0]?.retries ?? 0) === 1) {
+            // After attempt-0 failure and alignWaveWorktree cleanup, only the
+            // integration worktree lock (1 file) should remain — zero child locks!
+            locksObservedAfterRetryCleanup = listWorkspaceLocks().length;
+          }
+          const route =
+            waveIndex === 0
+              ? {
+                  action: "plan" as const,
+                  tasks: [
+                    {
+                      id: "alpha",
+                      title: "Write alpha",
+                      instructions: "Write alpha.txt",
+                      writes: ["alpha.txt"],
+                      after: [],
+                      stage: 1 as const,
+                      writeScope: { allow: ["alpha.txt"] },
+                    },
+                    {
+                      id: "beta",
+                      title: "Write beta",
+                      instructions: "Write beta.txt",
+                      writes: ["beta.txt"],
+                      after: [],
+                      stage: 1 as const,
+                      writeScope: { allow: ["beta.txt"] },
+                    },
+                  ],
+                }
+              : {
+                  action: "plan" as const,
+                  tasks: [
+                    {
+                      id: "alpha",
+                      title: "Write wave 1",
+                      instructions: "Write wave1.txt",
+                      writes: ["wave1.txt"],
+                      after: [],
+                      stage: 1 as const,
+                      writeScope: { allow: ["wave1.txt"] },
+                    },
+                  ],
+                };
+          const reply = JSON.stringify(route);
+          expect(await submit?.(reply, [])).toBeNull();
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+
+        if (waveIndex === 0 && name === "alpha") {
+          childPathsByAttempt.alpha.push(cwd);
+          writeFileSync(join(cwd, "alpha.txt"), "alpha\n");
+          alphaAttempts += 1;
+          if (alphaAttempts === 1) {
+            // Fail Stage 1 child BEFORE integrateChild runs (leaving child worktree & lease active).
+            f.workflows.runner.finishStep(live, step, {
+              ...OK_RESULT,
+              outcome: "failed",
+              exitCode: 1,
+              output: "transient alpha failure before integration",
+            });
+            throw new Error("transient alpha failure before integration");
+          }
+        } else if (waveIndex === 0 && name === "beta") {
+          childPathsByAttempt.beta.push(cwd);
+          writeFileSync(join(cwd, "beta.txt"), "beta\n");
+        } else {
+          writeFileSync(join(cwd, "wave1.txt"), "DONE\n");
+        }
+        const report = { status: "completed" as const, summary: `${name} ok` };
+        expect(await submit?.(JSON.stringify(report), [])).toBeNull();
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Retry Stage 1 parallel worktrees cleanly",
+          spec: [
+            "## Milestones",
+            "- [m1] Parallel wave — alpha.txt and beta.txt",
+            "- [m2] Follow-up wave — wave1.txt",
+          ].join("\n"),
+          limits: {
+            maxWaves: 4,
+            maxParallel: 2,
+            maxWaveRetries: 2,
+            maxTaskRetries: 2,
+          },
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw new Error("expected workflow run");
+      expect(view.response.run.status, view.response.run.notice).toBe(
+        "completed",
+      );
+      // Attempt 0 and Attempt 1 used distinct wave/retry-scoped child directories for the same task.id.
+      expect(childPathsByAttempt.alpha).toHaveLength(2);
+      expect(childPathsByAttempt.alpha[0]).toMatch(/tasks[/\\]w0-r0-alpha$/u);
+      expect(childPathsByAttempt.alpha[1]).toMatch(/tasks[/\\]w0-r1-alpha$/u);
+      expect(existsSync(childPathsByAttempt.alpha[0])).toBe(false);
+      expect(existsSync(childPathsByAttempt.alpha[1])).toBe(false);
+      // Retry cleanup released all child workspace leases (leaving only the 1 integration worktree lock).
+      expect(locksObservedAfterRetryCleanup).toBe(1);
+      // Zero leftover workspace locks and zero leftover detached worktrees after completion.
+      expect(listWorkspaceLocks()).toHaveLength(0);
+      expect(
+        parseWorktrees(f.git("worktree", "list", "--porcelain", "-z")),
+      ).toHaveLength(1);
+      expect(readFileSync(join(f.root, "alpha.txt"), "utf8")).toBe("alpha\n");
+      expect(readFileSync(join(f.root, "beta.txt"), "utf8")).toBe("beta\n");
+      expect(readFileSync(join(f.root, "wave1.txt"), "utf8")).toBe("DONE\n");
+    } finally {
+      f.close();
+    }
+  });
+
+  it("forceRemoveChild releases held RepositoryCoordination workspace leases even when the child directory is already absent on disk", async () => {
+    const f = createEpicRepoFixture();
+    const workspaceLockDir = join(
+      f.coordination.files.namespace,
+      "delivery-resources-v1",
+      "workspace",
+    );
+    const listWorkspaceLocks = () =>
+      existsSync(workspaceLockDir) ? readdirSync(workspaceLockDir) : [];
+    try {
+      const dirOnlyRunId = randomUUID();
+      const { deliveryTarget } = await import("../src/service/workflow-git.ts");
+      const { deliveryObservation, WorkflowDelivery } = await import(
+        "../src/service/workflow-delivery.ts"
+      );
+      const { RepositoryCoordination } = await import(
+        "../src/service/repository-coordination.ts"
+      );
+      const target = deliveryTarget(f.root, {
+        head: f.git("rev-parse", "refs/heads/main"),
+        branch: "refs/heads/main",
+      });
+      const obs = deliveryObservation(
+        { target },
+        f.workflows.store.worktreeRoot,
+        dirOnlyRunId,
+        "force-remove-absent",
+      );
+      const rc = new RepositoryCoordination(
+        f.coordination,
+        f.root,
+        f.epoch,
+        dirOnlyRunId,
+        () => f.lease.assert(),
+        () => f.owner.quarantine(),
+      );
+      const del = new WorkflowDelivery(obs, rc, () => {});
+      del.prepareHome();
+      await del.create(async (args) => {
+        f.git(...args);
+      });
+      const childPath = await del.createChild(
+        "vanished",
+        async (args) => {
+          f.git(...args);
+        },
+        { waveIndex: 0, retry: 0 },
+      );
+      expect(childPath).toMatch(/tasks[/\\]w0-r0-vanished$/u);
+      expect(listWorkspaceLocks()).toHaveLength(2);
+      // Remove directory externally before forceRemoveChild runs.
+      f.git("worktree", "remove", "--force", childPath);
+      expect(existsSync(childPath)).toBe(false);
+      const removed = await del.forceRemoveChild(childPath, async () => {
+        throw new Error("should not call remove when directory is absent");
+      });
+      expect(removed).toBe(true);
+      expect(obs.artifacts?.[0].state).toBe("removed");
+      expect(listWorkspaceLocks()).toHaveLength(1);
+      f.git("worktree", "remove", "--force", obs.worktreeRoot);
+      del.finish();
+      expect(listWorkspaceLocks()).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("triggers planRoute and parallel worktrees for single-milestone limits.maxParallel > 1 while keeping 1-Engineer default when omitted even with concurrency.maxWorkers: 4", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        concurrency: { maxWorkers: 4 },
+        checks: [{ name: "present", command: "test -f README.md" }],
+      },
+    });
+    try {
+      const planRouteSpy = vi.spyOn(f.workflows.planner, "planRoute");
+      const observedWorktrees = new Map<string, string>();
+
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: "ok",
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (ro && kind === "planning") {
+          const reply = JSON.stringify({
+            action: "plan",
+            tasks: [
+              {
+                id: "part-a",
+                title: "Part A",
+                instructions: "Write part-a.txt",
+                writes: ["part-a.txt"],
+                after: [],
+                stage: 1,
+                writeScope: { allow: ["part-a.txt"] },
+              },
+              {
+                id: "part-b",
+                title: "Part B",
+                instructions: "Write part-b.txt",
+                writes: ["part-b.txt"],
+                after: [],
+                stage: 1,
+                writeScope: { allow: ["part-b.txt"] },
+              },
+            ],
+          });
+          expect(await submit?.(reply, [])).toBeNull();
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        observedWorktrees.set(name, cwd);
+        writeFileSync(join(cwd, `${name}.txt`), `${name}\n`);
+        const report = { status: "completed" as const, summary: `${name} ok` };
+        expect(await submit?.(JSON.stringify(report), [])).toBeNull();
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      // 1. Omitting limits.maxParallel (even when .cadence/config.json has concurrency.maxWorkers: 4)
+      //    still degenerates cleanly to 1 direct Engineer without calling planRoute.
+      const defaultRunId = randomUUID();
+      f.workflows.command(defaultRunId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Single milestone default",
+          spec: "Create one file.",
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(defaultRunId);
+      expect(f.workflows.proposal(defaultRunId).plan.parallel).toBeUndefined();
+      expect(planRouteSpy).not.toHaveBeenCalled();
+
+      // 2. Explicit limits: { maxParallel: 4 } on a 1-milestone delivery triggers planRoute
+      //    and runs Stage 1 tasks in distinct parallel child worktrees!
+      const parallelRunId = randomUUID();
+      f.workflows.command(parallelRunId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Single milestone parallel",
+          spec: "Create part-a.txt and part-b.txt in parallel.",
+          limits: { maxParallel: 4 },
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(parallelRunId);
+      expect(f.workflows.proposal(parallelRunId).plan.parallel).toBe(true);
+      expect(planRouteSpy).toHaveBeenCalledTimes(1);
+      const wtA = observedWorktrees.get("part-a");
+      const wtB = observedWorktrees.get("part-b");
+      expect(wtA).toBeTruthy();
+      expect(wtB).toBeTruthy();
+      expect(wtA).not.toBe(wtB);
+      expect(wtA).toMatch(/tasks[/\\]w0-r0-part-a$/u);
+      expect(wtB).toMatch(/tasks[/\\]w0-r0-part-b$/u);
+      expect(existsSync(join(f.root, "part-a.txt"))).toBe(true);
+      expect(existsSync(join(f.root, "part-b.txt"))).toBe(true);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("accumulates real event.usage.costUsd through runner.worker onto ledger.spentBudgetUsd and trips maxBudgetUsd circuit breaker", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [{ name: "ok", command: "test -f README.md" }],
+      },
+    });
+    try {
+      const workerCosts: number[] = [];
+      const origWorker = f.workflows.runner.worker.bind(f.workflows.runner);
+      vi.spyOn(f.workflows.runner, "worker").mockImplementation(
+        async (...args) => {
+          const out = await origWorker(...args);
+          if (out.costUsd !== undefined) workerCosts.push(out.costUsd);
+          return out;
+        },
+      );
+
+      // Drive real WorkflowRunner.worker() -> launchWorkflowWorker -> onFrame(message-end.usage.costUsd).
+      launchWorkerOverride.impl = async (prepared, cwd, _signal, options) => {
+        const req = (prepared as unknown as { request: WorkerPublicRequest })
+          .request;
+        let seq = 1;
+        const coverage = {
+          observed: "complete" as const,
+          source: "complete" as const,
+          redacted: false,
+          omissions: [],
+        };
+        const source = {
+          disposition: "unavailable" as const,
+          value: null,
+        };
+        const emit = (event: CaptureFrame["event"]) =>
+          options.onFrame(
+            {
+              protocol: 2,
+              childRunId: req.childRunId,
+              workerSeq: seq++,
+              observedMs: Date.now(),
+              event,
+            },
+            [],
+          );
+        const submitTool = async (
+          toolName: "cadence_route" | "cadence_report" | "cadence_verdict",
+          payload: Record<string, unknown>,
+          costUsd: number,
+        ) => {
+          if (options.onRouteCheck) {
+            const objection = await options.onRouteCheck(
+              JSON.stringify(payload),
+              [],
+            );
+            expect(objection).toBeNull();
+          }
+          const body = canonicalJson({
+            content: [{ type: "text", text: "ok" }],
+            details: payload,
+          });
+          emit({
+            kind: "message-start",
+            messageId: "m1",
+            role: "assistant",
+            source,
+            resultCallId: null,
+          });
+          emit({
+            kind: "tool-start",
+            callId: "c1",
+            declaration: null,
+            source,
+            name: toolName,
+            argsDetailId: null,
+          });
+          emit({
+            kind: "detail-begin",
+            detailId: "d1",
+            descriptor: {
+              field: "tool-result",
+              encoding: "canonical-json",
+              owner: {
+                kind: "tool",
+                callId: "c1",
+                blockId: "b1",
+                index: 0,
+                stage: "result",
+              },
+            },
+          });
+          emit({
+            kind: "detail-chunk",
+            detailId: "d1",
+            offset: 0,
+            text: body,
+          });
+          emit({
+            kind: "detail-end",
+            detailId: "d1",
+            bytes: Buffer.byteLength(body, "utf8"),
+            sha256: "0".repeat(64),
+            coverage,
+          });
+          emit({
+            kind: "tool-end",
+            callId: "c1",
+            declaration: null,
+            source,
+            name: toolName,
+            resultDetailId: "d1",
+            isError: false,
+            association: "execution-only",
+            startObserved: true,
+          });
+          emit({
+            kind: "message-end",
+            messageId: "m1",
+            finalDetailId: null,
+            finalBlockCount: 0,
+            stopReason: "stop",
+            usage: {
+              input: 120,
+              output: 80,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 200,
+              costUsd,
+            },
+          });
+          options.onNative(
+            {
+              outcome: "completed",
+              closure: "direct-child-closed",
+              exitCode: 0,
+              signal: null,
+              durationMs: 5,
+              stdin: "delivered",
+              final: "valid",
+              cleanup: "settled",
+              capture: coverage,
+            },
+            "m1",
+          );
+          return { ...OK_RESULT };
+        };
+
+        if (req.purpose === "plan") {
+          return submitTool(
+            "cadence_route",
+            {
+              action: "plan",
+              tasks: [
+                {
+                  id: "w0-step",
+                  title: "Wave 0",
+                  instructions: "Create budget-w0.txt",
+                  writes: ["budget-w0.txt"],
+                  after: [],
+                  stage: 1,
+                  writeScope: { allow: ["budget-w0.txt"] },
+                },
+              ],
+            },
+            0.35,
+          );
+        }
+        if (req.purpose === "verify") {
+          return submitTool(
+            "cadence_verdict",
+            {
+              verdict: "approved",
+              summary: "Verified cleanly",
+              findings: [],
+            },
+            0.25,
+          );
+        }
+        writeFileSync(join(cwd, "budget-w0.txt"), "ok\n");
+        return submitTool(
+          "cadence_report",
+          { status: "completed", summary: "wrote budget-w0.txt" },
+          0.4,
+        );
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Track real USD budget across workers",
+          spec: [
+            "## Milestones",
+            "- [m1] Wave 0 — budget-w0.txt",
+            "- [m2] Wave 1 — halted by maxBudgetUsd",
+          ].join("\n"),
+          limits: { maxWaves: 4, maxBudgetUsd: 0.75 },
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      // Planner ($0.35) + Engineer ($0.40) + Verifier ($0.25) = $1.00 >= $0.75 maxBudgetUsd!
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw new Error("expected paused run");
+      expect(workerCosts, view.response.run.notice).toEqual([0.35, 0.4, 0.25]);
+      expect(view.response.run.status).toBe("paused");
+      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      expect(ledger.spentBudgetUsd).toBe(1);
+      expect(ledger.activeBreaker?.reason).toBe("budget-or-wave-cap");
+      expect(ledger.activeBreaker?.summary).toContain("$1.00");
+    } finally {
+      f.close();
+    }
+  });
+
+  it("resets live.run.mergedCommit in alignWaveWorktree and preserves prior per-task retries/scopeViolations/evidence across wave retries", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        checks: [
+          {
+            name: "wave-files",
+            command: "test -f README.md",
+          },
+        ],
+      },
+    });
+    try {
+      let wave0Attempt = 0;
+      let wave1MergedCommitBeforeLand: string | null | undefined;
+      let observedKeepTaskOnRetry:
+        | { retries: number; scopeViolations: number; evidence: string[] }
+        | undefined;
+      let observedFreshTaskOnRetry:
+        | { retries: number; scopeViolations: number; evidence: string[] }
+        | undefined;
+
+      const origAssignments = f.workflows.planner.assignments.bind(
+        f.workflows.planner,
+      );
+      vi.spyOn(f.workflows.planner, "assignments").mockImplementation(
+        async (live, cwd, proposal) => {
+          const waveIndex = live.epic?.currentWave ?? 0;
+          if (waveIndex === 0 && wave0Attempt === 0) {
+            wave0Attempt += 1;
+            const keep = live.epic!.waves[0].tasks.find(
+              (t) => t.id === "keep-task",
+            )!;
+            keep.state = "failed";
+            keep.scopeViolations = 1;
+            keep.evidence = ["attempt-0-violation"];
+            throw new Error("wave 0 attempt 0 retryable failure");
+          }
+          if (waveIndex === 0 && wave0Attempt === 1) {
+            wave0Attempt += 1;
+            const keep = live.epic!.waves[0].tasks.find(
+              (t) => t.id === "keep-task",
+            )!;
+            const fresh = live.epic!.waves[0].tasks.find(
+              (t) => t.id === "fresh-task",
+            )!;
+            observedKeepTaskOnRetry = {
+              retries: keep.retries,
+              scopeViolations: keep.scopeViolations,
+              evidence: [...keep.evidence],
+            };
+            observedFreshTaskOnRetry = {
+              retries: fresh.retries,
+              scopeViolations: fresh.scopeViolations,
+              evidence: [...fresh.evidence],
+            };
+          }
+          if (waveIndex === 1) {
+            wave1MergedCommitBeforeLand = live.run.mergedCommit;
+          }
+          return origAssignments(live, cwd, proposal);
+        },
+      );
+
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const waveIndex = live.epic?.currentWave ?? 0;
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (ro && kind === "review") {
+          const verdict = JSON.stringify({
+            verdict: "approved",
+            summary: "ok",
+            findings: [],
+          });
+          const result = { ...OK_RESULT, text: verdict };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (ro && kind === "planning") {
+          const tasks =
+            waveIndex === 0
+              ? wave0Attempt === 0
+                ? [
+                    {
+                      id: "keep-task",
+                      title: "Keep task",
+                      instructions: "Write keep-task.txt",
+                      writes: ["keep-task.txt"],
+                      after: [],
+                      stage: 1,
+                      writeScope: { allow: ["keep-task.txt"] },
+                    },
+                  ]
+                : [
+                    {
+                      id: "keep-task",
+                      title: "Keep task",
+                      instructions: "Write keep-task.txt",
+                      writes: ["keep-task.txt"],
+                      after: [],
+                      stage: 1,
+                      writeScope: { allow: ["keep-task.txt"] },
+                    },
+                    {
+                      id: "fresh-task",
+                      title: "Fresh task",
+                      instructions: "Write fresh-task.txt",
+                      writes: ["fresh-task.txt"],
+                      after: ["keep-task"],
+                      stage: 2,
+                      writeScope: { allow: ["fresh-task.txt"] },
+                    },
+                  ]
+              : [
+                  {
+                    id: "wave1-task",
+                    title: "Wave 1",
+                    instructions: "Write wave1-task.txt",
+                    writes: ["wave1-task.txt"],
+                    after: [],
+                    stage: 1,
+                    writeScope: { allow: ["wave1-task.txt"] },
+                  },
+                ];
+          const reply = JSON.stringify({ action: "plan", tasks });
+          expect(await submit?.(reply, [])).toBeNull();
+          const result = { ...OK_RESULT, text: reply };
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        writeFileSync(join(cwd, `${name}.txt`), `${name}\n`);
+        const report = { status: "completed" as const, summary: `${name} ok` };
+        expect(await submit?.(JSON.stringify(report), [])).toBeNull();
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+
+      const runId = randomUUID();
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        plan: {
+          goal: "Verify alignWaveWorktree mergedCommit reset and retry task counter preservation",
+          spec: [
+            "## Milestones",
+            "- [m1] Wave 0 — keep.txt and fresh.txt",
+            "- [m2] Wave 1 — w1.txt",
+          ].join("\n"),
+          limits: {
+            maxWaves: 4,
+            maxParallel: 2,
+            maxWaveRetries: 2,
+            maxTaskRetries: 2,
+            maxScopeViolations: 3,
+          },
+        } as unknown as WorkflowPlan,
+        model: f.version,
+      });
+      await f.workflows.join(runId);
+
+      // 1. Wave retry preserved prior retries, scopeViolations, and evidence for matching task.id
+      //    while initializing new task IDs at 0 / [].
+      expect(observedKeepTaskOnRetry).toEqual({
+        retries: 1,
+        scopeViolations: 1,
+        evidence: ["attempt-0-violation"],
+      });
+      expect(observedFreshTaskOnRetry).toEqual({
+        retries: 0,
+        scopeViolations: 0,
+        evidence: [],
+      });
+
+      // 2. alignWaveWorktree cleared live.run.mergedCommit = null before Wave 1 executed!
+      expect(wave1MergedCommitBeforeLand).toBeNull();
+
+      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      expect(ledger.status).toBe("completed");
+      expect(ledger.waves[0].checkpointCommit).not.toBe(
+        ledger.waves[1].checkpointCommit,
+      );
+      const settledKeep = ledger.waves[0].tasks.find(
+        (t) => t.id === "keep-task",
+      )!;
+      expect(settledKeep.retries).toBe(1);
+      expect(settledKeep.scopeViolations).toBe(1);
+      expect(settledKeep.evidence).toEqual(["attempt-0-violation"]);
     } finally {
       f.close();
     }

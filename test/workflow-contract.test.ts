@@ -1149,3 +1149,37 @@ it("normalizes trailing slashes in plan areas and reports multiple invalid area 
     }),
   ).toThrow(/areas\[0\].*areas\[1\]/s);
 });
+
+it("enables plan.parallel on local-merge only when limits.maxParallel > 1 is explicitly supplied", () => {
+  const slimBase = {
+    goal: "Single milestone task",
+    spec: "## Acceptance\nChecks pass.",
+    checks: ["node -v"],
+  };
+  expect(
+    workflowPlanInput({ ...slimBase, limits: { maxParallel: 4 } }).parallel,
+  ).toBe(true);
+  expect(
+    workflowPlanInput({ ...slimBase, limits: { maxParallel: 1 } }).parallel,
+  ).toBeUndefined();
+  // Omitting maxParallel (even when limits is present and defaults maxParallel via DEFAULT_EPIC_LIMITS) must NOT set parallel.
+  expect(
+    workflowPlanInput({ ...slimBase, limits: { maxWaves: 4 } }).parallel,
+  ).toBeUndefined();
+  expect(workflowPlanInput(slimBase).parallel).toBeUndefined();
+  // Working-copy and explicit parallel: false stay non-parallel.
+  expect(
+    workflowPlanInput({
+      ...slimBase,
+      delivery: "working-copy",
+      limits: { maxParallel: 4 },
+    }).parallel,
+  ).toBeUndefined();
+  expect(
+    workflowPlanInput({
+      ...slimBase,
+      parallel: false,
+      limits: { maxParallel: 4 },
+    }).parallel,
+  ).toBe(false);
+});

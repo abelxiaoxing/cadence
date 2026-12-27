@@ -56,6 +56,11 @@ export interface DeliveryJournal {
   managedLinks?(cwd: string): readonly string[];
 }
 
+export interface ChildWorktreeScope {
+  waveIndex: number;
+  retry: number;
+}
+
 type Git = (args: string[]) => Promise<unknown>;
 /** A Git command whose output is read (the OID `commit-tree` prints). */
 type GitOutput = (
@@ -488,8 +493,9 @@ export class WorkflowDelivery {
   }
 
   /** Where the assignment's own worktree lives, beside the candidate. */
-  childPath(id: string): string {
-    return join(this.home, "tasks", id);
+  childPath(id: string, scope?: ChildWorktreeScope): string {
+    const name = scope ? `w${scope.waveIndex}-r${scope.retry}-${id}` : id;
+    return join(this.home, "tasks", name);
   }
 
   /** The live child worktree at `path`, if this run owns one there. */
@@ -502,8 +508,12 @@ export class WorkflowDelivery {
   /** A worktree for one assignment that runs beside others, detached at the
    * candidate's current commit so it starts from everything already integrated.
    * Caller holds the short repository mutation lease across creation. */
-  async createChild(id: string, git: Git): Promise<string> {
-    const path = this.childPath(id);
+  async createChild(
+    id: string,
+    git: Git,
+    scope?: ChildWorktreeScope,
+  ): Promise<string> {
+    const path = this.childPath(id, scope);
     const base = await this.assertTip();
     if (
       this.view.artifacts?.some((a) => a.path === path) ||
@@ -638,6 +648,47 @@ export class WorkflowDelivery {
     } catch {
       /* Only remove an already empty directory. */
     }
+  }
+
+  /** Force-removes a child worktree (e.g. before a wave retry or pause) and
+   * releases its workspace lease in `RepositoryCoordination`. If the directory
+   * is already absent on disk, any held workspace lease is still released cleanly. */
+  async forceRemoveChild(
+    path: string,
+    remove: (path: string) => Promise<void>,
+    options: { prepareCleanup?: () => Promise<void> | void } = {},
+  ): Promise<boolean> {
+    const artifact = this.view.artifacts?.find((a) => a.path === path);
+    const releaseLease = () => {
+      const token = this.children.get(path);
+      if (token) {
+        this.resources.release(token);
+        this.children.delete(path);
+      }
+      if (artifact) artifact.state = "removed";
+      this.save();
+      try {
+        rmdirSync(dirname(path));
+      } catch {
+        /* Only remove an already empty directory. */
+      }
+    };
+    if (!safeDirectory(path)) {
+      releaseLease();
+      return true;
+    }
+    try {
+      await options.prepareCleanup?.();
+      await remove(path);
+      if (safeDirectory(path))
+        throw new Error("Worktree removal was not confirmed");
+    } catch {
+      if (artifact) artifact.state = "retained";
+      this.save();
+      return false;
+    }
+    releaseLease();
+    return true;
   }
 
   /** The commit the candidate is sealed on, and so the base of this run's own

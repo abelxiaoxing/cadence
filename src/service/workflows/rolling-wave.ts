@@ -2,7 +2,7 @@
  * single-milestone tasks naturally degenerate to 1 Wave while multi-milestone
  * Epics execute rolling wave-by-wave on the target branch's latest merged HEAD,
  * enforcing PolicyEvaluator and pausing cleanly at the 4-red-line circuit breaker. */
-import { existsSync, rmdirSync } from "node:fs";
+import { rmdirSync } from "node:fs";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { safeDirectory } from "../../workspace.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
@@ -373,6 +373,13 @@ export class RollingWaveOrchestrator {
   }
 
   private persistLedger(ledger: EpicLedger, live: Live): EpicLedger {
+    if (
+      live.epic?.spentBudgetUsd !== undefined &&
+      (ledger.spentBudgetUsd === undefined ||
+        live.epic.spentBudgetUsd > ledger.spentBudgetUsd)
+    ) {
+      ledger.spentBudgetUsd = live.epic.spentBudgetUsd;
+    }
     try {
       return saveEpicLedger(this.store, ledger, live);
     } catch {
@@ -460,7 +467,7 @@ export class RollingWaveOrchestrator {
     }
 
     try {
-      await this.implementSingleWave(live, p, getLedger());
+      await this.implementSingleWave(live, p, getLedger(), capOverride);
     } catch (error) {
       const currentLedger = getLedger();
       if (
@@ -765,9 +772,14 @@ export class RollingWaveOrchestrator {
 
             // 3. Record wave task ledger & digest before launching execution.
             const execWave = evalLedger.waves[waveIndex];
+            const priorTasks =
+              execWave.retries > 0
+                ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
+                : undefined;
             execWave.planDigest = hash(canonicalJson(route));
-            execWave.tasks = route.tasks.map(
-              (task): WaveTaskLedger => ({
+            execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
+              const prev = priorTasks?.get(task.id);
+              return {
                 id: task.id,
                 title: task.title,
                 stage: task.stage ?? 1,
@@ -789,11 +801,11 @@ export class RollingWaveOrchestrator {
                   ? { acceptance: structuredClone(task.acceptance) }
                   : {}),
                 state: "pending",
-                retries: 0,
-                scopeViolations: 0,
-                evidence: [],
-              }),
-            );
+                retries: prev ? prev.retries : 0,
+                scopeViolations: prev ? prev.scopeViolations : 0,
+                evidence: prev ? [...prev.evidence] : [],
+              };
+            });
             execWave.status = "executing";
             this.persistLedger(evalLedger, live);
 
@@ -892,7 +904,7 @@ export class RollingWaveOrchestrator {
           errWave.retries += 1;
           for (const task of errWave.tasks) {
             const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
-            if (runTask?.state === "failed") {
+            if (runTask?.state === "failed" || task.state === "failed") {
               task.state = "failed";
               task.retries += 1;
             }
@@ -1029,6 +1041,7 @@ export class RollingWaveOrchestrator {
     }
 
     // Reset per-wave in-memory state so each wave begins with a clean slate.
+    live.run.mergedCommit = null;
     live.landing.landed = this.merge.markLane(delivery.view);
     live.landing.ticket = undefined;
     live.landing.merging = undefined;
@@ -1134,28 +1147,26 @@ export class RollingWaveOrchestrator {
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery?.view.artifacts?.length) return;
-    for (const artifact of delivery.view.artifacts) {
+    for (const artifact of [...delivery.view.artifacts]) {
       if (artifact.state === "removed") continue;
-      if (!existsSync(artifact.path)) {
-        artifact.state = "removed";
-        continue;
-      }
-      try {
-        this.store.unlinkLinks(live, artifact.path);
-        await this.runner.withGitLease(live, async () => {
-          await this.runner.recordGitStep(
-            live,
-            this.store.cwd,
-            `cleanup-wave-child-${artifact.id}`,
-            async (git) => {
-              await git(["worktree", "remove", "--force", artifact.path]);
-            },
-          );
-        });
-        artifact.state = "removed";
-      } catch {
-        artifact.state = "retained";
-      }
+      await delivery.forceRemoveChild(
+        artifact.path,
+        async (path) => {
+          await this.runner.withGitLease(live, async () => {
+            await this.runner.recordGitStep(
+              live,
+              this.store.cwd,
+              `cleanup-wave-child-${artifact.id}`,
+              async (git) => {
+                await git(["worktree", "remove", "--force", path]);
+              },
+            );
+          });
+        },
+        {
+          prepareCleanup: () => this.store.unlinkLinks(live, artifact.path),
+        },
+      );
     }
   }
 
@@ -1266,6 +1277,7 @@ export class RollingWaveOrchestrator {
     live: Live,
     p: WorkflowProposal,
     ledger?: EpicLedger,
+    capOverride = false,
   ): Promise<void> {
     const plan = p.plan;
     const git = plan.delivery === "local-merge";
@@ -1325,14 +1337,16 @@ export class RollingWaveOrchestrator {
     if (git && (plan.parallel || live.run.roleModels?.planning)) {
       await this.planner.planRoute(live, integration, p);
       if (ledger && live.routing.planned) {
+        const latestLedger = live.epic ?? ledger;
         const evalResult = this.policy.evaluateWavePlan({
-          contract: ledger.contract,
+          contract: latestLedger.contract,
           plan,
           route: live.routing.planned,
           waveIndex: 0,
           completedWaves: [],
-          targetBranch: ledger.targetBranch,
-          spentBudgetUsd: ledger.spentBudgetUsd,
+          targetBranch: latestLedger.targetBranch,
+          spentBudgetUsd: latestLedger.spentBudgetUsd,
+          capOverride,
         });
         if (!evalResult.approved)
           throw new PolicyBreakerSignal(evalResult.breaker);
@@ -1341,6 +1355,17 @@ export class RollingWaveOrchestrator {
     live.run.stage = "Implement";
     this.store.save(live);
     await this.planner.assignments(live, integration, p);
+    if (live.epic) {
+      const postLedger = this.persistLedger(live.epic, live);
+      const postEval = this.policy.evaluateWaveTransition({
+        ledger: postLedger,
+        waveIndex: 0,
+        capOverride,
+      });
+      if (!postEval.approved) {
+        throw new PolicyBreakerSignal(postEval.breaker);
+      }
+    }
     live.run.stage = "Deliver";
     this.store.save(live);
     if (!git) {

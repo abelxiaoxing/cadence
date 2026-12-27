@@ -1743,6 +1743,18 @@ export function workflowPlanInput(
     }
     delete plan.installs;
   }
+  const rawLimits =
+    plan.limits &&
+    typeof plan.limits === "object" &&
+    !Array.isArray(plan.limits)
+      ? (plan.limits as Record<string, unknown>)
+      : undefined;
+  const explicitMaxParallel =
+    rawLimits &&
+    Object.hasOwn(rawLimits, "maxParallel") &&
+    rawLimits.maxParallel != null
+      ? rawLimits.maxParallel
+      : undefined;
   const hasSpec = Object.hasOwn(plan, "spec");
   if (plan.limits !== undefined) {
     plan.limits = at("limits", () => normalizeEpicLimits(plan.limits));
@@ -1770,6 +1782,14 @@ export function workflowPlanInput(
       const designBudget = Math.max(1024, WORKFLOW_LIMITS.context - overhead);
       plan.design = clipUtf8Bytes(parsed.design || specText, designBudget);
     }
+  }
+  if (
+    plan.parallel === undefined &&
+    plan.delivery === "local-merge" &&
+    typeof explicitMaxParallel === "number" &&
+    explicitMaxParallel > 1
+  ) {
+    plan.parallel = true;
   }
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.

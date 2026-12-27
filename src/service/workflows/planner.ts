@@ -478,14 +478,24 @@ export class WorkflowPlanner {
       implicitUpstream: readonly string[],
       hasFailed: () => boolean,
     ) => {
-      const child = delivery.childPath(task.id);
+      const childScope = live.epic
+        ? {
+            waveIndex: live.epic.currentWave,
+            retry: live.epic.waves[live.epic.currentWave]?.retries ?? 0,
+          }
+        : undefined;
+      const child = childScope
+        ? delivery.childPath(task.id, childScope)
+        : delivery.childPath(task.id);
       const upstream = formatUpstream(task, implicitUpstream);
       const inheritedFrozen = await this.runner.gitStep(
         live,
         this.store.cwd,
         `worktree-${task.id}`,
         async (git) => {
-          await delivery.createChild(task.id, git);
+          await (childScope
+            ? delivery.createChild(task.id, git, childScope)
+            : delivery.createChild(task.id, git));
           return integrated.frozen;
         },
       );

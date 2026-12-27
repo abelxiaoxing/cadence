@@ -1647,4 +1647,27 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
       }),
     ).toThrow("local-merge");
   });
+
+  it("guides the coordinator to use ## Milestones, ## Non-Goals, ## Acceptance headings and limits for multi-wave/parallel delivery", () => {
+    for (const token of [
+      "## Milestones",
+      "## Non-Goals",
+      "## Acceptance",
+      "maxWaves",
+      "maxParallel",
+    ]) {
+      expect(SHARED_CADENCE_INSTRUCTIONS).toContain(token);
+    }
+    const specDesc = (
+      PLAN_PARAMETERS.properties.spec as { description?: string }
+    ).description;
+    expect(specDesc).toContain("## Milestones");
+    expect(specDesc).toContain("## Non-Goals");
+    expect(specDesc).toContain("## Acceptance");
+    const limitsDesc = (
+      PLAN_PARAMETERS.properties.limits as { description?: string }
+    ).description;
+    expect(limitsDesc).toContain("maxWaves");
+    expect(limitsDesc).toContain("maxParallel");
+  });
 });

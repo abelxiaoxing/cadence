@@ -416,6 +416,7 @@ export class WorkflowRunner {
     step: WorkflowStep;
     report: ReturnType<typeof implementationReport>;
     cleanCrash?: boolean;
+    costUsd?: number;
   }> {
     this.store.assertRunning(live);
     if (
@@ -773,7 +774,21 @@ export class WorkflowRunner {
                   event.usage.cacheRead +
                   event.usage.cacheWrite;
               if (total > 0) contextTokens = total;
-              if (event.usage.costUsd > 0) costUsd += event.usage.costUsd;
+              if (
+                Number.isFinite(event.usage.costUsd) &&
+                event.usage.costUsd > 0
+              ) {
+                const delta = event.usage.costUsd;
+                costUsd += delta;
+                if (live.epic) {
+                  live.epic.spentBudgetUsd = Math.min(
+                    100_000,
+                    Number(
+                      ((live.epic.spentBudgetUsd ?? 0) + delta).toFixed(6),
+                    ),
+                  );
+                }
+              }
             }
             if (
               [
@@ -938,6 +953,7 @@ export class WorkflowRunner {
         result: completed,
         step,
         report,
+        ...(costUsd > 0 ? { costUsd: Number(costUsd.toFixed(6)) } : {}),
         ...(initial &&
         completed.outcome === "failed" &&
         completed.closed &&
