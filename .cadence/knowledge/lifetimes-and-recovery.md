@@ -56,7 +56,8 @@ Anchors: `src/service/maintenance.ts#insideUnit`, `src/service/maintenance.ts#jo
 
 `inspect*` is split from `heal*`; `inspectProjectEpoch` surfaces `state-conflict` across all entries while preserving stopped-registration windows.
 `ScopedGrant` + `AuthorityGuard` replace boolean takeovers; `ProcessLedger.inspect` checks `absent`/`ok`/`corrupt`, `LiveLedger` write faults quarantine, and `stopProcessGroup` re-checks `ProcessMark` before signaling.
-`healOrphanWaveWorktrees` cleans dead-owner mid-wave orphan worktrees and settles interrupted Epics to a resumable `paused` breaker at the latest wave checkpoint without touching user-retained continuation worktrees.
+`healOrphanWaveWorktrees` cleans dead-owner mid-wave orphans, never a settled paused worktree or an earlier allocation marked `.cadence-retain`.
+Interrupted Epics pause at the latest verified wave checkpoint.
 
 Anchors: `src/service/self-heal.ts#ScopedGrant`, `src/service/self-heal.ts#healOrphanWaveWorktrees`, `src/service/process-ledger.ts#ProcessLedger`, `test/lifecycle-recovery-hardening.test.ts`, `test/epic-crash-recovery-rollback.test.ts`
 

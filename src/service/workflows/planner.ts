@@ -311,7 +311,12 @@ export class WorkflowPlanner {
       );
     }
     live.routing.planned = route;
-    this.store.write(this.store.path(live.run.id, "route.json"), route);
+    const file = this.store.write(
+      this.store.path(live.run.id, "route.json"),
+      route,
+    );
+    if (live.epic?.waves.length === 1)
+      live.epic.waves[0].planDigest = file.identity;
     this.store.save(live);
   }
 

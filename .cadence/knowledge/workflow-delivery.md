@@ -12,9 +12,10 @@ Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/co
 
 ### Rolling-wave Epic orchestration, PolicyEvaluator and Circuit Breaker
 
-Single-milestone runs degenerate to 1 Wave with one Engineer unless `local-merge` sets explicit `limits.maxParallel > 1` or a `planning` role; multi-milestone `local-merge` Epics run rolling waves via `RollingWaveOrchestrator`.
-Each wave plans its DAG fresh from target-branch HEAD, persists `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
-`WorkflowRunner` accumulates `usage.costUsd` into `spentBudgetUsd`; `PolicyEvaluator` gates plans/transitions and trips `status: "paused"` for confirmed `workflow-resume` or `workflow-rollback`.
+Multi-milestone `local-merge` plans each wave from target HEAD, records `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
+`WorkflowRunner` adds `usage.costUsd` to `spentBudgetUsd`; `PolicyEvaluator` gates plans and transitions.
+Resume restores a private seal, route, scope and test obligations, not old receipts or the paused directory.
+Retry replans; neither repeats merged waves.
 
 Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/runner.ts#spentBudgetUsd`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`
 

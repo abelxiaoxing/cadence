@@ -2,9 +2,6 @@
  * single-milestone tasks naturally degenerate to 1 Wave while multi-milestone
  * Epics execute rolling wave-by-wave on the target branch's latest merged HEAD,
  * enforcing PolicyEvaluator and pausing cleanly at the 4-red-line circuit breaker. */
-import { rmdirSync } from "node:fs";
-import { diagnosticText } from "../../verification-diagnostics.ts";
-import { safeDirectory } from "../../workspace.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import type {
   CircuitBreakerRecord,
@@ -20,17 +17,25 @@ import {
 } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import {
+  assertInputs,
+  freezeInputs,
+  recordBaseline,
+} from "../workflow-acceptance.ts";
+import {
   AttemptFailure,
   ConflictRepair,
   type RoutePlan,
 } from "../workflow-controller.ts";
 import {
+  assertCommittedScope,
   assertWorkflowScope,
   assertWorktree,
   committedPaths,
   gitHead,
   worktreeResidue,
 } from "../workflow-git.ts";
+import { readAcceptanceBaseline } from "../workflow-seed.ts";
+import { observeRunner } from "./acceptance.ts";
 import { restoreContinuation } from "./continuation.ts";
 import {
   createInitialEpicLedger,
@@ -742,8 +747,9 @@ export class RollingWaveOrchestrator {
           try {
             await withWaveProposal(live, waveProposal, async () => {
               // 1. Plan ONLY current wave's DAG via planner.planRoute.
-              live.routing.planned = undefined;
-              await this.planner.planRoute(live, integration, waveProposal);
+              live.routing.planned = live.resumeCandidate?.route;
+              if (!live.routing.planned)
+                await this.planner.planRoute(live, integration, waveProposal);
               const route = live.routing.planned as RoutePlan | undefined;
               if (!route) {
                 throw new WorkflowFailure(
@@ -775,49 +781,60 @@ export class RollingWaveOrchestrator {
                 throw new PolicyBreakerSignal(planEval.breaker);
               }
 
-              // 3. Record wave task ledger & digest before launching execution.
+              // Preserve completed task evidence on seal recovery. Only a new
+              // plan creates new pending tasks.
               const execWave = evalLedger.waves[waveIndex];
-              const priorTasks =
-                execWave.retries > 0
-                  ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
-                  : undefined;
-              execWave.planDigest = hash(canonicalJson(route));
-              execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
-                const prev = priorTasks?.get(task.id);
-                return {
-                  id: task.id,
-                  title: task.title,
-                  stage: task.stage ?? 1,
-                  after: [...task.after],
-                  writeScope: task.writeScope
-                    ? {
-                        allow: [...task.writeScope.allow],
-                        ...(task.writeScope.denyHotspots
-                          ? { denyHotspots: [...task.writeScope.denyHotspots] }
-                          : {}),
-                      }
-                    : {
-                        allow: [...task.writes],
-                        ...(task.denyHotspots
-                          ? { denyHotspots: [...task.denyHotspots] }
-                          : {}),
-                      },
-                  ...(task.acceptance
-                    ? { acceptance: structuredClone(task.acceptance) }
-                    : {}),
-                  state: "pending",
-                  retries: prev ? prev.retries : 0,
-                  scopeViolations: prev ? prev.scopeViolations : 0,
-                  evidence: prev ? [...prev.evidence] : [],
-                };
-              });
-              execWave.status = "executing";
-              this.persistLedger(evalLedger, live);
+              if (!live.resumeCandidate) {
+                const priorTasks =
+                  execWave.retries > 0
+                    ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
+                    : undefined;
+                execWave.planDigest = hash(canonicalJson(route));
+                execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
+                  const prev = priorTasks?.get(task.id);
+                  return {
+                    id: task.id,
+                    title: task.title,
+                    stage: task.stage ?? 1,
+                    after: [...task.after],
+                    writeScope: task.writeScope
+                      ? {
+                          allow: [...task.writeScope.allow],
+                          ...(task.writeScope.denyHotspots
+                            ? {
+                                denyHotspots: [...task.writeScope.denyHotspots],
+                              }
+                            : {}),
+                        }
+                      : {
+                          allow: [...task.writes],
+                          ...(task.denyHotspots
+                            ? { denyHotspots: [...task.denyHotspots] }
+                            : {}),
+                        },
+                    ...(task.acceptance
+                      ? { acceptance: structuredClone(task.acceptance) }
+                      : {}),
+                    state: "pending",
+                    retries: prev ? prev.retries : 0,
+                    scopeViolations: prev ? prev.scopeViolations : 0,
+                    evidence: prev ? [...prev.evidence] : [],
+                  };
+                });
+                execWave.status = "executing";
+                this.persistLedger(evalLedger, live);
 
-              // 4. Execute & verify the current wave.
-              live.run.stage = "Implement";
-              this.store.save(live);
-              await this.planner.assignments(live, integration, waveProposal);
+                // 4. Execute & verify the current wave.
+                live.run.stage = "Implement";
+                this.store.save(live);
+                await this.planner.assignments(live, integration, waveProposal);
+              } else {
+                await this.verifyPausedCandidate(
+                  live,
+                  integration,
+                  waveProposal,
+                );
+              }
 
               // Re-read live.epic so verifierVerdict / scopeViolations / specDispute
               // attached during assignments/verification are preserved and checked.
@@ -890,6 +907,7 @@ export class RollingWaveOrchestrator {
             if (
               (error instanceof WorkflowFailure &&
                 error.message.startsWith("Route planning blocked:")) ||
+              live.resumeCandidate ||
               error instanceof Unlandable ||
               error instanceof ConflictRepair
             ) {
@@ -1021,6 +1039,60 @@ export class RollingWaveOrchestrator {
     }
   }
 
+  /** Restore only the owner's sealed tree. Fresh verification also handles a
+   * moved target through the normal candidate replay and conflict path. */
+  private async verifyPausedCandidate(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+  ) {
+    const sealed = live.resumeCandidate!;
+    const delivery = live.delivery!;
+    live.run.stage = "Finish";
+    live.run.phase = "verifying";
+    live.run.scope = sealed.scope;
+    await assertCommittedScope(
+      cwd,
+      sealed.base,
+      sealed.oid,
+      this.store.scope(live, p),
+    );
+    await this.runner.gitStep(
+      live,
+      cwd,
+      "restore-paused-candidate",
+      async (git) => {
+        await delivery.assertTip();
+        await git(["checkout", "--detach", sealed.oid]);
+        if ((await gitHead(cwd)) !== sealed.oid)
+          throw new ContractError("stale");
+        await delivery.pinCheckpoint(sealed.oid, "delivery", git);
+        delivery.restored(sealed.oid, sealed.base);
+      },
+    );
+    const runner = observeRunner(this.store, live, live, cwd, p);
+    const previous = readAcceptanceBaseline(
+      this.store,
+      live.run.id,
+      p.digest,
+      runner,
+      "resume",
+    );
+    assertInputs(cwd, previous.frozenFiles);
+    live.routing.acceptance = recordBaseline(
+      p.digest,
+      runner,
+      previous.tests,
+      freezeInputs(cwd, previous.tests),
+    );
+    this.store.persist(
+      this.store.path(live.run.id, "acceptance-baseline.json"),
+      live.routing.acceptance,
+    );
+    await this.verifier.verifyAndRepair(live, cwd, p);
+    delete live.resumeCandidate;
+  }
+
   /** Align the integration worktree and per-wave live sub-states cleanly onto
    * `targetHead` without carrying forward stale state or transcripts from an
    * earlier wave or failed attempt. */
@@ -1148,8 +1220,7 @@ export class RollingWaveOrchestrator {
     });
   }
 
-  /** Persist paused state & activeBreaker to `epic.json` + `state.json`, release
-   * temporary worktrees cleanly so the owner stays responsive, and throw EpicPaused. */
+  /** Pause retains unreported edits. Settlement releases ownership, not files. */
   private async pauseWithBreaker(
     live: Live,
     ledger: EpicLedger,
@@ -1168,8 +1239,12 @@ export class RollingWaveOrchestrator {
     live.run.mergedCommit ??= latestCompletedWaveCommit(ledger);
     const saved = this.persistLedger(ledger, live);
 
-    if (integration && live.delivery) {
-      await this.cleanupPausedWorktrees(live, integration);
+    if (integration && live.delivery?.view.workspace?.state === "ready") {
+      live.delivery.view.cleanup = {
+        status: "retained",
+        reason:
+          "Paused worktree retained for diagnosis. Resume uses the sealed candidate, not unreported edits.",
+      };
     }
 
     throw new EpicPaused(breaker, saved);
@@ -1202,59 +1277,6 @@ export class RollingWaveOrchestrator {
         },
       );
     }
-  }
-
-  private async cleanupPausedWorktrees(
-    live: Live,
-    integration: string,
-  ): Promise<void> {
-    const delivery = live.delivery;
-    if (!delivery) return;
-    await this.cleanupChildWorktrees(live, integration);
-    if (
-      delivery.view.workspace?.state !== "ready" ||
-      !safeDirectory(integration)
-    )
-      return;
-    try {
-      this.store.unlinkLinks(live, integration);
-      await this.runner.withGitLease(live, async () => {
-        await this.runner.recordGitStep(
-          live,
-          this.store.cwd,
-          "cleanup-paused-worktree",
-          async (git) => {
-            await git(["worktree", "remove", "--force", integration]);
-          },
-        );
-      });
-      if (!safeDirectory(integration)) {
-        delivery.view.workspace.state = "removed";
-        delivery.view.cleanup = {
-          status: "removed",
-          reason:
-            "Paused at circuit breaker; temporary wave worktree released.",
-        };
-        try {
-          rmdirSync(delivery.home);
-        } catch {
-          /* Only remove when empty. */
-        }
-      }
-    } catch (error) {
-      delivery.view.workspace.state = "retained";
-      delivery.view.cleanup = {
-        status: "retained",
-        reason: diagnosticText(
-          error instanceof Error
-            ? error.message
-            : "Paused worktree cleanup unavailable",
-          1024,
-          this.store.secrets(),
-        ),
-      };
-    }
-    this.store.save(live);
   }
 
   private async cleanupMergedDelivery(
@@ -1369,7 +1391,9 @@ export class RollingWaveOrchestrator {
       integration,
     );
     if (git && (plan.parallel || live.run.roleModels?.planning)) {
-      await this.planner.planRoute(live, integration, p);
+      if (live.resumeCandidate)
+        live.routing.planned = live.resumeCandidate.route;
+      else await this.planner.planRoute(live, integration, p);
       if (ledger && live.routing.planned) {
         const latestLedger = live.epic ?? ledger;
         const evalResult = this.policy.evaluateWavePlan({
@@ -1386,9 +1410,13 @@ export class RollingWaveOrchestrator {
           throw new PolicyBreakerSignal(evalResult.breaker);
       }
     }
-    live.run.stage = "Implement";
-    this.store.save(live);
-    await this.planner.assignments(live, integration, p);
+    if (live.resumeCandidate) {
+      await this.verifyPausedCandidate(live, integration, p);
+    } else {
+      live.run.stage = "Implement";
+      this.store.save(live);
+      await this.planner.assignments(live, integration, p);
+    }
     if (live.epic) {
       const postLedger = this.persistLedger(live.epic, live);
       const postEval = this.policy.evaluateWaveTransition({

@@ -1,8 +1,8 @@
 /** Atomic delivery admission, cancellation, active roster, history, and view projections. */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { captureChanges } from "../../task-diff.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import {
@@ -11,11 +11,12 @@ import {
   type WorkerRuntime,
 } from "../../worker-model.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
-import { readBounded } from "../../workspace.ts";
+import { readBounded, safeDirectory } from "../../workspace.ts";
 import { managedActivity } from "../contracts/activity.ts";
 import {
   ContractError,
   canonicalJson,
+  closed,
   decodeId,
   parseWireJson,
 } from "../contracts/core.ts";
@@ -39,6 +40,8 @@ import {
   decodeWorkflowPlan,
   decodeWorkflowRun,
   deliveryOutcomes,
+  isArchivedPlan,
+  isHistoricalTestFirst,
   type ProposalInput,
   WORKFLOW_LIMITS,
   type WorkflowCheck,
@@ -56,6 +59,7 @@ import { RepositoryCoordination } from "../repository-coordination.ts";
 import { RUN_ENVIRONMENT_POLICY } from "../run-environment.ts";
 import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
 import { proposalDigest } from "../workflow-acceptance.ts";
+import { decodeRoutePlan } from "../workflow-controller.ts";
 import { deliveryObservation, WorkflowDelivery } from "../workflow-delivery.ts";
 import {
   DERIVED_FILE,
@@ -67,6 +71,8 @@ import {
 import {
   contentsIdentity,
   deliveryTarget,
+  gitAnswer,
+  gitRead,
   WorkflowRefusal,
   workflowObservation,
 } from "../workflow-git.ts";
@@ -815,6 +821,89 @@ export class WorkflowQueries {
     }
   }
 
+  /** Only a confirmed delivery seal can replace planning and assignments.
+   * Check it before consuming the breaker. A dev checkpoint is not a seal. */
+  private pausedCandidate(
+    run: WorkflowRun,
+    ledger: EpicLedger,
+  ): Live["resumeCandidate"] {
+    const d = run.delivery;
+    const wave = ledger.waves[ledger.currentWave];
+    if (
+      run.stage !== "Finish" ||
+      !d?.candidate ||
+      d.integration.status !== "pending" ||
+      d.candidate === d.workspace?.candidateBase
+    )
+      return;
+    const base = d.workspace?.candidateBase;
+    const oid = d.candidate;
+    const allocation = decodeId(basename(dirname(d.worktreeRoot)));
+    const ref = `refs/cadence/runs/${allocation}/checkpoints/${d.checkpointCount}`;
+    const journal = this.store.files.read(
+      this.store.path(run.id, "checkpoints.json"),
+      RECORD_BYTES,
+    );
+    if (!journal) throw new ContractError("stale");
+    const { checkpoints } = closed(
+      parseWireJson(journal.bytes.toString("utf8"), RECORD_BYTES),
+      ["checkpoints"],
+    );
+    if (!Array.isArray(checkpoints))
+      throw new ContractError("corrupt-selected");
+    const last = closed(checkpoints.at(-1), [
+      "seq",
+      "kind",
+      "ref",
+      "oid",
+      "status",
+    ]);
+    if (
+      !base ||
+      d.workspace?.head !== oid ||
+      d.lastCheckpoint !== oid ||
+      last.seq !== d.checkpointCount ||
+      last.kind !== "delivery" ||
+      last.status !== "confirmed" ||
+      last.ref !== ref ||
+      last.oid !== oid ||
+      gitAnswer(this.store.cwd, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        ref,
+      ])?.trim() !== oid ||
+      gitRead(this.store.cwd, ["show", "-s", "--format=%P", oid]).trim() !==
+        base
+    )
+      throw new WorkflowRefusal(
+        "stale",
+        "The paused delivery checkpoint changed; cannot resume it.",
+      );
+    const candidate: NonNullable<Live["resumeCandidate"]> = {
+      oid,
+      base,
+      scope: run.scope ?? [],
+    };
+    if (wave.planDigest) {
+      const file = this.store.files.read(
+        this.store.path(run.id, "route.json"),
+        RECORD_BYTES,
+      );
+      if (!file || file.identity !== wave.planDigest)
+        throw new ContractError("stale");
+      candidate.route = decodeRoutePlan(file.bytes.toString("utf8"), {
+        stored: true,
+      });
+    } else if (ledger.waves.length > 1 || wave.tasks.length) {
+      throw new WorkflowRefusal(
+        "stale",
+        "No bound route for the paused candidate. Use Retry wave to replan.",
+      );
+    }
+    return candidate;
+  }
+
   /** Resolve an active circuit breaker on a paused rolling-wave run and resume
    * execution in-place from `currentWave` (or retry/rollback/abort) without
    * ever re-executing already-completed/merged waves. */
@@ -942,6 +1031,26 @@ export class WorkflowQueries {
     );
     const proposalId = accepted?.proposalId ?? runId;
     const storedProposal = this.store.readProposal(proposalId);
+    if (
+      isArchivedPlan(storedProposal.plan) ||
+      isHistoricalTestFirst(storedProposal.plan) ||
+      accepted?.digest !== storedProposal.digest ||
+      storedProposal.digest !==
+        proposalDigest(
+          storedProposal.plan,
+          storedProposal.delivery,
+          storedProposal.roleModels,
+          storedProposal.continuation,
+        ) ||
+      storedProposal.plan.contract?.contractDigest !==
+        ledger.contract.contractDigest ||
+      activeBreaker.waveIndex !== ledger.currentWave
+    )
+      throw new ContractError("stale");
+    const resumeCandidate =
+      r.decision === "resume"
+        ? this.pausedCandidate(savedRun, ledger)
+        : undefined;
     const { execution, runtime, modelVersion } = this.resolveResumedContext(
       storedProposal,
       savedRun,
@@ -980,7 +1089,6 @@ export class WorkflowQueries {
       }
     }
     nextLedger.status = "active";
-    const persistedLedger = saveEpicLedger(this.store, nextLedger);
 
     // Prepare a fresh isolated delivery allocation on the target branch's latest HEAD
     // so worktree paths and taskBranch never collide with pre-pause Wave 0 artifacts.
@@ -993,6 +1101,15 @@ export class WorkflowQueries {
     if (resumedProposal.plan.delivery === "local-merge") {
       const source = workflowObservation(this.store.cwd, resumedProposal.plan);
       const target = deliveryTarget(this.store.cwd, source);
+      if (
+        target.branch !== ledger.targetBranch ||
+        target.repositoryIdentity !==
+          savedRun.delivery?.binding.target.repositoryIdentity
+      )
+        throw new WorkflowRefusal(
+          "stale",
+          "Return to the original repository and target branch before resuming.",
+        );
       freshDelivery = deliveryObservation(
         { target },
         this.store.worktreeRoot,
@@ -1008,6 +1125,19 @@ export class WorkflowQueries {
       );
     }
 
+    // A new allocation replaces the old path in state.json. Keep the previous
+    // allocation discoverable by self-heal even after this run moves on.
+    if (savedRun.delivery?.cleanup.status === "retained") {
+      const home = dirname(savedRun.delivery.worktreeRoot);
+      const marker = join(home, ".cadence-retain");
+      if (
+        dirname(home) === this.store.worktreeRoot &&
+        safeDirectory(home) &&
+        !existsSync(marker)
+      )
+        writeFileSync(marker, runId, { flag: "wx", mode: 0o600 });
+    }
+    const persistedLedger = saveEpicLedger(this.store, nextLedger);
     const run: WorkflowRun = {
       ...savedRun,
       epoch,
@@ -1037,6 +1167,7 @@ export class WorkflowQueries {
       abort,
       original: ready.then(() => this.onExecute(live, r)),
       proposal: resumedProposal,
+      resumeCandidate,
       declared,
       delivered: new Set(savedRun.changedFiles ?? []),
       notes: [],

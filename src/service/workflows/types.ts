@@ -347,6 +347,13 @@ export interface Live {
   readonly proposal?: WorkflowProposal;
   /** Bound continuation seed from a retained failed/canceled local-merge run. */
   readonly seed?: ObservedSeed;
+  /** An explicitly resumed private seal, never the old worktree or its receipts. */
+  resumeCandidate?: {
+    oid: string;
+    base: string;
+    scope: string[];
+    route?: RoutePlan;
+  };
   workingCopyDelta?: () => Promise<string[]>;
   /** Identity of the declared targets at admission (working copy only). */
   readonly declared?: string;

@@ -231,12 +231,16 @@ function seedRunner(...args: Parameters<typeof runnerInputs>) {
   }
 }
 
-function sourceBaseline(
+export function readAcceptanceBaseline(
   store: WorkflowStore,
   id: string,
   digest: string,
   runner: RecordedBaseline["runner"],
+  operation: "continueFrom" | "resume",
 ) {
+  function refuse(reason: string): never {
+    throw new WorkflowRefusal("invalid", `${operation}: ${reason}`);
+  }
   const record = read(store, id, "acceptance-baseline.json");
   if (!record) refuse("no recorded acceptance baseline");
   const b = closed(record, [
@@ -447,7 +451,13 @@ export function observeContinuationSeed(
   const files = manifest(source, retainedDelta(source, base, links), secrets);
   const project = relative(store.cwd, cwd).split(sep).join("/");
   const runner = seedRunner(source, project, original, links);
-  const baseline = sourceBaseline(store, id, prior.digest, runner);
+  const baseline = readAcceptanceBaseline(
+    store,
+    id,
+    prior.digest,
+    runner,
+    "continueFrom",
+  );
   if (
     candidateBase &&
     run.retained?.digest !== settlementDigest(base, baseline, files)

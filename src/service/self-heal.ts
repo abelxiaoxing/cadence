@@ -12,7 +12,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, opendirSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   canonicalAmbientRoot,
   projectWorktreeRoot,
@@ -3333,7 +3333,9 @@ function analyzeWaveWorktrees(
     const isUserRetained = Boolean(
       run &&
         run.phase === "finished" &&
-        ["completed", "failed", "canceled", "unknown"].includes(run.status) &&
+        ["completed", "failed", "canceled", "unknown", "paused"].includes(
+          run.status,
+        ) &&
         (run.delivery?.cleanup.status === "retained" ||
           run.delivery?.workspace?.state === "retained" ||
           run.delivery?.integration.status === "branch"),
@@ -3453,7 +3455,14 @@ function analyzeWaveWorktrees(
     if (orphanPathsSeen.has(wtPath)) return;
     if (
       retainedPaths.has(wtPath) ||
-      existsSync(join(wtPath, ".cadence-retain"))
+      existsSync(join(wtPath, ".cadence-retain")) ||
+      existsSync(
+        join(
+          worktreeBase,
+          relative(worktreeBase, wtPath).split(sep)[0],
+          ".cadence-retain",
+        ),
+      )
     ) {
       noteRetained(wtPath);
       return;

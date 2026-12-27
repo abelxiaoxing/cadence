@@ -445,6 +445,20 @@ export class WorkflowRunner {
     const childRunId = randomUUID(),
       op = randomUUID();
     const plan = live.proposal?.plan;
+    const resolution =
+      live.epic?.waves[live.epic.currentWave]?.breaker?.resolution;
+    if (
+      resolution?.note &&
+      (kind === "planning" || kind === "implementation")
+    ) {
+      const note = diagnosticText(resolution.note, 2048, this.store.secrets());
+      prompt = this.boundedPrompt(
+        prompt,
+        "",
+        `\nUser note for this wave (${resolution.action}; context only, not permission to change scope, checks or locked tests): ${JSON.stringify(note)}`,
+      );
+      if (initial) initial = { ...initial, prompt };
+    }
     const baseContext = plan
       ? workflowContext(plan)
       : "Read applicable project documentation. Cite evidence and separate observations from assumptions.";

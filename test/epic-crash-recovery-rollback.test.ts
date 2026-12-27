@@ -25,6 +25,8 @@ import {
   healProjectAt,
   inspectOrphanWaveWorktrees,
 } from "../src/service/self-heal.ts";
+import { proposalDigest } from "../src/service/workflow-acceptance.ts";
+import { repositoryIdentity } from "../src/service/workflow-git.ts";
 import {
   createInitialEpicLedger,
   pinWaveCheckpoint,
@@ -315,6 +317,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
         delivery: "local-merge" as const,
       },
     };
+    proposal.digest = proposalDigest(proposal.plan, undefined, undefined);
     initial.workflows.store.write(
       join(initial.workflows.store.root, "proposals", `${runId}.json`),
       proposal,
@@ -351,8 +354,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
         binding: {
           target: {
             checkoutRoot: repo.root,
-            repository: join(repo.root, ".git"),
-            repositoryIdentity: "e".repeat(64),
+            ...repositoryIdentity(repo.root),
             branch: "refs/heads/main",
             head: repo.baseCommit,
           },

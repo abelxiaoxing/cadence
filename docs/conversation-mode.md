@@ -231,6 +231,17 @@ If checks leave changed or unexpected files, Cadence identifies the affected pat
 Only changes that can be safely attributed and repaired within the controlled workspace go back to the Engineer for correction.
 Repairs, replay on a changed branch and combined deliveries require fresh checks on the resulting candidate.
 
+#### Resume a paused wave
+
+**Resume** checks a sealed local candidate again in a fresh worktree, including any replay onto a moved target branch.
+If the wave paused before it had a seal, it starts again from the target branch.
+A changed checkpoint is refused, not silently substituted.
+**Retry wave** plans the current wave again.
+Neither choice repeats earlier merged waves.
+Unreported edits remain in the paused worktree for inspection and are not merged automatically.
+The optional decision note goes to this wave's planner and Engineers.
+It does not amend the agreement, waive checks or unlock tests.
+
 #### Continue a retained local delivery
 
 Ask Cadence in the original project folder to continue a failed or canceled local delivery.
@@ -384,7 +395,8 @@ Setup/check commands default to no timeout; an explicitly approved per-command t
 Cancel/Stop never interrupt the moving of the target branch (a hung Git command therefore delays Stop until Git exits).
 Local-merge plans need nonignored code and knowledge targets; use working-copy delivery for ignored documentation.
 Generated workflow notes remain separate.
-After an owner restart, an unfinished run is shown as `unknown` with its retained worktrees; it is never resumed.
+An owner restart never restarts work automatically.
+An interrupted run can be shown as `unknown`, or paused at a verified wave checkpoint.
 Credential-looking text in plans and research questions is shown and approved redacted.
 
 An isolated worktree does **not** inherit ignored build output, credentials or profiles.
@@ -532,7 +544,7 @@ Existing browser conversations enter the new mode only on explicit Send/activati
 Saved pre-upgrade pending proposals remain strictly read-only and never auto-execute.
 Losing a response only observes its original command/run identity; it never retries execution.
 Exit does not stop accepted work, and **Cancel workflow — request stop** remains independent of conversation mode.
-There is no generic browser shell/PTY, service management/recovery or checkpoint pause/resume feature.
+There is no generic browser shell or PTY.
 Conversation response completion is distinct from workflow completion; expand the workflow to see delivery and check outcomes.
 
 ### Research scope, timing and retained results

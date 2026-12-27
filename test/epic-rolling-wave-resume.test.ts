@@ -19,6 +19,7 @@ import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowPlan } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { parseWorktrees } from "../src/service/workflow-landing.ts";
+import { decodeAssignmentReport } from "../src/service/workflow-report.ts";
 import { readEpicLedger } from "../src/service/workflows/epic-store.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type {
@@ -426,6 +427,204 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       f.close();
     }
   });
+
+  it("resumes the private seal on a moved branch, retaining dirty repair files but not accepting them", async () => {
+    const f = createEpicRepoFixture({
+      config: {
+        testFile: ["node", "{file}"],
+        checks: [
+          { name: "readme", command: "test -f README.md" },
+          {
+            name: "integrated",
+            tier: "integration",
+            scope: "integration-only",
+            command: "test -f fixed.txt && test ! -f draft.txt",
+          },
+        ],
+      },
+    });
+    try {
+      const runId = randomUUID();
+      const locked = "test_upstream.js";
+      let planned = 0,
+        repairs = 0;
+      f.workflows.runner.worker = async (
+        live,
+        cwd,
+        name,
+        _prompt,
+        _ro,
+        _version,
+        _roots,
+        kind,
+        _label,
+        submit,
+      ) => {
+        const step = f.workflows.runner.step(live, name, kind, randomUUID());
+        if (kind === "review" || kind === "planning") {
+          const answer =
+            kind === "review"
+              ? {
+                  verdict: "approved",
+                  summary: "Checked both tasks",
+                  findings: [],
+                }
+              : {
+                  action: "plan",
+                  tasks:
+                    live.epic!.currentWave === 0
+                      ? [
+                          {
+                            id: "upstream",
+                            title: "Upstream",
+                            stage: 1,
+                            instructions: "Write test",
+                            writes: [locked],
+                            after: [],
+                          },
+                          {
+                            id: "docs",
+                            title: "Docs",
+                            stage: 2,
+                            instructions: "Update README",
+                            writes: ["README.md"],
+                            after: ["upstream"],
+                            acceptance: {
+                              protectedTestPaths: [locked],
+                              greenCriteria: { description: "Docs present" },
+                            },
+                          },
+                        ]
+                      : [
+                          {
+                            id: "end",
+                            title: "End",
+                            instructions: "Finish",
+                            writes: ["end.txt"],
+                            after: [],
+                          },
+                        ],
+                };
+          const result = { ...OK_RESULT, text: JSON.stringify(answer) };
+          if (kind === "planning") {
+            if (live.epic!.currentWave === 0) planned++;
+            expect(await submit!(result.text, [])).toBeNull();
+          }
+          f.workflows.runner.finishStep(live, step, result);
+          return { result, step, report: null };
+        }
+        if (name.startsWith("repair-") && ++repairs === 1) {
+          writeFileSync(join(cwd, "draft.txt"), "unreported work");
+          mkdirSync(join(cwd, "node_modules"));
+          writeFileSync(join(cwd, "node_modules/cache"), "ignored");
+          const report = {
+            status: "spec_dispute" as const,
+            summary: "Check scope",
+            dispute: {
+              kind: "contradiction" as const,
+              protectedPath: locked,
+              expected: "Test is locked",
+              observed: "Need a separate fix",
+              proposal: "Keep the test",
+            },
+          };
+          await submit!(JSON.stringify(report), []);
+          f.workflows.runner.finishStep(
+            live,
+            step,
+            OK_RESULT,
+            undefined,
+            report,
+          );
+          return { result: OK_RESULT, step, report };
+        }
+        if (name === "upstream")
+          writeFileSync(join(cwd, locked), "console.log('checked')\n");
+        else if (name === "docs")
+          writeFileSync(join(cwd, "README.md"), "# Updated\n");
+        else if (name === "end") writeFileSync(join(cwd, "end.txt"), "done");
+        else {
+          expect(live.routing.acceptance?.tests).toEqual([locked]);
+          expect(existsSync(join(cwd, "draft.txt"))).toBe(false);
+          writeFileSync(join(cwd, "fixed.txt"), "verified");
+        }
+        const submission = {
+          status: "completed",
+          summary: name,
+          tests: name === "upstream" ? [locked] : [],
+        };
+        expect(await submit!(JSON.stringify(submission), [])).toBeNull();
+        const report = decodeAssignmentReport(submission);
+        f.workflows.runner.finishStep(live, step, OK_RESULT, undefined, report);
+        return { result: OK_RESULT, step, report };
+      };
+      f.workflows.command(runId, f.epoch, {
+        action: "deliver",
+        model: f.version,
+        plan: {
+          goal: "Integrate locked tests",
+          spec: "## Milestones\n- [m1] Work — write test and update docs\n- [m2] Finish — end.txt exists",
+          limits: { maxParallel: 2, maxWaveRetries: 0 },
+        } as unknown as WorkflowPlan,
+      });
+      await f.workflows.join(runId);
+      const view = f.workflows.view(runId);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw Error("missing run");
+      const paused = view.response.run;
+      expect(paused.epic?.activeBreaker?.reason, paused.notice).toBe(
+        "spec-dispute",
+      );
+      const { worktreeRoot, candidate, checkpointCount } = paused.delivery!;
+      expect(readFileSync(join(worktreeRoot, "draft.txt"), "utf8")).toBe(
+        "unreported work",
+      );
+      expect(
+        readFileSync(join(worktreeRoot, "node_modules/cache"), "utf8"),
+      ).toBe("ignored");
+      const request = {
+        action: "resume" as const,
+        runId,
+        breakerId: paused.epic!.activeBreaker!.id,
+        decision: "resume" as const,
+        note: "Keep upstream test unchanged",
+      };
+      const ref = `refs/cadence/runs/${runId}/checkpoints/${checkpointCount}`;
+      f.git("update-ref", ref, "HEAD", candidate!);
+      expect(() =>
+        f.workflows.command(randomUUID(), f.epoch, request),
+      ).toThrow();
+      expect(readEpicLedger(f.workflows.store, runId)?.activeBreaker?.id).toBe(
+        request.breakerId,
+      );
+      f.git("update-ref", ref, candidate!, "HEAD");
+      writeFileSync(join(f.root, "moved.txt"), "other commit");
+      f.git("add", "moved.txt");
+      f.git("commit", "-qm", "advance target");
+      f.workflows.command(randomUUID(), f.epoch, request);
+      await f.workflows.join(runId);
+      const done = f.workflows.view(runId);
+      if (done.kind !== "workflow" || done.response.type !== "run")
+        throw Error("missing result");
+      const result = done.response.run;
+      expect(result.status, result.notice).toBe("completed");
+      expect(planned).toBe(1);
+      expect(repairs).toBe(2);
+      expect(
+        result.steps
+          .slice(paused.steps.length)
+          .some(
+            (s) => s.id.startsWith("integrated-") && s.status === "completed",
+          ),
+      ).toBe(true);
+      expect(f.git("show", "HEAD:moved.txt")).toBe("other commit");
+      expect(f.git("show", `HEAD:${locked}`)).toBe("console.log('checked')");
+      expect(f.git("show", "HEAD:fixed.txt")).toBe("verified");
+      expect(existsSync(join(f.root, "draft.txt"))).toBe(false);
+    } finally {
+      f.close();
+    }
+  }, 15000);
 
   it("Scenario 7: pauses on retry exhaustion in Wave 1 and resumes in-place to finish remaining waves without re-running Wave 0", async () => {
     const f = createEpicRepoFixture({
