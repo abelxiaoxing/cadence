@@ -99,7 +99,7 @@ Either one uses the running reply's directory and model, carries no images, and 
 A queued message that is still waiting can be withdrawn; a steer is in the model's queue as soon as it is accepted.
 If the reply fails, is stopped or the service restarts first, a waiting message is not delivered and nothing sends it later: the conversation says which messages were left, and you send one again if you still want it.
 Stopping the reply stops all of it, including what was sent into it.
-In the browser, type while the reply runs: **Enter** steers, **Alt+Enter** queues, and the two buttons beside Stop do the same.
+In the browser, press **Ctrl+Enter** (**⌘Enter** on macOS) to send and **Enter** for a new line; while a reply runs, **Ctrl+Enter** (**⌘Enter**) steers, **Alt+Enter** queues, and the two buttons beside Stop do the same.
 While the `@` file list is open, **Enter** inserts the highlighted path and never sends a message, even when the list is empty or loading.
 **Esc** closes the list; **Shift+Enter** adds a line break.
 Waiting messages are listed under the conversation with a control to withdraw each one, or to withdraw it and put its text back into the message box; a message left undelivered offers its text back the same way.

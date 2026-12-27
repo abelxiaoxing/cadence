@@ -2146,6 +2146,7 @@ it("a starting turn is navigable, accepts only in-reply input, and Stop names th
     )[0];
     textarea.props.onKeyDown({
       key: "Enter",
+      ctrlKey: mode === "steer",
       altKey: mode === "queue",
       nativeEvent: {},
       preventDefault() {},

@@ -3,6 +3,7 @@
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
 import type { ModelAvailability } from "../../../client/use-model-catalog";
 import type { Translator } from "../../../i18n/locale";
+import { formatShortcutHint } from "../../ui/keyboard";
 
 export interface WaitingAndImageLock {
   waitingReason?: string;
@@ -221,7 +222,10 @@ export function deriveComposerState({
 
   const composerHint =
     liveRun && canInput && !inputBlock && shownDraft.trim()
-      ? t("Enter to steer · Alt+Enter to queue")
+      ? t("{steerKeys} to steer · {queueKeys} to queue", {
+          steerKeys: formatShortcutHint("Mod+Enter"),
+          queueKeys: formatShortcutHint("Alt+Enter"),
+        })
       : "";
 
   const canSendButton =

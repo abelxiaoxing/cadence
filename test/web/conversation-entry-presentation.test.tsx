@@ -898,7 +898,13 @@ it.each(["steer", "queue"])(
     const enter = (altKey: boolean) => {
       if (!f.keyDown) throw Error("missing Enter handler");
       const preventDefault = vi.fn();
-      f.keyDown({ key: "Enter", altKey, nativeEvent: {}, preventDefault });
+      f.keyDown({
+        key: "Enter",
+        ctrlKey: !altKey,
+        altKey,
+        nativeEvent: {},
+        preventDefault,
+      });
       expect(preventDefault).toHaveBeenCalledOnce();
     };
     const empty = blocked();
@@ -981,7 +987,7 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   expect(armed.html).toContain('class="mode-toggle on armed"');
   expect(armed.html).toContain('aria-pressed="true"');
   expect(armed.html).toContain('placeholder="描述你的目标…"');
-  expect(armed.html).toContain("Enter 发送 · Shift+Enter 换行");
+  expect(armed.html).toContain("Ctrl+Enter 发送 · Enter 换行");
   expect(armed.html).not.toContain("mode-pending");
   // Clicking again cancels cleanly without sending.
   armed.input.cadence.onClick();

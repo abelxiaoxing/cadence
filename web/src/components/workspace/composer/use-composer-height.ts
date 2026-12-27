@@ -55,11 +55,6 @@ const isMobileViewport = () =>
   window.innerWidth > 0 &&
   window.innerWidth <= DRAWER_BREAKPOINT;
 
-export const isTouchOnlyKeyboard = () =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(pointer: coarse) and (hover: none)").matches;
-
 const viewportHeight = () => {
   if (typeof window === "undefined") return 0;
   const vv = window.visualViewport?.height;

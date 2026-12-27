@@ -146,7 +146,8 @@ export const zh = {
     "下次发送时进入 Cadence，直到你主动退出。",
   "Describe your goal…": "描述你的目标…",
   "What would you like to do?": "你想做什么？",
-  "Enter to send · Shift+Enter for a new line": "Enter 发送 · Shift+Enter 换行",
+  "{keys} to send · Enter for a new line": "{keys} 发送 · Enter 换行",
+  "Send ({keys})": "发送（{keys}）",
   "Conversation content has not been read yet.": "尚未读取到会话内容。",
   "Sending…": "正在发送…",
   "Context {used} / {window} · {percent}%":
@@ -427,11 +428,11 @@ export const zh = {
   "Not delivered.": "未送达。",
   "Put back in the message box": "放回输入框",
   "Queue behind this reply": "排在这条回复之后",
-  "Queue: sent when this reply ends (Alt+Enter)":
-    "排队：这条回复结束后发送（Alt+Enter）",
+  "Queue: sent when this reply ends ({keys})":
+    "排队：这条回复结束后发送（{keys}）",
   "Steer this reply": "插队到这条回复",
-  "Steer: read at the model's next step (Enter)":
-    "插队：模型下一步就会读到（Enter）",
+  "Steer: read at the model's next step ({keys})":
+    "插队：模型下一步就会读到（{keys}）",
   "Conversation turn": "对话轮次",
   You: "你",
   Tool: "工具",
@@ -1148,7 +1149,8 @@ export const zh = {
   "Restore undelivered message first.": "请先放回未送达的消息。",
   "Unavailable; refresh.": "暂不可用，请刷新。",
   "Conversation unavailable.": "无法读取对话。",
-  "Enter to steer · Alt+Enter to queue": "Enter 插队 · Alt+Enter 排队",
+  "{steerKeys} to steer · {queueKeys} to queue":
+    "{steerKeys} 插队 · {queueKeys} 排队",
   Discuss: "讨论",
   "Implement directly": "直接实施",
   "History not readable yet.": "历史暂不可读。",

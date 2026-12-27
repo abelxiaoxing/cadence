@@ -594,6 +594,7 @@ it("the composer is one form: a height handle, the draft, and Send or Stop as th
     /<span class="composer-split"><button type="button" class="composer-queue" aria-label="Queue behind this reply"[^>]*>.*?<\/button><button type="button" class="composer-steer" aria-label="Steer this reply"/,
   );
   expect(offered).toContain("Alt+Enter");
+  expect(offered).toContain("Ctrl+Enter");
   expect(offered).toMatch(/class="danger"[^>]*aria-label="Stop response"/);
   expect(offered).not.toContain('type="submit"');
   // Offered by the service but not for this text (empty, images, a mode change).
@@ -658,55 +659,109 @@ it("keeps a live region ready while idle and announces progress without a visibl
 
 it("touch-only mobile keyboards insert newlines on Enter instead of submitting", () => {
   const onSend = vi.fn();
-  const preventDefault = vi.fn();
-  let onKeyDown: ((e: unknown) => void) | undefined;
+  const onInput = vi.fn();
+  const captureKeyDown = (fields: Partial<ChatComposerProps>) => {
+    let handler: ((e: unknown) => void) | undefined;
+    function Probe() {
+      const form = ChatComposer(props(fields));
+      const field = (
+        form.props.children as readonly {
+          type?: unknown;
+          props?: { onKeyDown?(e: unknown): void };
+        }[]
+      ).find((el) => el && typeof el === "object" && el.type === "textarea");
+      handler = field?.props?.onKeyDown;
+      return form;
+    }
+    renderToStaticMarkup(
+      <LocaleProvider initial="en">
+        <Probe />
+      </LocaleProvider>,
+    );
+    if (!handler) throw new Error("missing textarea");
+    return handler;
+  };
+  const key = (extra: Record<string, unknown> = {}) => ({
+    key: "Enter",
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+    ...extra,
+  });
+
+  // Plain Enter inserts a newline on touch and desktop keyboards alike.
   vi.stubGlobal("window", {
     matchMedia: (query: string) => ({
       matches: query === "(pointer: coarse) and (hover: none)",
     }),
   });
-  function Probe() {
-    const form = ChatComposer(
-      props({ draft: "line 1", canSend: true, onSend }),
-    );
-    const field = (
-      form.props.children as readonly {
-        type?: unknown;
-        props?: { onKeyDown?(e: unknown): void };
-      }[]
-    ).find((el) => el && typeof el === "object" && el.type === "textarea");
-    onKeyDown = field?.props?.onKeyDown;
-    return form;
-  }
-  renderToStaticMarkup(
-    <LocaleProvider initial="en">
-      <Probe />
-    </LocaleProvider>,
-  );
-  if (!onKeyDown) throw new Error("missing textarea");
-  onKeyDown({
-    key: "Enter",
-    shiftKey: false,
-    repeat: false,
-    nativeEvent: { isComposing: false },
-    preventDefault,
+  const idleKeyDown = captureKeyDown({
+    draft: "line 1",
+    canSend: true,
+    onSend,
   });
-  expect(preventDefault).not.toHaveBeenCalled();
+  const touchEnter = key();
+  idleKeyDown(touchEnter);
+  expect(touchEnter.preventDefault).not.toHaveBeenCalled();
   expect(onSend).not.toHaveBeenCalled();
 
-  // Desktop/hardware keyboards still submit on Enter.
   vi.stubGlobal("window", {
     matchMedia: () => ({ matches: false }),
   });
-  onKeyDown({
-    key: "Enter",
-    shiftKey: false,
-    repeat: false,
-    nativeEvent: { isComposing: false },
-    preventDefault,
+  for (const extra of [
+    {},
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true, shiftKey: true },
+    { ctrlKey: true, altKey: true },
+  ]) {
+    const e = key(extra);
+    idleKeyDown(e);
+    expect(e.preventDefault).not.toHaveBeenCalled();
+  }
+  expect(onSend).not.toHaveBeenCalled();
+
+  // Ctrl+Enter and Cmd+Enter submit.
+  const ctrlEnter = key({ ctrlKey: true });
+  idleKeyDown(ctrlEnter);
+  expect(ctrlEnter.preventDefault).toHaveBeenCalledOnce();
+  expect(onSend).toHaveBeenCalledTimes(1);
+
+  const cmdEnter = key({ metaKey: true });
+  idleKeyDown(cmdEnter);
+  expect(cmdEnter.preventDefault).toHaveBeenCalledOnce();
+  expect(onSend).toHaveBeenCalledTimes(2);
+
+  // While a reply runs: plain Enter inserts a newline, Ctrl/Cmd+Enter steers, Alt+Enter queues.
+  const liveKeyDown = captureKeyDown({
+    draft: "follow up",
+    running: true,
+    canStop: true,
+    input: { enabled: true, onInput },
   });
-  expect(preventDefault).toHaveBeenCalledOnce();
-  expect(onSend).toHaveBeenCalledOnce();
+  const livePlainEnter = key();
+  liveKeyDown(livePlainEnter);
+  expect(livePlainEnter.preventDefault).not.toHaveBeenCalled();
+  expect(onInput).not.toHaveBeenCalled();
+
+  const liveCtrlEnter = key({ ctrlKey: true });
+  liveKeyDown(liveCtrlEnter);
+  expect(liveCtrlEnter.preventDefault).toHaveBeenCalledOnce();
+  expect(onInput).toHaveBeenLastCalledWith("steer");
+
+  const liveCmdEnter = key({ metaKey: true });
+  liveKeyDown(liveCmdEnter);
+  expect(liveCmdEnter.preventDefault).toHaveBeenCalledOnce();
+  expect(onInput).toHaveBeenLastCalledWith("steer");
+
+  const liveAltEnter = key({ altKey: true });
+  liveKeyDown(liveAltEnter);
+  expect(liveAltEnter.preventDefault).toHaveBeenCalledOnce();
+  expect(onInput).toHaveBeenLastCalledWith("queue");
 });
 
 it("matches leading slash tokens, rejects out-of-project mention paths, and maps worktree preview paths onto baseCwd", () => {
@@ -794,6 +849,9 @@ it("ignores Enter when keyCode 229 signals an IME commit frame", () => {
   if (!onKeyDown) throw new Error("missing textarea");
   onKeyDown({
     key: "Enter",
+    ctrlKey: true,
+    metaKey: false,
+    altKey: false,
     shiftKey: false,
     repeat: false,
     nativeEvent: { isComposing: false, keyCode: 229 },

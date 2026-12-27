@@ -1841,14 +1841,16 @@ it("chat composition Enter and plain text paste preserve immediate editing and d
       expect(field.style.height).toBe("87px");
       const enter = f.fire(field, "keydown", {
         key: "Enter",
+        ctrlKey: true,
         isComposing: true,
       });
       expect(enter.defaultPrevented).toBe(false);
       expect(f.command).not.toHaveBeenCalled();
       expect(field.value).toBe("你好");
-      // A repeated Enter proves the handler ran without submitting the draft.
+      // A repeated Ctrl+Enter proves the handler ran without submitting the draft.
       const repeated = f.fire(field, "keydown", {
         key: "Enter",
+        ctrlKey: true,
         isComposing: false,
         repeat: true,
       });

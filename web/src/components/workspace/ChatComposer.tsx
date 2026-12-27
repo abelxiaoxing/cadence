@@ -3,7 +3,7 @@
  * recall on Up/Down and the `@` popup. MIT (c) 2026 xing-shuyin.
  * Cadence: the composer holds no message state of its own. The conversation
  * owns the draft, the images and Send; this component only edits the draft,
- * and nothing here sends except the Send control and Enter. The height handle
+ * and nothing here sends except the Send control and Ctrl/Cmd+Enter. The height handle
  * is a keyboard-operable range input, the `@` popup completes a path from the
  * bounded `files` listing one folder at a time, and recalled prompts end with
  * the tab. While a reply runs, the split control beside Stop (pi-web-ui's
@@ -47,7 +47,7 @@ import {
 } from "../../composer/prompt-history";
 import { useT } from "../../i18n/locale";
 import { ModelPicker } from "../actions/ModelPicker";
-import { isComposingEvent } from "../ui/keyboard";
+import { formatShortcutHint, isComposingEvent } from "../ui/keyboard";
 import { CadenceModeButton } from "./CadenceModeButton";
 import { DraftImage } from "./ChatImages";
 import {
@@ -65,7 +65,6 @@ import {
   composerHeightCap,
   composerMinHeight,
   composerMobileHeightCap,
-  isTouchOnlyKeyboard,
   readComposerHeight,
   useComposerHeight,
 } from "./composer/use-composer-height";
@@ -359,25 +358,33 @@ export function ChatComposer({
       return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
-      // Touch virtual keyboards lack Shift+Enter: let Enter insert a newline
-      // while the circular Send control next to the field submits explicitly.
-      if (isTouchOnlyKeyboard()) return;
+      const submitMod = (event.ctrlKey || event.metaKey) && !event.altKey;
+      const queueMod = event.altKey && !event.ctrlKey && !event.metaKey;
+      // Into the running reply: Ctrl/Cmd+Enter steers, Alt+Enter queues behind it.
+      if (running && input) {
+        if (!submitMod && !queueMod) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        if (input.enabled) input.onInput(queueMod ? "queue" : "steer");
+        return;
+      }
+      // Plain Enter inserts a newline; Ctrl/Cmd+Enter sends.
+      if (!submitMod) return;
       event.preventDefault();
       if (event.repeat) return;
-      // Into the running reply: Enter steers, Alt+Enter queues behind it.
-      if (running && input) {
-        if (input.enabled) input.onInput(event.altKey ? "queue" : "steer");
-      } else send();
+      send();
     }
   };
 
+  const sendShortcut = formatShortcutHint("Mod+Enter");
+  const queueShortcut = formatShortcutHint("Alt+Enter");
   const keyboardHint = running
     ? input?.enabled && hint
     : !locked &&
       !mention.open &&
       !slash.open &&
       !composing &&
-      t("Enter to send · Shift+Enter for a new line");
+      t("{keys} to send · Enter for a new line", { keys: sendShortcut });
   const placeholder = compact
     ? t("Continue conversation…")
     : cadence.known && cadence.armed
@@ -702,7 +709,9 @@ export function ChatComposer({
                 type="button"
                 className="composer-queue"
                 aria-label={t("Queue behind this reply")}
-                title={t("Queue: sent when this reply ends (Alt+Enter)")}
+                title={t("Queue: sent when this reply ends ({keys})", {
+                  keys: queueShortcut,
+                })}
                 onClick={() => input.onInput("queue")}
               >
                 <FiList aria-hidden="true" />
@@ -711,7 +720,9 @@ export function ChatComposer({
                 type="button"
                 className="composer-steer"
                 aria-label={t("Steer this reply")}
-                title={t("Steer: read at the model's next step (Enter)")}
+                title={t("Steer: read at the model's next step ({keys})", {
+                  keys: sendShortcut,
+                })}
                 onClick={() => input.onInput("steer")}
               >
                 <FiArrowUp aria-hidden="true" />
@@ -733,7 +744,11 @@ export function ChatComposer({
           ) : (
             <button
               aria-label={t("Send")}
-              title={(!canSend && status) || hint || t("Send")}
+              title={
+                (!canSend && status) ||
+                hint ||
+                t("Send ({keys})", { keys: sendShortcut })
+              }
               aria-description={!canSend ? (status ?? announcement) : undefined}
               onMouseDown={(event) => {
                 if (document.activeElement === inputRef.current)
