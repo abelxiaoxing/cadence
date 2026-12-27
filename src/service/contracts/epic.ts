@@ -129,6 +129,16 @@ export interface EpicLimits {
   maxBudgetUsd?: number;
 }
 
+export const EPIC_LIMIT_BOUNDS = Object.freeze({
+  maxWaves: Object.freeze({ min: 1, max: 32 }),
+  maxParallel: Object.freeze({ min: 1, max: 16 }),
+  maxTaskRetries: Object.freeze({ min: 0, max: 10 }),
+  maxWaveRetries: Object.freeze({ min: 0, max: 10 }),
+  maxScopeViolations: Object.freeze({ min: 0, max: 10 }),
+  maxVerifierRepairs: Object.freeze({ min: 0, max: 10 }),
+  maxBudgetUsd: Object.freeze({ minExclusive: 0, max: 100_000 }),
+});
+
 export const DEFAULT_EPIC_LIMITS: Readonly<EpicLimits> = Object.freeze({
   maxWaves: 8,
   maxParallel: 4,
@@ -456,8 +466,8 @@ function decodeBudgetUsd(v: unknown, positiveOnly: boolean): number {
   if (
     typeof v !== "number" ||
     !Number.isFinite(v) ||
-    (positiveOnly ? v <= 0 : v < 0) ||
-    v > 100_000
+    (positiveOnly ? v <= EPIC_LIMIT_BOUNDS.maxBudgetUsd.minExclusive : v < 0) ||
+    v > EPIC_LIMIT_BOUNDS.maxBudgetUsd.max
   )
     throw new ContractError("invalid");
   return Number(v.toFixed(6));
@@ -553,12 +563,36 @@ export function decodeEpicLimits(v: unknown): EpicLimits {
     ...(has(v, "maxBudgetUsd") ? ["maxBudgetUsd"] : []),
   ]);
   return {
-    maxWaves: integer(o.maxWaves, 1, 32),
-    maxParallel: integer(o.maxParallel, 1, 16),
-    maxTaskRetries: integer(o.maxTaskRetries, 0, 10),
-    maxWaveRetries: integer(o.maxWaveRetries, 0, 10),
-    maxScopeViolations: integer(o.maxScopeViolations, 0, 10),
-    maxVerifierRepairs: integer(o.maxVerifierRepairs, 0, 10),
+    maxWaves: integer(
+      o.maxWaves,
+      EPIC_LIMIT_BOUNDS.maxWaves.min,
+      EPIC_LIMIT_BOUNDS.maxWaves.max,
+    ),
+    maxParallel: integer(
+      o.maxParallel,
+      EPIC_LIMIT_BOUNDS.maxParallel.min,
+      EPIC_LIMIT_BOUNDS.maxParallel.max,
+    ),
+    maxTaskRetries: integer(
+      o.maxTaskRetries,
+      EPIC_LIMIT_BOUNDS.maxTaskRetries.min,
+      EPIC_LIMIT_BOUNDS.maxTaskRetries.max,
+    ),
+    maxWaveRetries: integer(
+      o.maxWaveRetries,
+      EPIC_LIMIT_BOUNDS.maxWaveRetries.min,
+      EPIC_LIMIT_BOUNDS.maxWaveRetries.max,
+    ),
+    maxScopeViolations: integer(
+      o.maxScopeViolations,
+      EPIC_LIMIT_BOUNDS.maxScopeViolations.min,
+      EPIC_LIMIT_BOUNDS.maxScopeViolations.max,
+    ),
+    maxVerifierRepairs: integer(
+      o.maxVerifierRepairs,
+      EPIC_LIMIT_BOUNDS.maxVerifierRepairs.min,
+      EPIC_LIMIT_BOUNDS.maxVerifierRepairs.max,
+    ),
     ...(o.maxBudgetUsd === undefined
       ? {}
       : { maxBudgetUsd: decodeBudgetUsd(o.maxBudgetUsd, true) }),
@@ -1120,9 +1154,31 @@ function stripHeadingPrefix(label: string): string {
   return label.trim().replace(HEADING_PREFIX_RE, "").trim();
 }
 
-function clipTitle(value: string, max = 200): string {
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8Length(value: string): number {
+  return UTF8_ENCODER.encode(value).length;
+}
+
+/** Browser-safe UTF-8 byte clipping on code-point boundaries (never splits
+ * multi-byte UTF-8 characters or UTF-16 surrogate pairs). */
+function clipUtf8Bytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !value) return "";
+  if (utf8Length(value) <= maxBytes) return value;
+  let out = "";
+  let used = 0;
+  for (const ch of value) {
+    const size = utf8Length(ch);
+    if (used + size > maxBytes) break;
+    out += ch;
+    used += size;
+  }
+  return out.trimEnd();
+}
+
+function clipTitle(value: string, maxBytes = 200): string {
   const line = value.trim().split(/\r?\n/u)[0]?.trim() ?? "";
-  return line.length <= max ? line : line.slice(0, max).trimEnd();
+  return clipUtf8Bytes(line, maxBytes);
 }
 
 /** Deterministically extract coarse milestones, non-goals, acceptance summary
@@ -1195,7 +1251,10 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
     if (!itemMatch) {
       // Continuation line augments the previous milestone's acceptance text.
       const prev = milestones.at(-1);
-      if (prev && prev.acceptance.length + trimmed.length + 1 <= 2048) {
+      if (
+        prev &&
+        utf8Length(prev.acceptance) + utf8Length(trimmed) + 1 <= 2048
+      ) {
         prev.acceptance = `${prev.acceptance} ${trimmed}`.trim();
       }
       continue;
@@ -1210,7 +1269,7 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
     const rest = (bracketed?.[2] ?? body).trim();
     const split = /^(.+?)\s*(?:—|--|->|=>|\|)\s*(.+)$/u.exec(rest);
     const title = clipTitle(split ? split[1] : rest, 256);
-    const acceptance = (split ? split[2] : rest).trim().slice(0, 2048);
+    const acceptance = clipUtf8Bytes((split ? split[2] : rest).trim(), 2048);
     if (!title) continue;
     milestones.push({
       id: allocId(preferredId),
@@ -1224,7 +1283,7 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     const item = /^(?:[-*+]\s+|\d+[.)]\s+)?(.+)$/u.exec(trimmed)?.[1]?.trim();
-    if (item && nonGoals.length < 32) nonGoals.push(item.slice(0, 1024));
+    if (item && nonGoals.length < 32) nonGoals.push(clipUtf8Bytes(item, 1024));
   }
 
   const acceptance = sections.acceptance.join("\n").trim();
@@ -1258,7 +1317,7 @@ export function buildGoalContract(input: BuildGoalContractInput): GoalContract {
           {
             id: "m1",
             title: clipTitle(goal, 256) || "Deliver goal",
-            acceptance: (parsed.acceptance || goal).slice(0, 2048),
+            acceptance: clipUtf8Bytes(parsed.acceptance || goal, 2048),
           },
         ];
   const nonGoals = input.nonGoals ?? parsed.nonGoals;

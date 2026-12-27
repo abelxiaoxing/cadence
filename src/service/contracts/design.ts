@@ -82,6 +82,7 @@ export interface DesignDraft {
   submitted: boolean;
 }
 const label = (v: unknown) => text(v, 1024, true);
+const DESIGN_SLUG_RE = /^[a-z][a-z0-9-]{0,47}$/u;
 const key = (v: unknown, path = "id") => {
   const s = words(path, v, 48, true);
   if (!/^[a-z][a-z0-9-]*$/u.test(s))
@@ -91,6 +92,89 @@ const key = (v: unknown, path = "id") => {
     );
   return s;
 };
+
+/** Coerce benign model slug variants (`world_risk`, `Claim_And_Reconfirm`) to
+ * canonical kebab-case when unambiguous; leave invalid strings untouched so
+ * strict validation still reports the exact field error. */
+function coerceDesignSlug(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  if (DESIGN_SLUG_RE.test(v)) return v;
+  const coerced = v
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/gu, "-")
+    .replace(/-+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return DESIGN_SLUG_RE.test(coerced) ? coerced : v;
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    [null, Object.prototype].includes(Object.getPrototypeOf(v))
+  );
+}
+
+function isEmptyDesignWhen(v: unknown): boolean {
+  if (v === undefined || v === null || v === "" || v === false) return true;
+  if (!isPlainRecord(v)) return false;
+  const keys = Object.keys(v);
+  if (!keys.length) return true;
+  return (
+    keys.every((k) => k === "question" || k === "option") &&
+    (v.question === undefined || v.question === null || v.question === "") &&
+    (v.option === undefined || v.option === null || v.option === "")
+  );
+}
+
+/** Non-throwing inbound normalizer for `cadence_design` tool calls.
+ * Strips benign optional placeholders (`next: ""/null/false`, empty `when`) and
+ * coerces snake_case/uppercase slugs consistently across question IDs, option
+ * IDs, `recommended`, and `when` references without hiding unknown/retired keys. */
+export function normalizeDesignToolInput(input: unknown): unknown {
+  if (!isPlainRecord(input)) return input;
+  const out: Record<string, unknown> = { ...input };
+  if (
+    Object.hasOwn(out, "next") &&
+    (out.next === undefined ||
+      out.next === null ||
+      out.next === "" ||
+      out.next === false)
+  ) {
+    delete out.next;
+  }
+  if (!Array.isArray(out.questions)) return out;
+  out.questions = out.questions.map((raw) => {
+    if (!isPlainRecord(raw)) return raw;
+    const q: Record<string, unknown> = { ...raw };
+    if (Object.hasOwn(q, "id")) q.id = coerceDesignSlug(q.id);
+    if (Object.hasOwn(q, "recommended"))
+      q.recommended = coerceDesignSlug(q.recommended);
+    if (Array.isArray(q.options)) {
+      q.options = q.options.map((rawOpt) => {
+        if (!isPlainRecord(rawOpt)) return rawOpt;
+        const o: Record<string, unknown> = { ...rawOpt };
+        if (Object.hasOwn(o, "id")) o.id = coerceDesignSlug(o.id);
+        return o;
+      });
+    }
+    if (Object.hasOwn(q, "when")) {
+      if (isEmptyDesignWhen(q.when)) {
+        delete q.when;
+      } else if (isPlainRecord(q.when)) {
+        const w: Record<string, unknown> = { ...q.when };
+        if (Object.hasOwn(w, "question"))
+          w.question = coerceDesignSlug(w.question);
+        if (Object.hasOwn(w, "option")) w.option = coerceDesignSlug(w.option);
+        q.when = w;
+      }
+    }
+    return q;
+  });
+  return out;
+}
 const retiredEffect =
   "cadence_design only asks questions; omit this field and use cadence_deliver after the user submits choices";
 function designQuestions(
@@ -400,9 +484,10 @@ export function newDesign(
   at?: number,
   investigations?: readonly string[],
 ): DesignDraft {
-  if (Object.hasOwn(input ?? {}, "agreement"))
+  const normalized = normalizeDesignToolInput(input);
+  if (Object.hasOwn(normalized ?? {}, "agreement"))
     issue("agreement", retiredEffect);
-  const { questions, next } = designQuestions(input, "tool");
+  const { questions, next } = designQuestions(normalized, "tool");
   const retained =
     previous?.answers.filter((a) => {
       const before = previous.questions.find((q) => q.id === a.question);

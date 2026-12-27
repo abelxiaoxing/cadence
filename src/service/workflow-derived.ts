@@ -160,7 +160,24 @@ export function projectChecks(
         "invalid",
         `${PROJECT_CONFIG}: checks conflict with ${check.name}; add a distinct check instead`,
       );
-    if (!same) all.push(check);
+    if (!same) {
+      // Avoid appending a plain string-derived check that merely repeats a
+      // repository-configured check's exact command (which would bypass its
+      // configured scope/tier/timeout/outputAssertions).
+      const isPlainDefault =
+        (check.tier ?? "fast") === "fast" &&
+        check.timeoutMs === undefined &&
+        check.scope === undefined &&
+        !check.exclusive &&
+        check.resourceLock === undefined &&
+        check.outputAssertions === undefined;
+      if (
+        isPlainDefault &&
+        checks.some((c) => c.command.trim() === check.command.trim())
+      )
+        continue;
+      all.push(check);
+    }
   }
   return all;
 }

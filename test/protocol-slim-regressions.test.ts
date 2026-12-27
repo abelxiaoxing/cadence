@@ -34,24 +34,31 @@ import {
   CoordinatorGuard,
   statusToolInput,
   stepToolInput,
+  summarizeCoordinatorFailure,
 } from "../src/coordinator-status.ts";
 import {
   createCoordinatorTools,
+  DESIGN_PARAMETERS,
   deliverParameters,
   KNOWLEDGE_PARAMETERS,
   knowledgeToolInput,
   PLAN_PARAMETERS,
+  preparePlanArguments,
+  prepareResearchArguments,
+  RESEARCH_PARAMETERS,
   STATUS_PARAMETERS,
   STEP_PARAMETERS,
 } from "../src/coordinator-tools.ts";
 import { ContractError } from "../src/service/contracts/core.ts";
 import {
   newDesign,
+  normalizeDesignToolInput,
   reviseDesign,
   submittedChoices,
 } from "../src/service/contracts/design.ts";
 import {
   buildGoalContract,
+  EPIC_LIMIT_BOUNDS,
   EPIC_SCHEMA,
   projectEpicLedger,
 } from "../src/service/contracts/epic.ts";
@@ -59,6 +66,7 @@ import type { WorkbenchResult } from "../src/service/contracts/workbench.ts";
 import {
   clipUnits,
   readStoredPlan,
+  researchInput,
   type WorkflowProposal,
   type WorkflowRun,
   workflowPlanInput,
@@ -1727,5 +1735,254 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
     expect(freshPlan.parallel).toBe(true);
     expect(isMultiWaveEpic(freshPlan)).toBe(true);
     expect(isMultiWaveEpic(freshPlan, multiLedger)).toBe(true);
+  });
+
+  it("absorbs full-field zero placeholders and snake_case design slugs while surfacing exact limits bounds instead of opaque errors", () => {
+    // 1. cadence_design: snake_case/uppercase slugs + empty when/next placeholders
+    const rawDesign = {
+      next: "deliver",
+      questions: [
+        {
+          id: "world_risk",
+          question: "How harsh should world failure penalties be?",
+          options: [
+            {
+              id: "Recoverable",
+              label: "Recoverable",
+              cost: "Lighter tension",
+            },
+            { id: "hard_core", label: "Hardcore", cost: "Permanent loss" },
+          ],
+          recommended: "Recoverable",
+          reason: "Keeps cooperation fun",
+          acceptance: "Death drops stay recoverable",
+          when: { question: "", option: "" },
+        },
+        {
+          id: "realm_rights",
+          question: "Where should direct-realm rewards go?",
+          options: [
+            {
+              id: "claim_and_reconfirm",
+              label: "Claim later and reconfirm",
+              cost: "One extra confirm",
+            },
+            {
+              id: "claim_only",
+              label: "Claim only",
+              cost: "No carryover debt",
+            },
+          ],
+          recommended: "claim_and_reconfirm",
+          reason: "Respects explicit consent",
+          acceptance: "Rewards stay idempotent",
+          when: { question: "world_risk", option: "Recoverable" },
+        },
+      ],
+    };
+    const validatedDesign = validateToolArguments(
+      {
+        name: "cadence_design",
+        description: "",
+        parameters: DESIGN_PARAMETERS,
+      },
+      {
+        type: "toolCall",
+        id: "d1",
+        name: "cadence_design",
+        arguments: JSON.parse(
+          JSON.stringify(normalizeDesignToolInput(rawDesign)),
+        ),
+      },
+    );
+    const draft = newDesign(randomUUID(), validatedDesign);
+    expect(draft.questions.map((q) => q.id)).toEqual([
+      "world-risk",
+      "realm-rights",
+    ]);
+    expect(draft.questions[0].options.map((o) => o.id)).toEqual([
+      "recoverable",
+      "hard-core",
+    ]);
+    expect(draft.questions[0].recommended).toBe("recoverable");
+    expect(draft.questions[0].when).toBeUndefined();
+    expect(draft.questions[1].when).toEqual({
+      question: "world-risk",
+      option: "recoverable",
+    });
+
+    // Slug collisions and genuinely invalid IDs still fail with exact field paths.
+    expect(() =>
+      newDesign(randomUUID(), {
+        questions: [
+          { ...rawDesign.questions[0], id: "world_risk" },
+          { ...rawDesign.questions[0], id: "world-risk" },
+        ],
+      }),
+    ).toThrow(/questions\[1\]\.id:.*distinct/);
+    expect(() =>
+      newDesign(randomUUID(), {
+        questions: [{ ...rawDesign.questions[0], id: "123-bad" }],
+      }),
+    ).toThrow(/questions\[0\]\.id:/);
+
+    // 2. cadence_deliver: zero sentinels on strictly-positive caps (maxBudgetUsd/maxWaves/maxParallel/timeoutMs)
+    const zeroSentinelPlan = validateToolArguments(
+      { name: "cadence_deliver", description: "", parameters: PLAN_PARAMETERS },
+      {
+        type: "toolCall",
+        id: "p1",
+        name: "cadence_deliver",
+        arguments: JSON.parse(
+          JSON.stringify(
+            preparePlanArguments({
+              goal: "Ship multi-wave milestones",
+              spec: "## Milestones\n- [m1] First — ok\n## Acceptance\nPasses.",
+              checks: [{ command: "node -v", timeoutMs: 0 }],
+              delivery: "local-merge",
+              installs: false,
+              limits: {
+                maxWaves: 28,
+                maxParallel: 3,
+                maxTaskRetries: 0,
+                maxWaveRetries: 2,
+                maxBudgetUsd: 0,
+              },
+            }),
+          ),
+        ),
+      },
+    );
+    const planWithZeroBudget = workflowPlanInput(zeroSentinelPlan);
+    expect(planWithZeroBudget.limits).toEqual({
+      maxWaves: 28,
+      maxParallel: 3,
+      maxTaskRetries: 0,
+      maxWaveRetries: 2,
+      maxScopeViolations: 2,
+      maxVerifierRepairs: 2,
+    });
+    expect(planWithZeroBudget.limits?.maxBudgetUsd).toBeUndefined();
+    expect(planWithZeroBudget.checks[0].timeoutMs).toBeUndefined();
+
+    // maxWaves: 0 and maxParallel: 0 strip to defaults without auto-enabling parallel.
+    const zeroDefaults = workflowPlanInput(
+      preparePlanArguments({
+        goal: "Single wave",
+        spec: "## Acceptance\nPasses.",
+        checks: ["node -v"],
+        limits: { maxWaves: 0, maxParallel: 0, maxBudgetUsd: 0 },
+      }),
+    );
+    expect(zeroDefaults.limits).toBeUndefined();
+    expect(zeroDefaults.parallel).toBeUndefined();
+
+    // 3. Out-of-range limits fail with exact subfield + range (never opaque "limits: is not valid").
+    const overBudget = {
+      goal: "Over budget",
+      spec: "## Acceptance\nPasses.",
+      checks: ["node -v"],
+      limits: { maxWaves: 28, maxParallel: 3, maxBudgetUsd: 1_000_000 },
+    };
+    expect(() => preparePlanArguments(overBudget)).toThrow(
+      new RegExp(
+        `limits\\.maxBudgetUsd:.*${EPIC_LIMIT_BOUNDS.maxBudgetUsd.max}`,
+      ),
+    );
+    expect(() => workflowPlanInput(overBudget)).toThrow(
+      new RegExp(
+        `limits\\.maxBudgetUsd:.*${EPIC_LIMIT_BOUNDS.maxBudgetUsd.max}`,
+      ),
+    );
+    expect(() =>
+      workflowPlanInput({ ...overBudget, limits: { maxWaves: 64 } }),
+    ).toThrow(/limits\.maxWaves:.*1 and 32/);
+    expect(() =>
+      workflowPlanInput({ ...overBudget, limits: { maxParallel: 32 } }),
+    ).toThrow(/limits\.maxParallel:.*1 and 16/);
+    expect(
+      summarizeCoordinatorFailure(
+        "cadence_deliver",
+        "Invalid coordinator input: limits.maxBudgetUsd: must be a positive number up to 100000 USD",
+      ),
+    ).toContain("limits.maxBudgetUsd");
+
+    // 4. cadence_research: optional roots null/false/""/[] placeholders are stripped cleanly.
+    for (const roots of [null, false, "", []]) {
+      const prepared = validateToolArguments(
+        {
+          name: "cadence_research",
+          description: "",
+          parameters: RESEARCH_PARAMETERS,
+        },
+        {
+          type: "toolCall",
+          id: "r1",
+          name: "cadence_research",
+          arguments: JSON.parse(
+            JSON.stringify(
+              prepareResearchArguments({
+                goal: "Inspect repo",
+                questions: ["What checks exist?"],
+                roots,
+              }),
+            ),
+          ),
+        },
+      );
+      expect(researchInput(prepared)).toEqual({
+        goal: "Inspect repo",
+        questions: ["What checks exist?"],
+      });
+    }
+    expect(
+      researchInput({
+        goal: "Inspect repo",
+        questions: ["What checks exist?"],
+        roots: null,
+      }),
+    ).toEqual({ goal: "Inspect repo", questions: ["What checks exist?"] });
+
+    // 5. projectChecks deduplicates plain string checks matching a configured command without bypassing integration-only scope.
+    const repo = makeTemp("protocol-slim-project-checks-");
+    mkdirSync(join(repo, ".cadence"), { recursive: true });
+    writeFileSync(
+      join(repo, PROJECT_CONFIG),
+      JSON.stringify({
+        checks: [
+          {
+            name: "godot-rules",
+            command: "bash scripts/test_mp_suite.sh rules",
+            tier: "fast",
+            scope: "worktree",
+            timeoutMs: 120000,
+          },
+          {
+            name: "godot-verify",
+            command: "bash scripts/verify.sh",
+            tier: "heavy",
+            scope: "integration-only",
+            timeoutMs: 180000,
+          },
+        ],
+      }),
+    );
+    const merged = workflowPlanInput(
+      preparePlanArguments({
+        goal: "Deliver slices",
+        spec: "## Acceptance\nAll checks pass.",
+        checks: [
+          "bash scripts/test_mp_suite.sh rules",
+          "bash scripts/verify.sh",
+          "bash scripts/extra.sh",
+        ],
+      }),
+      { projectChecks: (extra) => projectChecks(repo, extra) },
+    );
+    expect(merged.checks.map((c) => [c.name, c.scope ?? "worktree"])).toEqual([
+      ["godot-rules", "worktree"],
+      ["godot-verify", "integration-only"],
+      ["bash-scripts-extra.sh", "worktree"],
+    ]);
   });
 });

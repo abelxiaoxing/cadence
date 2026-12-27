@@ -61,6 +61,11 @@ import { roleForPurpose } from "../src/worker-public.ts";
 import {
   createVerdictTool,
   createWorkerToolkit,
+  prepareReportArguments,
+  prepareRouteArguments,
+  prepareVerdictArguments,
+  REPORT_PARAMETERS,
+  ROUTE_PLAN_PARAMETERS,
   VERDICT_PARAMETERS,
 } from "../src/worker-toolkit.ts";
 import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
@@ -849,4 +854,176 @@ it("parseSpecMarkdown keeps milestone ### subheadings mentioning verification/ac
     ["## Waves — Schedule", "- [m1] Wave 0 — ok"].join("\n"),
   );
   expect(emDash.milestones.map((m) => m.id)).toEqual(["m1"]);
+});
+
+it("clips multi-byte CJK milestones, acceptance, and non-goals by UTF-8 bytes so buildGoalContract never throws contract: is too long", () => {
+  const longChineseMilestone =
+    "击退中切图与三条互斥写轨：涵盖网络控制交接、世界蓝图碰撞与战斗终结互斥、完整无头联机回归脚本、断线重连恢复、慢端隔离补齐以及首样本自由移动验证，每波合并前执行受影响网络回归和视觉截图核验并保留完整证据记录。".repeat(
+      2,
+    );
+  const longNonGoal = "禁止绕过房主权威裁决或跳过完整联机回归门禁。".repeat(40);
+  const spec = [
+    "## Milestones",
+    ...Array.from(
+      { length: 28 },
+      (_, i) =>
+        `- W${String(i + 1).padStart(2, "0")} · ${longChineseMilestone}`,
+    ),
+    "## Non-Goals",
+    `- ${longNonGoal}`,
+    "## Acceptance",
+    "全部 28 波次通过无头规则测试与完整门禁。",
+  ].join("\n");
+
+  const contract = buildGoalContract({
+    goal: "完整交付全部 28 个中文里程碑",
+    spec,
+    delivery: "local-merge",
+    limits: { maxWaves: 28, maxParallel: 3 },
+  });
+  expect(contract.milestones).toHaveLength(28);
+  for (const milestone of contract.milestones) {
+    expect(Buffer.byteLength(milestone.title, "utf8")).toBeLessThanOrEqual(256);
+    expect(Buffer.byteLength(milestone.acceptance, "utf8")).toBeLessThanOrEqual(
+      2048,
+    );
+    expect(milestone.title).not.toContain("\uFFFD");
+    expect(milestone.acceptance).not.toContain("\uFFFD");
+  }
+  expect(Buffer.byteLength(contract.nonGoals[0], "utf8")).toBeLessThanOrEqual(
+    1024,
+  );
+  expect(decodeGoalContract(contract)).toEqual(contract);
+});
+
+it("normalizes full-field worker submission placeholders and snake_case task IDs on cadence_route, cadence_report, and cadence_verdict", () => {
+  const preparedRoute = validateToolArguments(
+    {
+      name: "cadence_route",
+      description: "",
+      parameters: ROUTE_PLAN_PARAMETERS,
+    },
+    {
+      type: "toolCall",
+      id: "route-1",
+      name: "cadence_route",
+      arguments: JSON.parse(
+        JSON.stringify(
+          prepareRouteArguments({
+            action: "plan",
+            reason: "",
+            waveIndex: 0,
+            milestones: [],
+            hotspots: [],
+            protectedTestPaths: [],
+            tasks: [
+              {
+                id: "wave1_core",
+                title: "Core",
+                instructions: "Build core",
+                writes: ["src/core.ts"],
+                after: null,
+                stage: 0,
+                writeScope: { allow: ["src/core.ts"], denyHotspots: [] },
+                denyHotspots: [],
+                acceptance: {
+                  redBaseline: { description: "", command: "" },
+                  greenCriteria: {
+                    description: "Core passes",
+                    command: "",
+                    outputAssertions: { mustMatch: [], mustNotMatch: [] },
+                  },
+                  protectedTestPaths: [],
+                },
+                protectedTestPaths: [],
+              },
+              {
+                id: "Wave1_Integration",
+                title: "Integrate",
+                instructions: "Wire core",
+                writes: ["src/index.ts"],
+                after: ["wave1_core"],
+                stage: 2,
+              },
+            ],
+          }),
+        ),
+      ),
+    },
+  );
+  const decodedRoute = decodeRoutePlan(JSON.stringify(preparedRoute));
+  expect(decodedRoute.tasks.map((t) => t.id)).toEqual([
+    "wave1-core",
+    "wave1-integration",
+  ]);
+  expect(decodedRoute.tasks[1].after).toEqual(["wave1-core"]);
+  expect(decodedRoute.tasks[0].writeScope).toEqual({ allow: ["src/core.ts"] });
+  expect(decodedRoute.tasks[0].acceptance).toEqual({
+    greenCriteria: { description: "Core passes" },
+  });
+
+  const preparedReport = validateToolArguments(
+    { name: "cadence_report", description: "", parameters: REPORT_PARAMETERS },
+    {
+      type: "toolCall",
+      id: "rep-1",
+      name: "cadence_report",
+      arguments: JSON.parse(
+        JSON.stringify(
+          prepareReportArguments({
+            status: "completed",
+            summary: "All tests pass",
+            tests: [],
+            dispute: {
+              kind: "",
+              protectedPath: "",
+              expected: "",
+              observed: "",
+              proposal: "",
+            },
+          }),
+        ),
+      ),
+    },
+  );
+  expect(decodeAssignmentReport(preparedReport)).toEqual({
+    status: "completed",
+    summary: "All tests pass",
+  });
+
+  const preparedVerdict = validateToolArguments(
+    {
+      name: "cadence_verdict",
+      description: "",
+      parameters: VERDICT_PARAMETERS,
+    },
+    {
+      type: "toolCall",
+      id: "ver-1",
+      name: "cadence_verdict",
+      arguments: JSON.parse(
+        JSON.stringify(
+          prepareVerdictArguments({
+            verdict: "approved",
+            summary: "Clean diff",
+            contractDrift: "",
+            checkedCommands: [],
+            findings: [
+              {
+                severity: "minor",
+                path: "",
+                detail: "Nit only",
+                acceptanceRef: "",
+              },
+            ],
+          }),
+        ),
+      ),
+    },
+  );
+  expect(decodeVerifierVerdict(preparedVerdict)).toEqual({
+    verdict: "approved",
+    summary: "Clean diff",
+    findings: [{ severity: "minor", detail: "Nit only" }],
+  });
 });

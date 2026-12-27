@@ -1,6 +1,7 @@
 /** Model-only conveniences. No defaults from this file apply to executable plans. */
 import { createHash } from "node:crypto";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { EPIC_LIMIT_BOUNDS } from "./service/contracts/epic.ts";
 import { canonicalJson, closed, decodeId, LIMITS } from "./worker-public.ts";
 import { sanitizeText } from "./worker-redaction.ts";
 
@@ -169,6 +170,19 @@ function correction(field: string) {
   if (field === "offset" || field === "digest")
     return "omit offset/digest; use cadence_step with 1-based page";
   if (field === "page") return "use a 1-based positive integer";
+  if (field === "limits.maxBudgetUsd")
+    return `use a positive number up to ${EPIC_LIMIT_BOUNDS.maxBudgetUsd.max} USD, or omit/0 for no cap`;
+  if (field === "limits.maxWaves")
+    return `use an integer between ${EPIC_LIMIT_BOUNDS.maxWaves.min} and ${EPIC_LIMIT_BOUNDS.maxWaves.max}`;
+  if (field === "limits.maxParallel")
+    return `use an integer between ${EPIC_LIMIT_BOUNDS.maxParallel.min} and ${EPIC_LIMIT_BOUNDS.maxParallel.max}`;
+  if (
+    field === "limits.maxTaskRetries" ||
+    field === "limits.maxWaveRetries" ||
+    field === "limits.maxScopeViolations" ||
+    field === "limits.maxVerifierRepairs"
+  )
+    return "use an integer between 0 and 10";
   return "invalid input";
 }
 

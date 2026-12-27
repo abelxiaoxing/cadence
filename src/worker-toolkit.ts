@@ -363,29 +363,66 @@ export const REPORT_PARAMETERS = Type.Object(
   { additionalProperties: false },
 );
 
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    [null, Object.prototype].includes(Object.getPrototypeOf(v))
+  );
+}
+
+function isEmptyPlaceholderValue(v: unknown): boolean {
+  return (
+    v === undefined ||
+    v === null ||
+    v === "" ||
+    (Array.isArray(v) && v.length === 0)
+  );
+}
+
+function isAllEmptyRecord(v: unknown): boolean {
+  if (!isPlainRecord(v)) return false;
+  const values = Object.values(v);
+  return (
+    values.length === 0 ||
+    values.every((item) => item === undefined || item === null || item === "")
+  );
+}
+
+const ROUTE_TASK_ID_RE = /^[a-z][a-z0-9-]{0,47}$/u;
+function coerceRouteTaskId(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  if (ROUTE_TASK_ID_RE.test(v)) return v;
+  const coerced = v
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/gu, "-")
+    .replace(/-+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return ROUTE_TASK_ID_RE.test(coerced) ? coerced : v;
+}
+
 export function prepareReportArguments(input: unknown): unknown {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
-  const report = { ...input } as Record<string, unknown>;
-  if (
-    "tests" in report &&
-    (report.tests == null ||
-      (Array.isArray(report.tests) && !report.tests.length))
-  ) {
+  if (!isPlainRecord(input)) return input;
+  const report: Record<string, unknown> = { ...input };
+  if ("tests" in report && isEmptyPlaceholderValue(report.tests)) {
     delete report.tests;
   }
-  if ("dispute" in report && report.dispute == null) {
-    delete report.dispute;
-  } else if (
-    report.dispute &&
-    typeof report.dispute === "object" &&
-    !Array.isArray(report.dispute) &&
-    (report.dispute as { protectedPath?: unknown }).protectedPath == null
-  ) {
-    const { protectedPath: _omitted, ...rest } = report.dispute as Record<
-      string,
-      unknown
-    >;
-    report.dispute = rest;
+  if ("dispute" in report) {
+    if (
+      report.dispute == null ||
+      report.dispute === "" ||
+      (report.status !== "spec_dispute" && isAllEmptyRecord(report.dispute))
+    ) {
+      delete report.dispute;
+    } else if (isPlainRecord(report.dispute)) {
+      const dispute: Record<string, unknown> = { ...report.dispute };
+      if (dispute.protectedPath == null || dispute.protectedPath === "") {
+        delete dispute.protectedPath;
+      }
+      report.dispute = dispute;
+    }
   }
   return report;
 }
@@ -441,21 +478,64 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
   { additionalProperties: false },
 );
 
+function cleanRouteOutputAssertions(v: unknown): unknown {
+  if (isEmptyPlaceholderValue(v) || isAllEmptyRecord(v)) return undefined;
+  if (!isPlainRecord(v)) return v;
+  const out: Record<string, unknown> = { ...v };
+  for (const key of ["mustMatch", "mustNotMatch"] as const) {
+    if (Object.hasOwn(out, key) && isEmptyPlaceholderValue(out[key]))
+      delete out[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function cleanRouteAcceptance(v: unknown): unknown {
+  if (isEmptyPlaceholderValue(v) || isAllEmptyRecord(v)) return undefined;
+  if (!isPlainRecord(v)) return v;
+  const out: Record<string, unknown> = { ...v };
+  if (
+    Object.hasOwn(out, "protectedTestPaths") &&
+    isEmptyPlaceholderValue(out.protectedTestPaths)
+  )
+    delete out.protectedTestPaths;
+  if (Object.hasOwn(out, "redBaseline")) {
+    if (
+      isEmptyPlaceholderValue(out.redBaseline) ||
+      isAllEmptyRecord(out.redBaseline)
+    ) {
+      delete out.redBaseline;
+    } else if (isPlainRecord(out.redBaseline)) {
+      const rb: Record<string, unknown> = { ...out.redBaseline };
+      if (rb.command == null || rb.command === "") delete rb.command;
+      if (rb.observed == null || rb.observed === "") delete rb.observed;
+      out.redBaseline = rb;
+    }
+  }
+  if (isPlainRecord(out.greenCriteria)) {
+    const gc: Record<string, unknown> = { ...out.greenCriteria };
+    if (gc.command == null || gc.command === "") delete gc.command;
+    if (Object.hasOwn(gc, "outputAssertions")) {
+      const cleaned = cleanRouteOutputAssertions(gc.outputAssertions);
+      if (cleaned === undefined) delete gc.outputAssertions;
+      else gc.outputAssertions = cleaned;
+    }
+    out.greenCriteria = gc;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function prepareRouteArguments(input: unknown) {
-  if (!input || typeof input !== "object") return input;
-  const plan = { ...input } as Record<string, unknown>;
+  if (!isPlainRecord(input)) return input;
+  const plan: Record<string, unknown> = { ...input };
   if (plan.reason == null || plan.reason === "") delete plan.reason;
-  if (plan.action == null) delete plan.action;
-  for (const key of [
-    "waveIndex",
-    "milestones",
-    "hotspots",
-    "protectedTestPaths",
-  ]) {
-    if (plan[key] == null) delete plan[key];
+  if (plan.action == null || plan.action === "") delete plan.action;
+  if (plan.waveIndex == null || plan.waveIndex === "") delete plan.waveIndex;
+  for (const key of ["milestones", "hotspots", "protectedTestPaths"]) {
+    if (isEmptyPlaceholderValue(plan[key])) delete plan[key];
   }
   if (
     plan.tasks == null ||
+    plan.tasks === "" ||
     (plan.action === "blocked" &&
       Array.isArray(plan.tasks) &&
       !plan.tasks.length)
@@ -463,17 +543,36 @@ export function prepareRouteArguments(input: unknown) {
     delete plan.tasks;
   if (Array.isArray(plan.tasks))
     plan.tasks = plan.tasks.map((t) => {
-      if (!t || typeof t !== "object" || Array.isArray(t)) return t;
-      const task = { ...t } as Record<string, unknown>;
-      if (task.after === null) task.after = [];
-      for (const key of [
-        "stage",
-        "writeScope",
-        "denyHotspots",
-        "acceptance",
-        "protectedTestPaths",
-      ]) {
-        if (task[key] == null) delete task[key];
+      if (!isPlainRecord(t)) return t;
+      const task: Record<string, unknown> = { ...t };
+      if (Object.hasOwn(task, "id")) task.id = coerceRouteTaskId(task.id);
+      if (task.after === null || task.after === "") task.after = [];
+      else if (Array.isArray(task.after))
+        task.after = task.after.map(coerceRouteTaskId);
+      if (task.stage == null || task.stage === "") delete task.stage;
+      for (const key of ["denyHotspots", "protectedTestPaths"]) {
+        if (isEmptyPlaceholderValue(task[key])) delete task[key];
+      }
+      if (Object.hasOwn(task, "writeScope")) {
+        if (
+          isEmptyPlaceholderValue(task.writeScope) ||
+          isAllEmptyRecord(task.writeScope)
+        ) {
+          delete task.writeScope;
+        } else if (isPlainRecord(task.writeScope)) {
+          const ws: Record<string, unknown> = { ...task.writeScope };
+          if (
+            Object.hasOwn(ws, "denyHotspots") &&
+            isEmptyPlaceholderValue(ws.denyHotspots)
+          )
+            delete ws.denyHotspots;
+          task.writeScope = ws;
+        }
+      }
+      if (Object.hasOwn(task, "acceptance")) {
+        const cleaned = cleanRouteAcceptance(task.acceptance);
+        if (cleaned === undefined) delete task.acceptance;
+        else task.acceptance = cleaned;
       }
       return task;
     });
@@ -535,17 +634,18 @@ export const VERDICT_PARAMETERS = Type.Object(
 );
 
 export function prepareVerdictArguments(input: unknown): unknown {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
-  const verdict = { ...input } as Record<string, unknown>;
+  if (!isPlainRecord(input)) return input;
+  const verdict: Record<string, unknown> = { ...input };
   if (verdict.contractDrift == null || verdict.contractDrift === "")
     delete verdict.contractDrift;
-  if (verdict.checkedCommands == null) delete verdict.checkedCommands;
-  if (verdict.findings == null) verdict.findings = [];
+  if (isEmptyPlaceholderValue(verdict.checkedCommands))
+    delete verdict.checkedCommands;
+  if (verdict.findings == null || verdict.findings === "")
+    verdict.findings = [];
   if (Array.isArray(verdict.findings)) {
     verdict.findings = verdict.findings.map((entry) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry))
-        return entry;
-      const f = { ...entry } as Record<string, unknown>;
+      if (!isPlainRecord(entry)) return entry;
+      const f: Record<string, unknown> = { ...entry };
       if (f.path == null || f.path === "") delete f.path;
       if (f.acceptanceRef == null || f.acceptanceRef === "")
         delete f.acceptanceRef;

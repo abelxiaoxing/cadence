@@ -6,25 +6,25 @@ import {
   type DesignDraft,
   submittedChoices,
 } from "./service/contracts/design.ts";
-import type { SubmittedDesignSnapshot } from "./service/contracts/epic.ts";
+import {
+  EPIC_LIMIT_BOUNDS,
+  type SubmittedDesignSnapshot,
+} from "./service/contracts/epic.ts";
 
 const MAX_JSON_PARSE_CHARS = 256 * 1024;
-const ALLOWED_LIMIT_KEYS = new Set([
+const INTEGER_LIMIT_KEYS = [
   "maxWaves",
   "maxParallel",
   "maxTaskRetries",
   "maxWaveRetries",
   "maxScopeViolations",
   "maxVerifierRepairs",
+] as const;
+type IntegerLimitKey = (typeof INTEGER_LIMIT_KEYS)[number];
+const INTEGER_LIMIT_KEY_SET = new Set<string>(INTEGER_LIMIT_KEYS);
+const ALLOWED_LIMIT_KEYS = new Set<string>([
+  ...INTEGER_LIMIT_KEYS,
   "maxBudgetUsd",
-]);
-const INTEGER_LIMIT_KEYS = new Set([
-  "maxWaves",
-  "maxParallel",
-  "maxTaskRetries",
-  "maxWaveRetries",
-  "maxScopeViolations",
-  "maxVerifierRepairs",
 ]);
 const ALLOWED_CHECK_KEYS = new Set([
   "name",
@@ -266,7 +266,7 @@ function normalizeCheckRow(
     const name = unwrapQuotedString(raw.name);
     if (name !== "") out.name = name;
   }
-  if (!isEmptyPlaceholder(raw.timeoutMs)) {
+  if (!isEmptyPlaceholder(raw.timeoutMs) && raw.timeoutMs !== 0) {
     if (
       typeof raw.timeoutMs !== "number" ||
       !Number.isSafeInteger(raw.timeoutMs)
@@ -359,13 +359,33 @@ function normalizeLimits(v: unknown): Record<string, number> | undefined {
     if (!ALLOWED_LIMIT_KEYS.has(key))
       fail(`limits.${key.slice(0, 64)}`, "unknown field; omit it");
     if (isEmptyPlaceholder(rawVal)) continue;
-    if (INTEGER_LIMIT_KEYS.has(key)) {
-      if (typeof rawVal !== "number" || !Number.isSafeInteger(rawVal))
-        fail(`limits.${key}`, "must be an integer");
+    if (INTEGER_LIMIT_KEY_SET.has(key)) {
+      const { min, max } = EPIC_LIMIT_BOUNDS[key as IntegerLimitKey];
+      // Strictly positive optional bounds (`min >= 1`) treat `0` as an unset
+      // zero-value sentinel emitted by full-field models; 0-valid caps keep 0.
+      if (min > 0 && rawVal === 0) continue;
+      if (
+        typeof rawVal !== "number" ||
+        !Number.isSafeInteger(rawVal) ||
+        rawVal < min ||
+        rawVal > max
+      )
+        fail(`limits.${key}`, `must be an integer between ${min} and ${max}`);
       out[key] = rawVal;
     } else {
-      if (typeof rawVal !== "number" || !Number.isFinite(rawVal) || rawVal <= 0)
-        fail(`limits.${key}`, "must be a positive number");
+      // Optional positive budget cap: `0` means no budget cap (unset sentinel).
+      if (rawVal === 0) continue;
+      const { minExclusive, max } = EPIC_LIMIT_BOUNDS.maxBudgetUsd;
+      if (
+        typeof rawVal !== "number" ||
+        !Number.isFinite(rawVal) ||
+        rawVal <= minExclusive ||
+        rawVal > max
+      )
+        fail(
+          `limits.${key}`,
+          `must be a positive number up to ${max} USD, or omit (or use 0/null) for no budget cap`,
+        );
       out[key] = rawVal;
     }
   }
@@ -580,7 +600,7 @@ export function normalizeDeliverArguments(
           command: row.command,
           placement,
         };
-        if (!isEmptyPlaceholder(row.timeoutMs)) {
+        if (!isEmptyPlaceholder(row.timeoutMs) && row.timeoutMs !== 0) {
           if (
             typeof row.timeoutMs !== "number" ||
             !Number.isSafeInteger(row.timeoutMs)
@@ -608,7 +628,7 @@ export function normalizeDeliverArguments(
         name: typeof row.name === "string" ? row.name : "",
         command: row.command,
       };
-      if (!isEmptyPlaceholder(row.timeoutMs)) {
+      if (!isEmptyPlaceholder(row.timeoutMs) && row.timeoutMs !== 0) {
         if (
           typeof row.timeoutMs !== "number" ||
           !Number.isSafeInteger(row.timeoutMs)

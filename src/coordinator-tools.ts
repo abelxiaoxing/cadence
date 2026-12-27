@@ -7,6 +7,8 @@ import {
   statusToolInput,
   stepToolInput,
 } from "./coordinator-status.ts";
+import { normalizeDesignToolInput } from "./service/contracts/design.ts";
+import { EPIC_LIMIT_BOUNDS } from "./service/contracts/epic.ts";
 import { closed, decodeId, knowledgeFields, LIMITS } from "./worker-public.ts";
 
 /** Sampling is an optimization, never required for validation. Only applied to
@@ -95,34 +97,33 @@ const DELIVER_LIMITS = Type.Object(
   {
     maxWaves: Type.Optional(
       Type.Integer({
-        description:
-          "Maximum rolling waves; omit to default to single-wave execution.",
+        description: `Maximum rolling waves (${EPIC_LIMIT_BOUNDS.maxWaves.min}–${EPIC_LIMIT_BOUNDS.maxWaves.max}); omit or use 0 for default.`,
       }),
     ),
     maxParallel: Type.Optional(
       Type.Integer({
-        description: "Maximum parallel worktree assignments within a wave.",
+        description: `Maximum parallel worktree assignments within a wave (${EPIC_LIMIT_BOUNDS.maxParallel.min}–${EPIC_LIMIT_BOUNDS.maxParallel.max}); omit or use 0 for default.`,
       }),
     ),
     maxTaskRetries: Type.Optional(
       Type.Integer({
-        description: "Maximum retries per task assignment.",
+        description: `Maximum retries per task assignment (${EPIC_LIMIT_BOUNDS.maxTaskRetries.min}–${EPIC_LIMIT_BOUNDS.maxTaskRetries.max}).`,
       }),
     ),
     maxWaveRetries: Type.Optional(
       Type.Integer({
-        description: "Maximum retries for a wave.",
+        description: `Maximum retries for a wave (${EPIC_LIMIT_BOUNDS.maxWaveRetries.min}–${EPIC_LIMIT_BOUNDS.maxWaveRetries.max}).`,
       }),
     ),
     maxBudgetUsd: Type.Optional(
       Type.Number({
-        description: "Optional USD budget cap for the run.",
+        description: `Optional USD budget cap (up to ${EPIC_LIMIT_BOUNDS.maxBudgetUsd.max}). Omit or use 0/null for no budget cap.`,
       }),
     ),
   },
   {
     description:
-      "Optional execution bounds (e.g. maxWaves for multi-wave Epics, maxParallel > 1 for parallel worktree delivery). Omit for standard single-wave delivery.",
+      "Optional execution bounds (e.g. maxWaves 1–32 for multi-wave Epics, maxParallel 1–16 for parallel worktree delivery). Omit for standard single-wave delivery.",
   },
 );
 
@@ -215,7 +216,8 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
   questions: Type.Array(
     Type.Object({
       id: Type.String({
-        description: 'Short stable question identifier (e.g. "scope").',
+        description:
+          'Short stable question identifier (lowercase letters, digits, hyphens, e.g. "scope").',
       }),
       question: Type.String({
         description:
@@ -224,7 +226,8 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
       options: Type.Array(
         Type.Object({
           id: Type.String({
-            description: "Short stable option identifier.",
+            description:
+              "Short stable option identifier (lowercase letters, digits, hyphens).",
           }),
           label: Type.String({
             description:
@@ -359,6 +362,33 @@ export function deliverParameters(
 export const PLAN_PARAMETERS: CoordinatorObjectSchema = deliverParameters({
   continuable: false,
 });
+
+/** Non-throwing inbound normalizer for `cadence_research`: strips benign
+ * empty placeholders on optional `roots` (`null`, `""`, `false`, `[]`) before
+ * schema validation while leaving real validation errors to `researchInput`. */
+export function prepareResearchArguments(input: unknown): unknown {
+  if (
+    input === null ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    ![null, Object.prototype].includes(Object.getPrototypeOf(input))
+  )
+    return input;
+  const raw = input as Record<string, unknown>;
+  if (!Object.hasOwn(raw, "roots")) return input;
+  const { roots } = raw;
+  if (
+    roots === undefined ||
+    roots === null ||
+    roots === "" ||
+    roots === false ||
+    (Array.isArray(roots) && roots.length === 0)
+  ) {
+    const { roots: _omitted, ...rest } = raw;
+    return rest;
+  }
+  return input;
+}
 
 /** Normalize inbound `cadence_deliver` arguments before Pi schema validation,
  * preserving semantic and security-boundary refusals. */
@@ -511,12 +541,14 @@ export function createCoordinatorTools(
       description:
         'Publish one batch of unresolved product or design choices (with costs, recommendations, and acceptance). Set next: "discuss" when exploring without implementing yet, or omit / "deliver" to start implementation after the user submits. Skip this tool if there are no material ambiguities. End this turn after publication.',
       parameters: DESIGN_PARAMETERS,
+      prepareArguments: normalizeDesignToolInput,
     },
     {
       name: "cadence_research",
       description:
         "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. Keep batches cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
+      prepareArguments: prepareResearchArguments,
     },
     {
       name: "cadence_deliver",

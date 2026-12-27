@@ -20,11 +20,13 @@ import {
   buildGoalContract,
   CIRCUIT_BREAKER_DECISIONS,
   type CircuitBreakerDecision,
+  DEFAULT_EPIC_LIMITS,
   decodeEpicEntityId,
   decodeEpicLimits,
   decodeEpicProjection,
   decodeGoalContract,
   decodeWorkflowCheckOutputAssertions,
+  EPIC_LIMIT_BOUNDS,
   type EpicLimits,
   type EpicProjection,
   type GoalContract,
@@ -1677,6 +1679,53 @@ function normalizeChecksInput(checks: unknown): unknown {
     };
   });
 }
+const EPIC_INT_LIMIT_KEYS = [
+  "maxWaves",
+  "maxParallel",
+  "maxTaskRetries",
+  "maxWaveRetries",
+  "maxScopeViolations",
+  "maxVerifierRepairs",
+] as const;
+
+/** Validate optional coordinator `limits` overrides with exact subfield names
+ * and bounds, absorbing zero-value placeholders (`0`/`null`) on strictly
+ * positive optional caps (`maxBudgetUsd`, `maxWaves`, `maxParallel`). */
+function decodeEpicLimitsInput(v: unknown): EpicLimits {
+  const o = fields("limits", v, [], [...EPIC_INT_LIMIT_KEYS, "maxBudgetUsd"]);
+  const merged: Record<string, unknown> = { ...DEFAULT_EPIC_LIMITS };
+  for (const key of EPIC_INT_LIMIT_KEYS) {
+    const raw = o[key];
+    if (raw === undefined || raw === null) continue;
+    const { min, max } = EPIC_LIMIT_BOUNDS[key];
+    if (min > 0 && raw === 0) continue;
+    if (
+      typeof raw !== "number" ||
+      !Number.isSafeInteger(raw) ||
+      raw < min ||
+      raw > max
+    )
+      issue(`limits.${key}`, `must be an integer between ${min} and ${max}`);
+    merged[key] = raw;
+  }
+  const budget = o.maxBudgetUsd;
+  if (budget !== undefined && budget !== null && budget !== 0) {
+    const { minExclusive, max } = EPIC_LIMIT_BOUNDS.maxBudgetUsd;
+    if (
+      typeof budget !== "number" ||
+      !Number.isFinite(budget) ||
+      budget <= minExclusive ||
+      budget > max
+    )
+      issue(
+        "limits.maxBudgetUsd",
+        `must be a positive number up to ${max} USD, or omit (or use 0/null) for no budget cap`,
+      );
+    merged.maxBudgetUsd = budget;
+  }
+  return at("limits", () => normalizeEpicLimits(merged));
+}
+
 /** Complete omitted coordinator fields, then validate the same agreement that
  * will be displayed and bound to the user's approval. */
 export function workflowPlanInput(
@@ -1757,7 +1806,7 @@ export function workflowPlanInput(
       : undefined;
   const hasSpec = Object.hasOwn(plan, "spec");
   if (plan.limits !== undefined) {
-    plan.limits = at("limits", () => normalizeEpicLimits(plan.limits));
+    plan.limits = decodeEpicLimitsInput(plan.limits);
   }
   if (hasSpec) {
     const specText = words("spec", plan.spec, 32768, true);
@@ -2002,8 +2051,11 @@ export function researchInput(v: unknown): {
       "questions",
       `has ${questions.length} questions; one investigation takes at most ${WORKFLOW_LIMITS.questions}, so ask the others in a further call`,
     );
+  const rawRoots = given("roots");
   const roots =
-    given("roots") === undefined ? [] : distinct("roots", given("roots"), 4096);
+    rawRoots === undefined || rawRoots === null || rawRoots === false
+      ? []
+      : distinct("roots", rawRoots, 4096);
   if (roots.length > 8)
     issue("roots", `has ${roots.length} directories; at most 8`);
   return {

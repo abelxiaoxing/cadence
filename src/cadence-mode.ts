@@ -50,6 +50,7 @@ import {
   knowledgeToolInput,
   PREFER_STRICT,
   preparePlanArguments,
+  prepareResearchArguments,
   RESEARCH_PARAMETERS,
   STATUS_PARAMETERS,
   STEP_PARAMETERS,
@@ -77,6 +78,7 @@ import {
   decodeDesign,
   designSummary,
   newDesign,
+  normalizeDesignToolInput,
   recommendsDesign,
   reviseDesign,
   selectDesign,
@@ -2229,6 +2231,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     description:
       'Show one editable batch of material product decisions, option costs, recommendations and acceptance. Set next: "discuss" to continue discussing after choices, or omit / "deliver" to start implementation right after submission.',
     parameters: DESIGN_PARAMETERS,
+    prepareArguments: normalizeDesignToolInput,
     async execute(callId, input, signal, _update, ctx) {
       guardCalls.observeCall("cadence_design", input, callId);
       return changingSend(ctx, async (claim) => {
@@ -2278,6 +2281,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     description:
       "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. No code editing or task UI.",
     parameters: RESEARCH_PARAMETERS,
+    prepareArguments: prepareResearchArguments,
     async execute(callId, input, signal, update, ctx) {
       const asked = coordinatorInput("cadence_research", input, () =>
         researchInput(input),
