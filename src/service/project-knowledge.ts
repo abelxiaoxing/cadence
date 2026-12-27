@@ -22,14 +22,16 @@ import {
 import {
   KNOWLEDGE_STORE,
   knowledgeRoutes,
-  knowledgeSection,
   matchKnowledgeRoutes,
+  resolveKnowledgeSections,
   routeLabel,
 } from "./knowledge-store.ts";
 import { safeWorkflowDirectory, safeWorkflowFile } from "./workflow-git.ts";
 
 export const KNOWLEDGE_LIMITS = {
   fileBytes: 64 * 1024,
+  /** Only explicit Markdown heading lookups can scan beyond an excerpt. */
+  sectionScanBytes: 4 * 1024 * 1024,
   candidates: 160,
   entries: 2048,
   terms: 64,
@@ -150,6 +152,7 @@ const markdown = (p: string) =>
 function readSafeTextFile(
   root: string,
   path: string,
+  limit: number = KNOWLEDGE_LIMITS.fileBytes,
 ): { body: string; truncated: boolean } | null {
   let fd: number | undefined;
   try {
@@ -164,9 +167,7 @@ function readSafeTextFile(
     const before = fstatSync(fd);
     if (selected.dev !== before.dev || selected.ino !== before.ino) return null;
     if (!before.isFile() || before.nlink !== 1) return null;
-    const buffer = Buffer.alloc(
-      Math.min(before.size, KNOWLEDGE_LIMITS.fileBytes),
-    );
+    const buffer = Buffer.alloc(Math.min(before.size, limit));
     let bytes = 0;
     while (bytes < buffer.length) {
       const n = readSync(fd, buffer, bytes, buffer.length - bytes, bytes);
@@ -199,9 +200,28 @@ function readSafeTextFile(
 export function readKnowledgeFile(
   root: string,
   path: string,
+  purpose: "excerpt" | "section-scan" = "excerpt",
 ): { body: string; truncated: boolean } | null {
   if (!markdown(path)) return null;
-  return readSafeTextFile(root, path);
+  return readSafeTextFile(
+    root,
+    path,
+    purpose === "section-scan"
+      ? KNOWLEDGE_LIMITS.sectionScanBytes
+      : KNOWLEDGE_LIMITS.fileBytes,
+  );
+}
+export const sectionScanLimit = `section unverified: scan limit of ${KNOWLEDGE_LIMITS.sectionScanBytes} bytes reached`;
+
+/** Keep the old observation budget and truncation notice even for a short
+ * section in a large file. Do not retain the whole scan behind a slice. */
+function sectionExcerpt(text: string, truncated: boolean) {
+  if (!truncated) return { body: text.trimEnd(), truncated };
+  const bytes = Buffer.allocUnsafe(
+    Math.min(KNOWLEDGE_LIMITS.fileBytes, text.length * 3),
+  );
+  const end = bytes.write(text);
+  return { body: bytes.toString("utf8", 0, end).trimEnd(), truncated };
 }
 /** One explicitly named non-binary repository file (Markdown or source), read
  * under workflowBoundary and the per-file byte cap. Used for named agreement
@@ -263,6 +283,15 @@ export function projectKnowledge(
         limit,
       });
   };
+  const table = readKnowledgeFile(root, KNOWLEDGE_STORE.index);
+  const routes = table
+    ? matchKnowledgeRoutes(knowledgeRoutes(table.body).routes, paths)
+    : [];
+  const targets: { target: string; section: string | null }[] = [...routes];
+  for (const reading of named.reads ?? [])
+    if ("path" in reading && reading.section !== undefined)
+      targets.push({ target: reading.path, section: reading.section });
+  const sections = resolveKnowledgeSections(root, targets, sectionExcerpt);
   const document = (
     path: string,
     section: string | null,
@@ -271,30 +300,31 @@ export function projectKnowledge(
     limitOverride?: number,
   ) => {
     const isMarkdown = markdown(path);
-    const file = isMarkdown
-      ? readKnowledgeFile(root, path)
-      : allowSource && section === null
-        ? readSourceKnowledgeFile(root, path)
-        : null;
     const label = section ? `${path}#${section}` : path;
+    const file =
+      section !== null
+        ? sections.get(label)
+        : isMarkdown
+          ? readKnowledgeFile(root, path)
+          : allowSource
+            ? readSourceKnowledgeFile(root, path)
+            : null;
+    if (file === "unverified") {
+      omitted.push(
+        sanitizeText(label, secrets) === label
+          ? `${label}: ${sectionScanLimit}`
+          : "Protected document path omitted",
+      );
+      return;
+    }
     const limit =
       limitOverride ??
       (isMarkdown
         ? KNOWLEDGE_LIMITS.namedBytes
         : KNOWLEDGE_LIMITS.sourceReadBytes);
     if (!file) return lead(label, reason, null);
-    if (section === null)
-      return lead(label, reason, file.body, file.truncated, true, limit);
-    lead(
-      label,
-      reason,
-      knowledgeSection(file.body, section),
-      file.truncated,
-      true,
-      limit,
-    );
+    lead(label, reason, file.body, file.truncated, true, limit);
   };
-  const table = readKnowledgeFile(root, KNOWLEDGE_STORE.index);
   if (table)
     lead(
       KNOWLEDGE_STORE.index,
@@ -324,25 +354,21 @@ export function projectKnowledge(
       KNOWLEDGE_LIMITS.namedBytes,
     );
   const routed: string[] = [];
-  if (table)
-    for (const route of matchKnowledgeRoutes(
-      knowledgeRoutes(table.body).routes,
-      paths,
-    )) {
-      routed.push(routeLabel(route));
-      document(
-        route.target,
-        route.section,
-        `Routed for ${route.patterns.join(", ")}${route.summary ? `: ${route.summary}` : ""}`,
-        false,
-        // Give the highest-specificity primary route a full topic allowance and
-        // cap secondary/broader routes to sourceBytes so broad directory cards
-        // never crowd out project-wide AGENTS.md instructions.
-        routed.length === 1
-          ? KNOWLEDGE_LIMITS.namedBytes
-          : KNOWLEDGE_LIMITS.sourceBytes,
-      );
-    }
+  for (const route of routes) {
+    routed.push(routeLabel(route));
+    document(
+      route.target,
+      route.section,
+      `Routed for ${route.patterns.join(", ")}${route.summary ? `: ${route.summary}` : ""}`,
+      false,
+      // Give the highest-specificity primary route a full topic allowance and
+      // cap secondary/broader routes to sourceBytes so broad directory cards
+      // never crowd out project-wide AGENTS.md instructions.
+      routed.length === 1
+        ? KNOWLEDGE_LIMITS.namedBytes
+        : KNOWLEDGE_LIMITS.sourceBytes,
+    );
+  }
   for (const reading of namedSourceReads)
     document(
       reading.path,

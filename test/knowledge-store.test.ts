@@ -13,7 +13,11 @@ import {
   matchKnowledgeRoutes,
   readKnowledgeStore,
 } from "../src/service/knowledge-store.ts";
-import { projectKnowledge } from "../src/service/project-knowledge.ts";
+import {
+  KNOWLEDGE_LIMITS,
+  projectKnowledge,
+  readKnowledgeFile,
+} from "../src/service/project-knowledge.ts";
 
 function project(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "knowledge-store-"));
@@ -115,6 +119,64 @@ it("a section is addressed by its heading and ends at the next heading of its le
   expect(knowledgeSection(TOPIC, "Absent")).toBeNull();
   // A heading inside a code fence is not a heading.
   expect(knowledgeSection("# A\n\n```md\n## B\n```\n\ntext\n", "B")).toBeNull();
+});
+
+it("lint and readers resolve real tail headings past a split UTF-8 character and a fenced example", () => {
+  const path = "docs/guide.md";
+  const fence = "~~~md\n";
+  const example = `${fence}${"x".repeat(KNOWLEDGE_LIMITS.fileBytes - fence.length - 1)}界\n## 后续 Rules\nexample only\n## Absent\n~~~\n`;
+  const rules = "## 后续 Rules ###\n真实内容\n### Details\nNested rule.";
+  const { root } = project({
+    [KNOWLEDGE_STORE.index]: [
+      "## Routes",
+      "- `src` -> `docs/guide.md#后续-rules`",
+      "- `src` -> `docs/guide.md#Details`",
+      "- `other` -> `docs/guide.md#Absent`",
+    ].join("\n"),
+    [path]: `${example}${rules}\n## Next\nLast rule.`,
+  });
+  const excerpt = readKnowledgeFile(root, path);
+  expect(excerpt?.truncated).toBe(true);
+  expect(excerpt?.body).not.toMatch(/�|真实内容/u);
+  expect(lintKnowledge(root, [path]).findings).toEqual([
+    expect.objectContaining({
+      kind: "dead-route",
+      detail: "docs/guide.md#Absent does not resolve",
+      blocking: true,
+    }),
+  ]);
+  const ctx = projectKnowledge(root, "", ["src/x.ts"], [], 4096, {
+    reads: [{ path, section: "Next", reason: "Also requested" }],
+  });
+  expect(
+    ctx.sources.filter((s) => s.path.startsWith(path)).map((s) => s.excerpt),
+  ).toEqual(["## Next\nLast rule.", rules, "### Details\nNested rule."]);
+  expect(Buffer.byteLength(ctx.text)).toBeLessThanOrEqual(4096);
+});
+
+it("an incomplete heading at the independent scan limit is unverified, not a match or a dead route", () => {
+  const path = "docs/large.md";
+  const prefix = "## First\nFound early.\n## Body\n";
+  const cut = "\n## Last";
+  const padding =
+    KNOWLEDGE_LIMITS.sectionScanBytes - prefix.length - cut.length;
+  const { root } = project({
+    [KNOWLEDGE_STORE.index]:
+      "## Routes\n- `src` -> `docs/large.md#First`\n- `src` -> `docs/large.md#Last`\n",
+    [path]: `${prefix}${"x".repeat(padding)}${cut} example\n## Last\nBeyond the limit.`,
+  });
+  expect(lintKnowledge(root, [KNOWLEDGE_STORE.index]).findings).toEqual([
+    expect.objectContaining({
+      kind: "unverified-route",
+      detail: expect.stringMatching(/large\.md#Last.*unverified.*limit/u),
+      blocking: true,
+    }),
+  ]);
+  expect(lintKnowledge(root, []).findings[0]?.blocking).toBe(false);
+  const ctx = projectKnowledge(root, "", ["src/x.ts"], []);
+  expect(ctx.text).toContain("Found early.");
+  expect(ctx.sources.some((s) => s.path.endsWith("#Last"))).toBe(false);
+  expect(ctx.omitted.join(" ")).toMatch(/large\.md#Last.*unverified.*limit/u);
 });
 
 it("a topic is read as entries with their section and anchors", () => {

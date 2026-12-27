@@ -1,4 +1,5 @@
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import {
+  KNOWLEDGE_LIMITS,
   projectKnowledge,
   routeTableBrief,
 } from "../src/service/project-knowledge.ts";
@@ -87,6 +89,50 @@ it("labels excerpts and omitted sources, redacts known secrets, and refuses syml
   expect(result.text).toContain("read the file for full context");
   const small = projectKnowledge(root, "search", [], [], 500);
   expect(small.omitted.some((s) => s.includes("load on demand"))).toBe(true);
+});
+
+it("a tail section still observes only one excerpt before ranking and redaction", () => {
+  const { root, put } = fixture();
+  const path = "docs/manual.md";
+  const filler = "界".repeat(Math.ceil(KNOWLEDGE_LIMITS.fileBytes / 3));
+  put(
+    path,
+    `${filler}\n## Rules\nRead fixture-secret carefully.\n${filler}\n### Keyword\nOutside the observation.`,
+  );
+  const ctx = projectKnowledge(root, "keyword", [], ["fixture-secret"], 12000, {
+    reads: [{ path, section: "Rules", reason: "Manual" }],
+  });
+  const source = ctx.sources.find((s) => s.path === `${path}#Rules`);
+  expect(source?.truncated).toBe(true);
+  expect(source?.excerpt).toContain("carefully.");
+  expect(source?.excerpt).not.toMatch(/fixture-secret|Outside|�/u);
+  expect(Buffer.byteLength(source!.excerpt)).toBeLessThanOrEqual(
+    KNOWLEDGE_LIMITS.namedBytes,
+  );
+});
+
+it("explicit section scans reject linked, private and non-text Markdown beyond the excerpt", () => {
+  const { root, put } = fixture();
+  const body = `${"x".repeat(70 * 1024)}\n## Rules\nRestricted content.`;
+  put("docs/target.md", body);
+  symlinkSync(join(root, "docs/target.md"), join(root, "docs/symlink.md"));
+  linkSync(join(root, "docs/target.md"), join(root, "docs/hardlink.md"));
+  put("docs/binary.md", `${body}\0`);
+  put(".cadence/assistant/tasks/private.md", body);
+  const paths = [
+    "docs/symlink.md",
+    "docs/hardlink.md",
+    "docs/binary.md",
+    ".cadence/assistant/tasks/private.md",
+  ];
+  const ctx = projectKnowledge(root, "", [], [], 4096, {
+    reads: paths.map((path) => ({ path, section: "Rules", reason: "Rules" })),
+  });
+  for (const path of paths)
+    expect(ctx.omitted).toContain(
+      `${path}#Rules: absent, unsafe or unreadable`,
+    );
+  expect(ctx.text).not.toContain("Restricted content.");
 });
 
 it("known secrets in document filenames do not leak through manifests or omission notices", () => {

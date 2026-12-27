@@ -19,6 +19,15 @@ Do not duplicate prose that already lives in source constants or user-facing man
 
 Anchors: `src/service/project-knowledge.ts#KNOWLEDGE_LIMITS`, `src/service/knowledge-store.ts#matchKnowledgeRoutes`, `test/knowledge-store.test.ts`, `test/independence.test.ts`
 
+### Heading resolution is independent of excerpts
+
+Lint and named or routed Markdown sections share one heading scan per document, ignoring fenced examples.
+`KNOWLEDGE_LIMITS.sectionScanBytes` bounds that scan, not the excerpt; a partial final line cannot establish a heading.
+If the scan stops before proving absence, report the route as unverified, not missing.
+Both findings block only changes touching the table or its target.
+
+Anchors: `src/service/knowledge-store.ts#resolveKnowledgeSections`, `src/service/project-knowledge.ts#sectionExcerpt`, `test/knowledge-store.test.ts`
+
 ### Route-table-guided context focus
 
 When `.cadence/project.md` exists and at least one routed card, named document or recorded investigation loaded, `projectKnowledge` keeps context focused on the route table, explicit reads, matched routes, `AGENTS.md`, scoped `*/AGENTS.md` and directly written Markdown files instead of speculative directory scans or link-crawled manuals.

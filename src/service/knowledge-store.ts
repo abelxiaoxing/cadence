@@ -7,8 +7,10 @@ import { lstatSync, opendirSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { workflowBoundary, workflowCovers } from "./contracts/workflow.ts";
 import {
+  KNOWLEDGE_LIMITS,
   readKnowledgeFile,
   readSourceKnowledgeFile,
+  sectionScanLimit,
 } from "./project-knowledge.ts";
 import { safeWorkflowDirectory, safeWorkflowFile } from "./workflow-git.ts";
 
@@ -68,6 +70,7 @@ export interface KnowledgeFinding {
   kind:
     | "over-budget"
     | "dead-route"
+    | "unverified-route"
     | "dead-anchor"
     | "unanchored"
     | "duplicate"
@@ -88,28 +91,85 @@ const slug = (text: string) =>
     .replace(/^-|-$/gu, "");
 const fenced = (line: string) => /^\s*(?:```|~~~)/u.test(line);
 
+/** Index only requested first matches. At most six nested sections are open;
+ * the next heading of equal or higher rank closes each one. */
+function sectionRanges(
+  body: string,
+  headings: Iterable<string>,
+  partial: boolean,
+) {
+  const wanted = new Set<string>();
+  for (const heading of headings) wanted.add(slug(heading));
+  type Range = { start: number; end: number; level: number };
+  const found = new Map<string, Range>();
+  const open: Range[] = [];
+  let code = false;
+  for (let start = 0; start < body.length; ) {
+    const newline = body.indexOf("\n", start);
+    // A scan ending in "## Setup" might actually have cut off "## Setup tips".
+    if (newline < 0 && partial) break;
+    const end = newline < 0 ? body.length : newline;
+    const line = body.slice(start, end);
+    if (fenced(line)) code = !code;
+    const match = !code && HEADING.exec(line);
+    if (match) {
+      const level = match[1].length;
+      while (open.length && open[open.length - 1].level >= level)
+        open.pop()!.end = start;
+      if (!wanted.size && !open.length) break;
+      const key = slug(match[2]);
+      if (wanted.delete(key)) {
+        const range = { start, end: body.length, level };
+        found.set(key, range);
+        open.push(range);
+      }
+    }
+    start = end + 1;
+  }
+  return found;
+}
 /** One section of a Markdown body: from the heading named `heading` (by its
  * text or its slug) to the next heading of the same or a higher level. */
 export function knowledgeSection(body: string, heading: string): string | null {
-  const lines = body.split("\n"),
-    wanted = slug(heading);
-  let start = -1,
-    level = 0,
-    code = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (fenced(lines[i])) code = !code;
-    if (code) continue;
-    const match = HEADING.exec(lines[i]);
-    if (!match) continue;
-    if (start < 0) {
-      if (slug(match[2]) === wanted) {
-        start = i;
-        level = match[1].length;
-      }
-    } else if (match[1].length <= level)
-      return lines.slice(start, i).join("\n").trimEnd();
+  const range = sectionRanges(body, [heading], false).get(slug(heading));
+  return range ? body.slice(range.start, range.end).trimEnd() : null;
+}
+
+/** One safe scan per document per observation. Lint only needs presence;
+ * readers keep bounded excerpts, not a cache of multi-megabyte documents. */
+export function resolveKnowledgeSections<T>(
+  root: string,
+  targets: readonly Pick<KnowledgeRoute, "target" | "section">[],
+  select: (text: string, truncated: boolean) => T,
+) {
+  const documents = new Map<string, Set<string>>();
+  for (const { target, section } of targets) {
+    if (section === null) continue;
+    const headings = documents.get(target);
+    if (headings) headings.add(section);
+    else documents.set(target, new Set([section]));
   }
-  return start < 0 ? null : lines.slice(start).join("\n").trimEnd();
+  const results = new Map<string, T | "unverified">();
+  for (const [target, headings] of documents) {
+    const file = readKnowledgeFile(root, target, "section-scan");
+    if (!file) continue;
+    const ranges = sectionRanges(file.body, headings, file.truncated);
+    const truncated =
+      file.truncated ||
+      file.body.length > KNOWLEDGE_LIMITS.fileBytes ||
+      Buffer.byteLength(file.body) > KNOWLEDGE_LIMITS.fileBytes;
+    for (const section of headings) {
+      const label = routeLabel({ target, section });
+      const range = ranges.get(slug(section));
+      if (range)
+        results.set(
+          label,
+          select(file.body.slice(range.start, range.end), truncated),
+        );
+      else if (file.truncated) results.set(label, "unverified");
+    }
+  }
+  return results;
 }
 /** Route lines of the table's `## Routes` section:
  * ``- `src/area`, `test/area` -> `docs/topic.md#Heading` — what it settles``. */
@@ -435,19 +495,24 @@ export function lintKnowledge(
         line,
       blocking: touched(KNOWLEDGE_STORE.index),
     });
-  for (const route of store.index?.routes ?? []) {
-    const target = readKnowledgeFile(root, route.target);
-    if (
-      !target ||
-      (route.section !== null &&
-        knowledgeSection(target.body, route.section) === null)
-    )
-      findings.push({
-        kind: "dead-route",
-        path: KNOWLEDGE_STORE.index,
-        detail: `${route.target}${route.section ? `#${route.section}` : ""} does not resolve`,
-        blocking: touched(KNOWLEDGE_STORE.index) || touched(route.target),
-      });
+  const routes = store.index?.routes ?? [];
+  const sections = resolveKnowledgeSections(root, routes, () => true);
+  for (const route of routes) {
+    const label = routeLabel(route);
+    const resolved =
+      route.section === null
+        ? !!readKnowledgeFile(root, route.target)
+        : sections.get(label);
+    if (resolved === true) continue;
+    const unverified = resolved === "unverified";
+    findings.push({
+      kind: unverified ? "unverified-route" : "dead-route",
+      path: KNOWLEDGE_STORE.index,
+      detail: unverified
+        ? `${label}: ${sectionScanLimit}`
+        : `${label} does not resolve`,
+      blocking: touched(KNOWLEDGE_STORE.index) || touched(route.target),
+    });
   }
   const revalidate: KnowledgeEntry[] = [];
   for (const topic of store.topics) {
@@ -496,7 +561,7 @@ export function lintKnowledge(
   }
   return {
     findings,
-    routes: [...new Set((store.index?.routes ?? []).map(routeLabel))],
+    routes: [...new Set(routes.map(routeLabel))],
     revalidate,
     usage: {
       indexBytes: store.index?.bytes ?? 0,
