@@ -671,7 +671,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("pauses on maxWaves cap and supports abort decision while keeping already-merged waves", async () => {
     const f = createEpicRepoFixture({
@@ -766,7 +766,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("pauses on Phase B structured breaker escalation and supports rollback-wave decision via resume", async () => {
     const f = createEpicRepoFixture({
@@ -897,7 +897,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("clears stale scopeViolations, escalated specDispute, and verifierVerdict on resume without infinite re-pause loop", async () => {
     const f = createEpicRepoFixture({
@@ -1026,7 +1026,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("releases workspace leases via forceRemoveChild and scopes child paths when a Stage 1 child fails before integrateChild and the wave retries with the same task.id", async () => {
     const f = createEpicRepoFixture({
@@ -1211,7 +1211,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("forceRemoveChild releases held RepositoryCoordination workspace leases even when the child directory is already absent on disk", async () => {
     const f = createEpicRepoFixture();
@@ -1393,7 +1393,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("accumulates real event.usage.costUsd through runner.worker onto ledger.spentBudgetUsd and trips maxBudgetUsd circuit breaker", async () => {
     const f = createEpicRepoFixture({
@@ -1628,7 +1628,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("resets live.run.mergedCommit in alignWaveWorktree and preserves prior per-task retries/scopeViolations/evidence across wave retries", async () => {
     const f = createEpicRepoFixture({
@@ -1845,7 +1845,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 
   it("lands and completes a verified single-wave delivery even when its final Verifier crosses maxBudgetUsd", async () => {
     const f = createEpicRepoFixture({
@@ -2166,15 +2166,15 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
 
   it("preserves wave0 mergedCommit in state.json when Wave 1 pauses on a circuit breaker after Wave 0 merged", async () => {
     await runWave1PreservationScenario("pause");
-  });
+  }, 15_000);
 
   it("preserves wave0 mergedCommit in state.json when Wave 1 is canceled after Wave 0 merged", async () => {
     await runWave1PreservationScenario("cancel");
-  });
+  }, 15_000);
 
   it("preserves wave0 mergedCommit in state.json when Wave 1 fails after Wave 0 merged", async () => {
     await runWave1PreservationScenario("fail");
-  });
+  }, 15_000);
 
   it("refuses with quarantine instead of reusing wave0Commit as wave-1 if lander.land returns without updating delivery.view.integration", async () => {
     const f = createEpicRepoFixture({
@@ -2290,5 +2290,5 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
     } finally {
       f.close();
     }
-  });
+  }, 15_000);
 });

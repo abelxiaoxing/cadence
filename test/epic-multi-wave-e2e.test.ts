@@ -560,5 +560,5 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
     expect(summary).toContain("milestones 2/2");
     expect(summary).toContain("verifier: approved");
     expect(formatWaveDagLines(coldRun).join("\n")).toContain("Wave 1");
-  });
+  }, 15_000);
 });

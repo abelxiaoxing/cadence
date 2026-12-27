@@ -131,7 +131,7 @@ function makeWorkflows() {
       cwd,
       id,
       prompt,
-      _readonly,
+      ro,
       _model,
       _roots,
       kind,
@@ -140,6 +140,24 @@ function makeWorkflows() {
       initial,
     ) => {
       const step = workflows.runner.step(live, id, kind, randomUUID());
+      if (ro && kind === "review") {
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          text: JSON.stringify({
+            verdict: "approved",
+            summary: "ok",
+            findings: [],
+          }),
+          output: "",
+          durationMs: 1,
+          truncated: false,
+        };
+        workflows.runner.finishStep(live, step, result);
+        return { step, result, report: null };
+      }
       const finalReport = await onWorker(
         cwd,
         prompt,

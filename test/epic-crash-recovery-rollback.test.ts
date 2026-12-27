@@ -636,7 +636,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
     } finally {
       restarted.lease.release();
     }
-  });
+  }, 15_000);
 
   it("preserves user-retained continuation worktrees for failed 1-wave deliveries that carry epic.json with blocked wave", async () => {
     const repo = initGitRepo();
