@@ -76,7 +76,7 @@ export const zh = {
   "Resume choices": "继续作答",
   "Saving answer…": "正在保存回答…",
   "Discard typed answer": "放弃未采用的回答",
-  "Review choices": "查看或修改选择",
+  "Review choices": "查看或修改",
   "{answered} of {total} questions answered":
     "已回答 {answered} / {total} 个问题",
   "Preserved files: {files}.": "保留了 {files} 个文件。",
@@ -87,7 +87,7 @@ export const zh = {
   Acceptance: "验收",
   "Other idea": "其他想法",
   "Use this answer": "采用这项回答",
-  "Choices saved": "选择已保存",
+  "Choices saved": "已选择",
   quality: "质量整理",
   "Thinking in progress": "思考进行中",
   "Thinking activity ended": "思考活动已结束",

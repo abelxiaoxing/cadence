@@ -63,7 +63,8 @@ Anchors: `web/src/components/workspace/chat/use-chat-session.ts#draftHidden`, `w
 
 Keep the hidden editor mounted.
 Tab storage tracks only the folded question ID per chat/batch until submission.
-Explicit Review expands.
+A submitted batch appears only in its transcript slot until explicit Review opens the editor above the composer.
+Closing review restores focus to the history entry without scrolling; unfinished choices and open or folded reviews keep the composer out of compact mode.
 
 Anchors: `web/src/components/workspace/DesignCard.tsx#foldedAt`
 

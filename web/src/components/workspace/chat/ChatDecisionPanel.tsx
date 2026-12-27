@@ -1,5 +1,5 @@
 /** Inline Cadence decision views (DesignCard and submitted DesignLine). */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useT } from "../../../i18n/locale";
 import { DesignCard, DesignLine, type DesignReview } from "../DesignCard";
 import type { useChatWorkflow } from "./use-chat-workflow";
@@ -22,16 +22,20 @@ export function useChatDecisionViews({
   retryDesign?: () => void;
 }) {
   const { t } = useT();
+  const reviewButton = useRef<HTMLButtonElement>(null);
   const [reviewDesign, setReviewDesign] = useState<{
     version: string;
     view: DesignReview;
   }>();
   const designVersion = `${wf.activeDesign?.id}:${wf.activeDesign?.revision}`;
   const changeReview = useCallback(
-    (view: DesignReview | "closed") =>
+    (view: DesignReview | "closed") => {
+      if (view === "closed")
+        reviewButton.current?.focus({ preventScroll: true });
       setReviewDesign(
         view === "closed" ? undefined : { version: designVersion, view },
-      ),
+      );
+    },
     [designVersion],
   );
 
@@ -74,11 +78,15 @@ export function useChatDecisionViews({
         <DesignLine
           draft={wf.activeDesign}
           active={!hidden && !parked}
+          buttonRef={reviewButton}
           onOpen={() => changeReview("open")}
         />
       ) : undefined,
     [wf.activeDesign, hidden, changeReview, parked],
   );
 
-  return { panel, designLine };
+  const canCompact =
+    !wf.archivedProposal &&
+    (!wf.activeDesign || (wf.activeDesign.submitted && !review));
+  return { panel, designLine, canCompact };
 }

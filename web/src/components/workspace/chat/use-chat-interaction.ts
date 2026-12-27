@@ -2,6 +2,7 @@
 import { useWorkspaceGit } from "../../../client/use-workspace-git";
 import { useT } from "../../../i18n/locale";
 import type { ChatComposerProps } from "../ChatComposer";
+import { useChatDecisionViews } from "./ChatDecisionPanel";
 import {
   deriveComposerState,
   deriveWaitingAndImageLock,
@@ -50,6 +51,7 @@ export function useChatInteraction(
     alive,
     acts,
     sendState,
+    draftKey,
     draftState,
     readers,
     capabilities,
@@ -376,12 +378,18 @@ export function useChatInteraction(
       ? { id, cwd: context.cwd }
       : null;
   const git = useWorkspaceGit(client, gitLocation);
+  const { panel, designLine, canCompact } = useChatDecisionViews({
+    draftKey,
+    hidden,
+    parked: !!draftState.sendAnchor.anchor || draftState.sendAnchor.attaching,
+    wf,
+    designStatus: sendCtrl.designStatus,
+    designFailed: sendCtrl.designFailed,
+    retryDesign: sendCtrl.retryDesign,
+  });
   const composerProps: Omit<ChatComposerProps, "anchor" | "workspace"> = {
     reading:
-      scrollState.away &&
-      !presence.centerEntry &&
-      !wf.activeDesign &&
-      !wf.archivedProposal
+      scrollState.away && !presence.centerEntry && canCompact
         ? {
             latest: scrollState.scrollToLatest,
             unread: scrollState.hasNewWhileAway,
@@ -465,6 +473,8 @@ export function useChatInteraction(
     receiptId,
     unconfirmedCommandId,
     git,
+    panel,
+    designLine,
     composerProps,
   };
 }

@@ -22,6 +22,8 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Choose an option, or select **Other idea**, type your answer and select **Use this answer**.
    Open **View trade-offs** for reasons, costs and acceptance.
    Submitting the final answer sends your choices in one atomic request — proceeding directly to implementation for `next:"deliver"` or continuing discussion for `next:"discuss"`, without sending your chat draft or attachments.
+   After submission, the saved choices scroll with the conversation instead of staying above the message box.
+   Select **Review choices** on the original entry to reopen the answers, then **Close choices** to return to the conversation.
    If your choices were saved but not sent, select **Retry sending choices** when available.
    A result that is still unconfirmed is checked, not sent again.
 3. On delivery admission, the owner binds one immutable execution agreement (goal, selected outcomes and choices, design, checks, setup/build/links, delivery policy, model and role bindings) and starts implementation immediately.

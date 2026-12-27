@@ -14,7 +14,6 @@ import { ChatTurnView } from "./ChatTurnView";
 import { OrdinarySendFeedback } from "./ChatWelcome";
 import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
-import { useChatDecisionViews } from "./chat/ChatDecisionPanel";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatTranscript, ReplyAnnouncement } from "./chat/ChatTranscript";
 import {
@@ -73,7 +72,6 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const session = useChatSession(props);
   const {
     readers,
-    draftKey,
     draftState,
     sendState,
     wf,
@@ -103,20 +101,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     receiptId,
     unconfirmedCommandId,
     git,
+    panel,
+    designLine,
     composerProps,
   } = useChatInteraction(props, session);
-
-  const parked =
-    !!draftState.sendAnchor.anchor || draftState.sendAnchor.attaching;
-  const { panel, designLine } = useChatDecisionViews({
-    draftKey,
-    hidden,
-    parked,
-    wf,
-    designStatus: sendCtrl.designStatus,
-    designFailed: sendCtrl.designFailed,
-    retryDesign: sendCtrl.retryDesign,
-  });
 
   const refreshWorkflow = workflow.refresh;
   const onWorkflowChanged = useCallback(() => {

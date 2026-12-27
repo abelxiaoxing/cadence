@@ -691,7 +691,11 @@ it("folds the second design choice without disturbing the saved row, editors, re
   const f = workspace(15);
   try {
     f.draw();
+    expect(f.container.all(".design-card")).toHaveLength(0);
+    const review = f.pane().one(".design-line").one("button");
+    f.fire(review, "click");
     const card = f.container.one(".design-card");
+    expect(f.doc.activeElement === card).toBe(true);
     const button = (name: string) => {
       const found = card
         .all("button")
@@ -702,7 +706,6 @@ it("folds the second design choice without disturbing the saved row, editors, re
       return found[0];
     };
     const click = (name: string) => f.fire(button(name), "click");
-    click("Review choices");
     const toggle = button("Collapse design choices");
     const body = card.one(".design-body");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -805,7 +808,8 @@ it("folds the second design choice without disturbing the saved row, editors, re
     f.resize(f.pane());
     expect(f.pane().scrollTop).toBe(f.doc.extent - 600);
     click("Close choices");
-    expect(card.all("textarea")).toHaveLength(0);
+    expect(f.container.all(".design-card")).toHaveLength(0);
+    expect(f.doc.activeElement === review).toBe(true);
     expect(f.textarea().value).toBe("still chatting");
     expect(f.command).not.toHaveBeenCalled();
   } finally {
@@ -874,6 +878,9 @@ it("submission retires the draft fold; explicitly reopening a folded review reve
     f.draw();
     fold();
     expect(sessionStorage.getItem(foldKey)).toBe("surface");
+    const composer = f.container.one(".chat-composer");
+    f.scroll(0);
+    expect(composer.attrs.has("data-compact")).toBe(false);
     // The submission can arrive from another client, without a local save.
     source.mode.state = {
       ...source.mode.state,
@@ -882,7 +889,10 @@ it("submission retires the draft fold; explicitly reopening a folded review reve
     };
     f.draw();
     expect(sessionStorage.getItem(foldKey)).toBeNull();
+    expect(composer.attrs.has("data-compact")).toBe(true);
+    expect(f.container.all(".design-card")).toHaveLength(0);
     review();
+    expect(composer.attrs.has("data-compact")).toBe(false);
     const body = card().one(".design-body");
     expect(body.attrs.has("hidden")).toBe(false);
     f.fire(card().one("nav").all("button")[2], "click");
@@ -903,7 +913,7 @@ it("submission retires the draft fold; explicitly reopening a folded review reve
     sessionStorage.setItem(foldKey, "motion");
     f.draw();
     expect(sessionStorage.getItem(foldKey)).toBeNull();
-    f.fire(card().one("button"), "click");
+    review();
     expect(card().one(".design-body").attrs.has("hidden")).toBe(false);
     expect(f.command).not.toHaveBeenCalled();
   } finally {
@@ -927,8 +937,9 @@ it.each([false, true])(
     const f = workspace(4);
     try {
       f.draw();
+      if (reviewing)
+        f.fire(f.pane().one(".design-line").one("button"), "click");
       const card = f.container.one(".design-card");
-      if (reviewing) f.fire(card.one("button"), "click");
       const progress = card.one("nav").all("button")[1];
       f.fire(progress, "click");
       expect(progress.getAttribute("aria-expanded")).toBe("true");
@@ -942,9 +953,12 @@ it.each([false, true])(
       expect(f.doc.activeElement === progress).toBe(true);
       expect(card.one("h3").textContent).toBe("Where should glass appear?");
       pressEscape(progress);
-      expect(card.textContent).toContain(
-        reviewing ? "Review choices" : "Resume choices",
-      );
+      if (reviewing) {
+        expect(f.container.all(".design-card")).toHaveLength(0);
+        expect(f.pane().one(".design-line").textContent).toContain(
+          "Review choices",
+        );
+      } else expect(card.textContent).toContain("Resume choices");
       expect(f.command).not.toHaveBeenCalled();
     } finally {
       f.close();

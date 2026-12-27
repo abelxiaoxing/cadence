@@ -250,7 +250,6 @@
 .design-body > p {
   margin: 4px 0;
 }
-.design-card > strong[role="alert"],
 .design-body > [role="alert"] {
   color: var(--err-text);
 }
@@ -279,33 +278,37 @@
     font-size: 16px;
   }
 }
+.design-line .workflow-line-open {
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-height: 40px;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
 .design-line-icon {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--accent-text);
+  color: var(--green);
 }
 .design-line-summary {
-  white-space: pre-wrap;
-  color: var(--text-dim);
-  font-weight: 400;
+  flex: 1;
+  min-width: 0;
+  margin-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: var(--workspace-item-size);
 }
 .design-line-action {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   color: var(--accent-text);
-  font-size: var(--workspace-meta-size);
   font-weight: 500;
-  white-space: nowrap;
 }
-@media (max-width: 640px) {
-  .design-line .workflow-line-goal {
-    flex-basis: calc(100% - 24px);
-  }
-  .design-line .workflow-line-meta.ep-state {
-    flex-basis: auto;
-    padding-left: 24px;
-  }
-  .design-line-action {
-    margin-left: auto;
+.design-line button:hover:enabled .design-line-action {
+  text-decoration: underline;
+}
+@media (pointer: coarse) {
+  .design-line .workflow-line-open {
+    min-height: 44px;
   }
 }

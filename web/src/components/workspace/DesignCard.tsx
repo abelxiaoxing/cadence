@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type Ref,
   useId,
   useLayoutEffect,
   useRef,
@@ -11,7 +12,6 @@ import {
   FiChevronLeft,
   FiChevronRight,
   FiChevronUp,
-  FiSliders,
 } from "react-icons/fi";
 import {
   answerText,
@@ -49,10 +49,12 @@ export function placeDesign(
 export function DesignLine({
   draft,
   active,
+  buttonRef,
   onOpen,
 }: {
   draft: DesignDraft;
   active: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
   onOpen(): void;
 }) {
   const { t } = useT();
@@ -72,24 +74,22 @@ export function DesignLine({
       <button
         type="button"
         className="workflow-line-open"
+        ref={buttonRef}
         disabled={!active}
         title={summary
           .map((row) => `${row.question}: ${row.answer ?? "…"}`)
           .join("\n")}
         onClick={onOpen}
       >
-        <FiSliders className="design-line-icon" aria-hidden="true" />
-        <span className="workflow-line-goal">
-          {t("Design choices")}
-          <span className="design-line-summary">
-            {" "}
-            · {summary.map((row) => row.answer).join(" · ")}
-          </span>
+        <FiCheck className="design-line-icon" aria-hidden="true" />
+        <span role="status">{t("Choices saved")}</span>
+        <span className="design-line-summary">
+          {summary.map((row) => row.answer).join(" · ")}
         </span>
-        <span className="workflow-line-meta ep-state completed" role="status">
-          {t("Choices saved")}
+        <span className="design-line-action">
+          {t("Review choices")}
+          <FiChevronRight aria-hidden="true" />
         </span>
-        <span className="design-line-action">{t("Review choices")}</span>
       </button>
     </article>
   );
@@ -213,6 +213,10 @@ export function DesignCard({
       // The current view still works when tab storage is unavailable.
     }
   }, [foldKey, foldedAt]);
+  const reviewing = !!review;
+  useLayoutEffect(() => {
+    if (reviewing) card.current?.focus({ preventScroll: true });
+  }, [reviewing]);
   const foldedTop = useRef(0);
   useLayoutEffect(() => {
     if (!collapsed && card.current) card.current.scrollTop = foldedTop.current;
@@ -266,14 +270,16 @@ export function DesignCard({
     focusCard();
   };
   const later = () => {
-    focusCard();
-    if (review) onReview("closed");
-    else setDraftView("paused");
+    if (review) {
+      setJumping(false);
+      onReview("closed");
+    } else {
+      focusCard();
+      setDraftView("paused");
+    }
   };
-  const statusOnly = draft.submitted
-    ? !review
-    : !requestFailed && !!requestStatus;
-  const notice = error || ((requestFailed || review) && requestStatus);
+  const statusOnly = !requestFailed && !!requestStatus;
+  const notice = error || (requestFailed && requestStatus);
   const summary = notice || (savingAnswer ? t("Saving answer…") : q.question);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -314,7 +320,8 @@ export function DesignCard({
     if (option) void choose({ question: q.id, option: option.id });
     else jump(index + (event.key === "ArrowLeft" ? -1 : 1));
   };
-  if (suspended) return null;
+  // Keep fold storage in sync on submission without leaving a second entry in the dock.
+  if (suspended || (draft.submitted && !review)) return null;
   return (
     <section
       className="design-card"
@@ -325,22 +332,7 @@ export function DesignCard({
       onKeyDown={statusOnly ? designKeys : keys}
     >
       {statusOnly ? (
-        <>
-          <strong role={requestFailed ? "alert" : "status"}>
-            {requestStatus ?? t("Choices saved")}
-          </strong>
-          {draft.submitted && !readOnly && (
-            <button
-              type="button"
-              onClick={() => {
-                focusCard();
-                onReview("open");
-              }}
-            >
-              {t("Review choices")}
-            </button>
-          )}
-        </>
+        <strong role="status">{requestStatus}</strong>
       ) : paused ? (
         <div className="design-tools">
           <strong>{t("Design choices")}</strong>

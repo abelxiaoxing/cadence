@@ -1670,16 +1670,15 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
   expect(line).toContain("Everywhere");
   expect(line).not.toContain("<dialog");
   expect(line).not.toContain("Confirm implementation");
-  expect(card(selected)).toContain("Review choices");
-  expect(card(selected)).not.toContain("<fieldset");
+  expect(card(selected)).toBe("");
   const zhLine = renderToStaticMarkup(
     <LocaleProvider initial="zh">
       <DesignLine draft={selected} active onOpen={() => {}} />
     </LocaleProvider>,
   );
   expect(zhLine).toContain("设计选项");
-  expect(zhLine).toContain("选择已保存");
-  expect(zhLine).toContain("查看或修改选择");
+  expect(zhLine).toContain("已选择");
+  expect(zhLine).toContain("查看或修改");
   const turns = [
     { header: { id: "t1", at: 1_000 } },
     { header: { id: "t2", at: 2_000 } },
