@@ -20,7 +20,7 @@ import type {
 import type { ModelAvailability } from "../../../client/use-model-catalog";
 import type { ConversationAgents, WorkflowAgent } from "../AgentDock";
 import type { BranchesView } from "../BranchesPanel";
-import type { CanCancelWorkflow } from "../WorkflowPanel";
+import type { CanCancelWorkflow, CanRecoverWorkflow } from "../WorkflowPanel";
 import type { SendPresentation } from "./send-lifecycle";
 
 export const NO_ACTIVE_RUNS: readonly string[] = [];
@@ -181,6 +181,7 @@ export interface ChatWorkspaceProps {
   available?: boolean;
   canInterrupt?: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
+  canRecoverWorkflow?: CanRecoverWorkflow;
   /** Kept mounted (draft, scroll, observations) while a subagent view covers it. */
   hidden?: boolean;
   /** Changes when something outside this view (a rename or archive from the

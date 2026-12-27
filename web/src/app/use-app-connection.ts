@@ -58,6 +58,7 @@ export interface RosterSource {
   chatKey: string;
   readSelected(): boolean;
   allocated(epoch?: string): boolean;
+  actionCurrent?(): boolean;
   refresh(): boolean;
   connectionFailed: boolean;
   connectionBusy: boolean;
@@ -477,6 +478,7 @@ export function useAppConnection({
     chatKey,
     readSelected,
     allocated,
+    actionCurrent: ticket.current,
     refresh() {
       if (!readSelected() || entryRevoked) return false;
       actions.depart();

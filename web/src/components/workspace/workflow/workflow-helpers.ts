@@ -9,10 +9,28 @@ import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { Translator } from "../../../i18n/locale";
 
 export type CanCancelWorkflow = (run: WorkflowRun) => boolean;
+export type CanRecoverWorkflow = (run: WorkflowRun) => boolean;
 
 const LIVE = ["queued", "running", "paused"];
 export const workflowLive = (run: WorkflowRun) => LIVE.includes(run.status);
 export const workflowPaused = (run: WorkflowRun) => run.status === "paused";
+
+/** Whether an Epic run can accept recovery commands (`workflow-resume` at an
+ * active circuit breaker, or `workflow-rollback` to a recorded wave checkpoint
+ * while not actively executing). Independent of `run.epoch` so paused/settled
+ * runs remain recoverable after an owner/service restart. */
+export function workflowRecoverable(run: WorkflowRun): boolean {
+  if (!run.epic) return false;
+  if (run.status === "queued" || run.status === "running") return false;
+  if (
+    (run.status === "paused" || run.epic.status === "blocked") &&
+    run.epic.activeBreaker
+  )
+    return true;
+  return run.epic.waves.some((wave) =>
+    Boolean(wave.checkpointRef && wave.checkpointCommit),
+  );
+}
 
 /** When the owner accepted a run (its own clock); older records carry only
  * their first child's creation, and some nothing at all. */
@@ -171,7 +189,9 @@ export async function cancelWorkflow(
   return reply.kind === "error" ? reply.error.code : "";
 }
 
-/** Dispatch a confirmed circuit-breaker decision (`workflow-resume`). */
+/** Dispatch a confirmed circuit-breaker decision (`workflow-resume`).
+ * Omits `epoch` so paused runs remain resumable across owner restarts while
+ * `breakerId` guards exact breaker identity. */
 export async function resumeWorkflow(
   client: Pick<ServiceClient, "workbenchCommand">,
   run: WorkflowRun,
@@ -180,14 +200,13 @@ export async function resumeWorkflow(
     decision: CircuitBreakerDecision;
     note?: string;
   },
-  canAct?: CanCancelWorkflow,
+  canAct?: CanRecoverWorkflow,
 ): Promise<string> {
   if (canAct && !canAct(run)) return "stale";
   const trimmedNote = params.note?.trim();
   const reply = await client.workbenchCommand({
     kind: "workflow-resume",
     commandId: crypto.randomUUID(),
-    epoch: run.epoch,
     runId: run.id,
     breakerId: params.breakerId,
     decision: params.decision,
@@ -196,18 +215,19 @@ export async function resumeWorkflow(
   return reply.kind === "error" ? reply.error.code : "";
 }
 
-/** Dispatch a confirmed per-wave checkpoint rollback (`workflow-rollback`). */
+/** Dispatch a confirmed per-wave checkpoint rollback (`workflow-rollback`).
+ * Omits `epoch` so paused/settled runs remain rollable across owner restarts
+ * while `waveIndex` + checkpoint OID verification guard target integrity. */
 export async function rollbackWave(
   client: Pick<ServiceClient, "workbenchCommand">,
   run: WorkflowRun,
   waveIndex: number,
-  canAct?: CanCancelWorkflow,
+  canAct?: CanRecoverWorkflow,
 ): Promise<string> {
   if (canAct && !canAct(run)) return "stale";
   const reply = await client.workbenchCommand({
     kind: "workflow-rollback",
     commandId: crypto.randomUUID(),
-    epoch: run.epoch,
     runId: run.id,
     waveIndex,
   });

@@ -11,9 +11,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
 import type { EpicProjection } from "../../src/service/contracts/epic.ts";
-import type {
-  CadenceConversation,
-  WorkbenchCommand,
+import {
+  type CadenceConversation,
+  decodeWorkbenchCommand,
+  type WorkbenchCommand,
 } from "../../src/service/contracts/workbench.ts";
 import type {
   WorkflowRun,
@@ -23,6 +24,9 @@ import type {
 import { decodeDeliveryObservation } from "../../src/service/contracts/workflow.ts";
 import { deliveryObservation } from "../../src/service/workflow-delivery.ts";
 import { ServiceClient } from "../../src/service-client.ts";
+import { publicError } from "../../src/service-contract.ts";
+import { useAppRosters } from "../../web/src/app/use-app-rosters";
+import { ObservationAccess } from "../../web/src/client/observer";
 import { cadenceExit } from "../../web/src/client/workflow-entry";
 import {
   AgentDock,
@@ -2200,7 +2204,7 @@ function epicFixture(): EpicProjection {
             title: "Lock contract DTOs",
             stage: 0,
             after: [],
-            writeScope: { allow: ["src/contracts/"] },
+            writeScope: { allow: ["src/contracts/**"] },
             state: "completed",
             retries: 0,
             scopeViolations: 0,
@@ -2409,6 +2413,7 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
       run: pausedEpic,
       defaultExpanded: false,
       canCancelWorkflow: realCanAct,
+      canRecoverWorkflow: realCanAct,
       onChanged: changed,
     });
     breakerTree = CircuitBreakerPanel({
@@ -2468,12 +2473,12 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
       {
         kind: "workflow-resume",
         commandId: expect.any(String),
-        epoch: pausedEpic.epoch,
         runId: pausedEpic.id,
         breakerId: "breaker-1",
         decision: "resume",
       },
     ]);
+    expect(Object.hasOwn(commands[0], "epoch")).toBe(false);
 
     // Step 3: click Rollback to Wave 1 -> opens confirmation (no rollback yet).
     const rollbackBtn = hostButtons(waveTree).find((b) =>
@@ -2495,11 +2500,380 @@ it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands
     expect(commands[1]).toEqual({
       kind: "workflow-rollback",
       commandId: expect.any(String),
-      epoch: pausedEpic.epoch,
       runId: pausedEpic.id,
       waveIndex: 0,
     });
+    expect(Object.hasOwn(commands[1], "epoch")).toBe(false);
     expect(changed).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("allows post-restart Epic resume and per-wave rollback while keeping Stop epoch-gated and offline owners disabled", async () => {
+  const oldEpoch = randomUUID();
+  const restartedEpoch = randomUUID();
+  const pausedOldRun = run({
+    epoch: oldEpoch,
+    status: "paused",
+    phase: "verifying",
+    epic: epicFixture(),
+  });
+  const settledOldRun = run({
+    epoch: oldEpoch,
+    status: "completed",
+    phase: "finished",
+    epic: {
+      ...epicFixture(),
+      status: "completed",
+      activeBreaker: null,
+    },
+  });
+  const runningCurrentRun = run({
+    epoch: restartedEpoch,
+    status: "running",
+    phase: "implementing",
+    epic: {
+      ...epicFixture(),
+      status: "active",
+      activeBreaker: null,
+    },
+  });
+
+  // 1. Direct helper payloads: resumeWorkflow & rollbackWave omit epoch while
+  //    cancelWorkflow keeps exact epoch: run.epoch.
+  const helperCommands: WorkbenchCommand[] = [];
+  const restartedApi = new ServiceClient({
+    ...transport(),
+    workbenchRead: async (req) => {
+      if (req.kind === "workflow")
+        return {
+          kind: "ok",
+          value: {
+            kind: "workflow",
+            commandId: null,
+            response: { type: "run", run: pausedOldRun },
+          },
+        };
+      return {
+        kind: "ok",
+        value: { kind: "conversations", entries: [], next: null },
+      };
+    },
+    workbenchCommand: async (raw) => {
+      const decoded = decodeWorkbenchCommand(raw);
+      helperCommands.push(raw);
+      if (
+        (decoded.kind === "workflow-resume" ||
+          decoded.kind === "workflow-rollback") &&
+        decoded.epoch !== undefined &&
+        decoded.epoch !== restartedEpoch
+      ) {
+        return { kind: "error", error: publicError("stale") };
+      }
+      return {
+        kind: "ok",
+        value: { kind: "accepted", commandId: decoded.commandId },
+      };
+    },
+  });
+  expect(
+    await resumeWorkflow(restartedApi, pausedOldRun, {
+      breakerId: "breaker-1",
+      decision: "retry-wave",
+      note: "post-restart retry",
+    }),
+  ).toBe("");
+  expect(await rollbackWave(restartedApi, pausedOldRun, 0)).toBe("");
+  expect(
+    await cancelWorkflow(restartedApi, runningCurrentRun, () => true),
+  ).toBe("");
+  expect(helperCommands).toHaveLength(3);
+  expect(Object.hasOwn(helperCommands[0], "epoch")).toBe(false);
+  expect(helperCommands[0]).toMatchObject({
+    kind: "workflow-resume",
+    runId: pausedOldRun.id,
+    breakerId: "breaker-1",
+    decision: "retry-wave",
+    note: "post-restart retry",
+  });
+  expect(Object.hasOwn(helperCommands[1], "epoch")).toBe(false);
+  expect(helperCommands[1]).toMatchObject({
+    kind: "workflow-rollback",
+    runId: pausedOldRun.id,
+    waveIndex: 0,
+  });
+  expect(helperCommands[2]).toMatchObject({
+    kind: "workflow-cancel",
+    epoch: restartedEpoch,
+    runId: runningCurrentRun.id,
+  });
+
+  // 2. useAppRosters decouples canRecoverWorkflow from stale run.epoch while
+  //    keeping canCancelWorkflow strictly epoch-gated and disabling both offline.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  vi.stubGlobal("document", {
+    documentElement: {},
+    title: "",
+    visibilityState: "visible",
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  const access = new ObservationAccess();
+  let rosters!: ReturnType<typeof useAppRosters>;
+  let lineTree!: ReactElement;
+  let cardView!: ReactElement;
+  let breakerTree!: ReactElement;
+  let waveTree!: ReactElement;
+
+  const makeSource = (opts: {
+    online: boolean;
+    withActionCurrent?: boolean;
+  }) => ({
+    handoffs: 0,
+    client: restartedApi,
+    access,
+    attachmentVersion: 2,
+    allocationSignal: new AbortController().signal,
+    observeChats: false,
+    observeWorkflows: false,
+    historyAllowed: opts.online,
+    rosterScope: "ws1",
+    modelEpoch: opts.online ? restartedEpoch : undefined,
+    wrongWorkspace: false,
+    projectObserved: true,
+    signInRequired: false,
+    conversationAvailable: true,
+    connectionFailed: !opts.online,
+    connectionBusy: false,
+    connectionReady: opts.online,
+    allocated: (epoch?: string) => opts.online && epoch === restartedEpoch,
+    ...(opts.withActionCurrent
+      ? { actionCurrent: () => opts.online }
+      : undefined),
+    refresh: () => opts.online,
+    chatKey: "p1:chat-1",
+    readSelected: () => true,
+  });
+  const nav = {
+    chatId: "chat-1",
+    freshChatId: null,
+    newConversationCwd: "/project",
+    filesConversationId: "files",
+    historyTitle: "",
+  };
+
+  function Probe({
+    online,
+    withActionCurrent = true,
+  }: {
+    online: boolean;
+    withActionCurrent?: boolean;
+  }) {
+    rosters = useAppRosters({
+      source: makeSource({ online, withActionCurrent }),
+      nav,
+    });
+    lineTree = WorkflowLine({
+      client: restartedApi,
+      run: pausedOldRun,
+      canCancelWorkflow: rosters.canCancelWorkflow,
+      canRecoverWorkflow: rosters.canRecoverWorkflow,
+    });
+    const card = WorkflowCard({
+      client: restartedApi,
+      id: pausedOldRun.id,
+      canCancelWorkflow: rosters.canCancelWorkflow,
+      canRecoverWorkflow: rosters.canRecoverWorkflow,
+    });
+    const CardView = card.type as (p: unknown) => ReactElement;
+    cardView = CardView(card.props);
+    breakerTree = CircuitBreakerPanel({
+      run: pausedOldRun,
+      client: restartedApi,
+      canAct: rosters.canRecoverWorkflow,
+    }) as ReactElement;
+    waveTree = EpicWavePanel({
+      run: pausedOldRun,
+      client: restartedApi,
+      canAct: rosters.canRecoverWorkflow,
+    }) as ReactElement;
+    return null;
+  }
+
+  try {
+    // 2a. Online restarted owner with actionCurrent: oldEpoch cancel is false,
+    //     oldEpoch recovery is true, running epic recovery is false.
+    await act(async () => root.render(<Probe online withActionCurrent />));
+    expect(rosters.canCancelWorkflow(pausedOldRun)).toBe(false);
+    expect(rosters.canRecoverWorkflow(pausedOldRun)).toBe(true);
+    expect(rosters.chat.canCancelWorkflow(pausedOldRun)).toBe(false);
+    expect(rosters.chat.canRecoverWorkflow(pausedOldRun)).toBe(true);
+    expect(rosters.canRecoverWorkflow(settledOldRun)).toBe(true);
+    expect(rosters.canCancelWorkflow(runningCurrentRun)).toBe(true);
+    expect(rosters.canRecoverWorkflow(runningCurrentRun)).toBe(false);
+
+    // 2b. WorkflowLine & WorkflowCard render Stop/Cancel disabled while ALL 4
+    //     Circuit Breaker buttons and Wave Rollback button stay enabled.
+    const onlineLineHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{lineTree}</LocaleProvider>,
+    );
+    expect(onlineLineHtml).toMatch(
+      /<button[^>]*class="ghost workflow-line-stop"[^>]*disabled=""/,
+    );
+    for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
+      const btnMatch = onlineLineHtml.match(
+        new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
+      );
+      expect(btnMatch?.[0]).toBeTruthy();
+      expect(btnMatch?.[0]).not.toContain("disabled=");
+    }
+    const onlineRollbackMatch = onlineLineHtml.match(
+      /<button[^>]*class="ghost epic-rollback-btn"[^>]*>/,
+    );
+    expect(onlineRollbackMatch?.[0]).toBeTruthy();
+    expect(onlineRollbackMatch?.[0]).not.toContain("disabled=");
+
+    const onlineCardHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{cardView}</LocaleProvider>,
+    );
+    expect(onlineCardHtml).toMatch(
+      /<button[^>]*class="danger"[^>]*disabled=""[^>]*>Cancel workflow — request stop<\/button>/,
+    );
+    for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
+      const btnMatch = onlineCardHtml.match(
+        new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
+      );
+      expect(btnMatch?.[0]).toBeTruthy();
+      expect(btnMatch?.[0]).not.toContain("disabled=");
+    }
+    const cardRollbackMatch = onlineCardHtml.match(
+      /<button[^>]*class="ghost epic-rollback-btn"[^>]*>/,
+    );
+    expect(cardRollbackMatch?.[0]).toBeTruthy();
+    expect(cardRollbackMatch?.[0]).not.toContain("disabled=");
+
+    // 2c. Clicking & confirming Circuit Breaker and Wave Rollback dispatches
+    //     without stale run.epoch and succeeds against restarted owner.
+    helperCommands.length = 0;
+    const abortBtn = hostButtons(breakerTree).find(
+      (b) =>
+        (b.props as { "data-breaker-decision"?: string })[
+          "data-breaker-decision"
+        ] === "abort",
+    );
+    if (!abortBtn) throw new Error("Abort button missing");
+    expect((abortBtn.props as { disabled?: boolean }).disabled).toBe(false);
+    await act(async () => (abortBtn.props as { onClick(): void }).onClick());
+    const confirmBreaker = hostButtons(breakerTree).find((b) =>
+      renderToStaticMarkup(b).includes("Confirm decision"),
+    );
+    if (!confirmBreaker) throw new Error("Confirm decision button missing");
+    expect((confirmBreaker.props as { disabled?: boolean }).disabled).toBe(
+      false,
+    );
+    await act(async () =>
+      (confirmBreaker.props as { onClick(): Promise<void> }).onClick(),
+    );
+    expect(helperCommands).toHaveLength(1);
+    expect(Object.hasOwn(helperCommands[0], "epoch")).toBe(false);
+    expect(helperCommands[0]).toMatchObject({
+      kind: "workflow-resume",
+      runId: pausedOldRun.id,
+      breakerId: "breaker-1",
+      decision: "abort",
+    });
+
+    const waveRollbackBtn = hostButtons(waveTree).find((b) =>
+      renderToStaticMarkup(b).includes("Rollback to Wave 1"),
+    );
+    if (!waveRollbackBtn) throw new Error("Wave rollback button missing");
+    expect((waveRollbackBtn.props as { disabled?: boolean }).disabled).toBe(
+      false,
+    );
+    await act(async () =>
+      (waveRollbackBtn.props as { onClick(): void }).onClick(),
+    );
+    const confirmWaveRollback = hostButtons(waveTree).find((b) =>
+      renderToStaticMarkup(b).includes("Confirm rollback"),
+    );
+    if (!confirmWaveRollback)
+      throw new Error("Confirm rollback button missing");
+    expect((confirmWaveRollback.props as { disabled?: boolean }).disabled).toBe(
+      false,
+    );
+    await act(async () =>
+      (confirmWaveRollback.props as { onClick(): Promise<void> }).onClick(),
+    );
+    expect(helperCommands).toHaveLength(2);
+    expect(Object.hasOwn(helperCommands[1], "epoch")).toBe(false);
+    expect(helperCommands[1]).toMatchObject({
+      kind: "workflow-rollback",
+      runId: pausedOldRun.id,
+      waveIndex: 0,
+    });
+
+    // 2d. Fallback without actionCurrent (using connectionReady + allocated(modelEpoch)).
+    await act(async () =>
+      root.render(<Probe online withActionCurrent={false} />),
+    );
+    expect(rosters.canCancelWorkflow(pausedOldRun)).toBe(false);
+    expect(rosters.canRecoverWorkflow(pausedOldRun)).toBe(true);
+
+    // 2e. Offline / stopped owner disables ALL mutation buttons (Stop, all 4
+    //     Circuit Breaker decisions, and Wave Rollback) on both WorkflowLine
+    //     and WorkflowCard.
+    await act(async () =>
+      root.render(<Probe online={false} withActionCurrent />),
+    );
+    expect(rosters.canCancelWorkflow(pausedOldRun)).toBe(false);
+    expect(rosters.canRecoverWorkflow(pausedOldRun)).toBe(false);
+    const offlineLineHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{lineTree}</LocaleProvider>,
+    );
+    expect(offlineLineHtml).toMatch(
+      /<button[^>]*class="ghost workflow-line-stop"[^>]*disabled=""/,
+    );
+    for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
+      const btnMatch = offlineLineHtml.match(
+        new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
+      );
+      expect(btnMatch?.[0]).toContain('disabled=""');
+    }
+    const offlineRollbackMatch = offlineLineHtml.match(
+      /<button[^>]*class="ghost epic-rollback-btn"[^>]*>/,
+    );
+    expect(offlineRollbackMatch?.[0]).toContain('disabled=""');
+
+    const offlineCardHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{cardView}</LocaleProvider>,
+    );
+    expect(offlineCardHtml).toMatch(
+      /<button[^>]*class="danger"[^>]*disabled=""[^>]*>Cancel workflow — request stop<\/button>/,
+    );
+    for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
+      const btnMatch = offlineCardHtml.match(
+        new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
+      );
+      expect(btnMatch?.[0]).toContain('disabled=""');
+    }
+    const offlineCardRollbackMatch = offlineCardHtml.match(
+      /<button[^>]*class="ghost epic-rollback-btn"[^>]*>/,
+    );
+    expect(offlineCardRollbackMatch?.[0]).toContain('disabled=""');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

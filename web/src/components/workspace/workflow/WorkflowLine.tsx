@@ -41,6 +41,7 @@ import {
   branchName,
   branchWarning,
   type CanCancelWorkflow,
+  type CanRecoverWorkflow,
   formatElapsed,
   merged,
   research,
@@ -508,6 +509,7 @@ export function WorkflowLine({
   run,
   defaultExpanded = false,
   canCancelWorkflow,
+  canRecoverWorkflow,
   record,
   onOpenStep,
   onDiscuss,
@@ -516,6 +518,7 @@ export function WorkflowLine({
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
   defaultExpanded?: boolean;
+  canRecoverWorkflow?: CanRecoverWorkflow;
   record?: ReactNode;
   onOpenStep?(step: WorkflowStep): void;
   onDiscuss?(text: string): void;
@@ -670,7 +673,7 @@ export function WorkflowLine({
           client={client}
           reader={reader ?? client}
           workbenchStream={workbenchStream}
-          canCancelWorkflow={canCancelWorkflow}
+          canRecoverWorkflow={canRecoverWorkflow}
           onDiscuss={onDiscuss}
           onChanged={onChanged}
           record={record}
@@ -688,7 +691,7 @@ export function WorkflowLineProgress({
   client,
   reader,
   workbenchStream,
-  canCancelWorkflow,
+  canRecoverWorkflow,
   now,
   id,
   record,
@@ -700,7 +703,7 @@ export function WorkflowLineProgress({
   client?: ServiceClient;
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
-  canCancelWorkflow?: CanCancelWorkflow;
+  canRecoverWorkflow?: CanRecoverWorkflow;
   now?: number;
   id?: string;
   record?: ReactNode;
@@ -719,13 +722,13 @@ export function WorkflowLineProgress({
       <CircuitBreakerPanel
         run={run}
         client={client}
-        canAct={canCancelWorkflow}
+        canAct={canRecoverWorkflow}
         onChanged={onChanged}
       />
       <EpicWavePanel
         run={run}
         client={client}
-        canAct={canCancelWorkflow}
+        canAct={canRecoverWorkflow}
         onChanged={onChanged}
         onOpenStep={onOpenStep}
       />

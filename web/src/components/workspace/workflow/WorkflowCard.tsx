@@ -30,6 +30,7 @@ import {
 import { WorkflowOutcome } from "./WorkflowLine";
 import {
   type CanCancelWorkflow,
+  type CanRecoverWorkflow,
   useWorkflowStop,
   workflowLive,
   workflowPaused,
@@ -46,6 +47,7 @@ export type WorkflowCardProps = {
   client: ServiceClient;
   workbenchStream?: WorkbenchStreamClient;
   canCancelWorkflow?: CanCancelWorkflow;
+  canRecoverWorkflow?: CanRecoverWorkflow;
   id: string;
   onChanged?(): void;
   onOpenAgent?(agent: WorkflowAgent): void;
@@ -77,6 +79,7 @@ function WorkflowCardView({
   onChanged,
   onOpenAgent,
   canCancelWorkflow,
+  canRecoverWorkflow,
 }: WorkflowCardProps) {
   const { t } = useT();
   const page = useWorkbench(reader, { kind: "workflow", id }, 1000);
@@ -133,7 +136,7 @@ function WorkflowCardView({
         <CircuitBreakerPanel
           run={run}
           client={client}
-          canAct={canCancelWorkflow}
+          canAct={canRecoverWorkflow}
           onChanged={handleChanged}
         />
       )}
@@ -141,7 +144,7 @@ function WorkflowCardView({
         <EpicWavePanel
           run={run}
           client={client}
-          canAct={canCancelWorkflow}
+          canAct={canRecoverWorkflow}
           onChanged={handleChanged}
           onOpenStep={
             onOpenAgent &&

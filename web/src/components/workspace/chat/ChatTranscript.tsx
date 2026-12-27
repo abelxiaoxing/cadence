@@ -218,6 +218,7 @@ function useTranscriptRows({
             workflowLive(run) || run.id === latestSettledDeliveryId
           }
           canCancelWorkflow={record.canCancelWorkflow}
+          canRecoverWorkflow={record.canRecoverWorkflow}
           record={
             <WorkflowRecord {...record} id={run.id} onOpenAgent={onOpenAgent} />
           }

@@ -49,7 +49,6 @@ async function resolveBreakerAction(
     {
       kind: "workflow-resume",
       commandId: randomUUID(),
-      epoch: run.epoch,
       runId: run.id,
       breakerId: breaker.id,
       decision: decision as CircuitBreakerDecision,
@@ -93,7 +92,6 @@ async function rollbackWaveAction(
     {
       kind: "workflow-rollback",
       commandId: randomUUID(),
-      epoch: run.epoch,
       runId: run.id,
       waveIndex: wave.index,
     },

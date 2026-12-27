@@ -47,6 +47,7 @@ export function AppConversation({
   | "initialCwd"
   | "workingFolder"
   | "canCancelWorkflow"
+  | "canRecoverWorkflow"
   | "activeWorkflowIds"
   | "mobile"
   | "knownProjectPaths"
