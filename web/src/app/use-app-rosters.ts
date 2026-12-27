@@ -17,8 +17,10 @@ import type { ChatDiagnostics } from "../components/workspace/ChatWorkspace";
 import { useHistoryDiscovery } from "../components/workspace/sidebar/use-history-discovery";
 import {
   type CanCancelWorkflow,
+  type CanRecoverWorkflow,
   cancelWorkflow,
   workflowLive,
+  workflowRecoverable,
 } from "../components/workspace/workflow/workflow-helpers";
 import { useT } from "../i18n/locale";
 import type { RosterSource } from "./use-app-connection";
@@ -54,6 +56,9 @@ export function useAppRosters({
     signInRequired,
     conversationAvailable,
     allocated,
+    actionCurrent,
+    modelEpoch,
+    connectionReady,
     chatKey,
     readSelected,
     handoffs,
@@ -270,6 +275,32 @@ export function useAppRosters({
       !(carriedIds?.has(run.id) ?? false),
     [allocated, carriedIds],
   );
+  // Epic resume and per-wave rollback target persisted state on the live
+  // connected owner, not an in-memory process from `run.epoch`, so they must
+  // stay available after an owner/service restart while still disabling cleanly
+  // whenever the project owner is offline, stopped, or disconnected.
+  const canRecoverWorkflow = useCallback<CanRecoverWorkflow>(
+    (run) =>
+      (actionCurrent
+        ? actionCurrent()
+        : connectionReady &&
+          !signInRequired &&
+          !wrongWorkspace &&
+          !handoffs &&
+          allocated(modelEpoch)) &&
+      workflowRecoverable(run) &&
+      !(carriedIds?.has(run.id) ?? false),
+    [
+      actionCurrent,
+      connectionReady,
+      signInRequired,
+      wrongWorkspace,
+      handoffs,
+      allocated,
+      modelEpoch,
+      carriedIds,
+    ],
+  );
 
   const workflowRefresh = workflowActivity.refresh;
   const [cancelError, setCancelError] = useState("");
@@ -379,6 +410,7 @@ export function useAppRosters({
       initialCwd,
       workingFolder,
       canCancelWorkflow,
+      canRecoverWorkflow,
       activeWorkflowIds,
     },
     cancelError,
@@ -394,6 +426,7 @@ export function useAppRosters({
     fileLocation,
     workingFolder,
     canCancelWorkflow,
+    canRecoverWorkflow,
     onCancelWorkflow,
     chatIssues,
     refreshConnection,

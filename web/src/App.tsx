@@ -171,6 +171,7 @@ export function App({
     viewer: conn.ticket,
     workbenchStream: conn.stream,
     canCancelWorkflow: rosters.canCancelWorkflow,
+    canRecoverWorkflow: rosters.canRecoverWorkflow,
     onOpenAgent: go.openSidebarAgent,
   });
   const agentBackLabel = selection.chatId

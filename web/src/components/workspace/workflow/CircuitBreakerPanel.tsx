@@ -13,12 +13,12 @@ import type { CircuitBreakerDecision } from "../../../../../src/service/contract
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
-import { type CanCancelWorkflow, resumeWorkflow } from "./workflow-helpers";
+import { type CanRecoverWorkflow, resumeWorkflow } from "./workflow-helpers";
 
 export interface CircuitBreakerPanelProps {
   run: WorkflowRun;
   client?: Pick<ServiceClient, "workbenchCommand">;
-  canAct?: CanCancelWorkflow;
+  canAct?: CanRecoverWorkflow;
   onChanged?(): void;
 }
 

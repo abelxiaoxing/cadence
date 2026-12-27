@@ -2,8 +2,18 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { NativeHistory, type NativeViews } from "../src/native-history.ts";
+import { workflowDetails } from "../src/native-workflow-history.ts";
+import {
+  decodeWorkbenchCommand,
+  type WorkbenchCommand,
+} from "../src/service/contracts/workbench.ts";
+import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../src/service-client.ts";
-import type { ListRequest, ReadCursor } from "../src/service-contract.ts";
+import {
+  type ListRequest,
+  publicError,
+  type ReadCursor,
+} from "../src/service-contract.ts";
 
 const coverage = {
   observed: "complete",
@@ -210,4 +220,138 @@ it("Back from a later data page never reuses the initial null-snapshot list seed
     ["31", after],
     ["31", null],
   ]);
+});
+
+it("workflowDetails omits stale pre-restart run.epoch on workflow-resume and workflow-rollback", async () => {
+  const oldEpoch = randomUUID();
+  const currentOwnerEpoch = randomUUID();
+  const pausedRun: WorkflowRun = {
+    id: randomUUID(),
+    epoch: oldEpoch,
+    goal: "Post-restart epic recovery",
+    status: "paused",
+    phase: "verifying",
+    steps: [],
+    notice: "Paused at circuit breaker before owner restart",
+    mergedCommit: null,
+    humanReviewed: false,
+    epic: {
+      epicId: "epic-restart",
+      status: "blocked",
+      currentWave: 1,
+      totalWaves: 2,
+      contractDigest: "a".repeat(64),
+      limits: {
+        maxWaves: 8,
+        maxParallel: 4,
+        maxTaskRetries: 2,
+        maxWaveRetries: 2,
+        maxScopeViolations: 2,
+        maxVerifierRepairs: 2,
+      },
+      milestones: [
+        {
+          id: "m1",
+          title: "Wave 1 milestone",
+          acceptance: "Merged cleanly",
+          status: "done",
+        },
+        {
+          id: "m2",
+          title: "Wave 2 milestone",
+          acceptance: "Passes checks",
+          status: "blocked",
+        },
+      ],
+      waves: [
+        {
+          index: 0,
+          milestoneIds: ["m1"],
+          status: "done",
+          baseCommit: "1".repeat(40),
+          checkpointCommit: "2".repeat(40),
+          checkpointRef: "refs/cadence/epics/epic-restart/wave-0",
+          retries: 0,
+          tasks: [],
+        },
+        {
+          index: 1,
+          milestoneIds: ["m2"],
+          status: "blocked",
+          baseCommit: "2".repeat(40),
+          checkpointCommit: null,
+          checkpointRef: null,
+          retries: 1,
+          tasks: [],
+        },
+      ],
+      activeBreaker: {
+        id: "brk-post-restart",
+        reason: "retry-limit",
+        waveIndex: 1,
+        taskId: "worker-b",
+        summary: "Paused before service restart",
+        completedWaves: [0],
+        evidence: ["test/restart.test.ts failed"],
+        options: ["resume", "retry-wave", "rollback-wave", "abort"],
+        createdAt: 1000,
+      },
+    },
+  };
+
+  const dispatched: WorkbenchCommand[] = [];
+  const restartedOwnerClient = {
+    workbenchRead: async () => ({
+      kind: "ok" as const,
+      value: {
+        kind: "workflow" as const,
+        response: { type: "run" as const, run: pausedRun },
+      },
+    }),
+    workbenchCommand: async (raw: WorkbenchCommand) => {
+      // Mirror backend workbench.ts + queries.ts: decode wire payload, default
+      // omitted epoch to currentOwnerEpoch, and reject any stale explicit epoch.
+      const decoded = decodeWorkbenchCommand(raw);
+      dispatched.push(raw);
+      if (
+        (decoded.kind === "workflow-resume" ||
+          decoded.kind === "workflow-rollback") &&
+        decoded.epoch !== undefined &&
+        decoded.epoch !== currentOwnerEpoch
+      ) {
+        return { kind: "error" as const, error: publicError("stale") };
+      }
+      return {
+        kind: "ok" as const,
+        value: { kind: "accepted" as const, commandId: decoded.commandId },
+      };
+    },
+  } as unknown as ServiceClient;
+
+  const v = view([
+    "Resolve circuit breaker",
+    "resume",
+    "Rollback to wave checkpoint",
+    "Wave 1 • refs/cadence/epics/epic-restart/wave-0 @ 2222222",
+    "Return",
+  ]);
+  await workflowDetails(restartedOwnerClient, v.ui, pausedRun.id);
+
+  expect(dispatched).toHaveLength(2);
+  expect(Object.hasOwn(dispatched[0], "epoch")).toBe(false);
+  expect(dispatched[0]).toMatchObject({
+    kind: "workflow-resume",
+    runId: pausedRun.id,
+    breakerId: "brk-post-restart",
+    decision: "resume",
+    note: "汉🧪",
+  });
+  expect(Object.hasOwn(dispatched[1], "epoch")).toBe(false);
+  expect(dispatched[1]).toMatchObject({
+    kind: "workflow-rollback",
+    runId: pausedRun.id,
+    waveIndex: 0,
+  });
+  expect(v.shown).toContain('Circuit breaker decision "resume" accepted.');
+  expect(v.shown).toContain("Wave 1 rollback accepted.");
 });

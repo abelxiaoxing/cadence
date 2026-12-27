@@ -27,12 +27,12 @@ import type { ServiceClient } from "../../../../../src/service-client.ts";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import { HalfRingSpinner } from "../ChatSteps";
-import { type CanCancelWorkflow, rollbackWave } from "./workflow-helpers";
+import { type CanRecoverWorkflow, rollbackWave } from "./workflow-helpers";
 
 export interface EpicWavePanelProps {
   run: WorkflowRun;
   client?: Pick<ServiceClient, "workbenchCommand">;
-  canAct?: CanCancelWorkflow;
+  canAct?: CanRecoverWorkflow;
   onChanged?(): void;
   onOpenStep?(step: WorkflowStep): void;
 }
@@ -285,7 +285,7 @@ function renderWaveCard({
   wave: WaveRecord;
   isCurrent: boolean;
   client?: Pick<ServiceClient, "workbenchCommand">;
-  canAct?: CanCancelWorkflow;
+  canAct?: CanRecoverWorkflow;
   confirming: boolean;
   busy: boolean;
   error: string;
@@ -365,7 +365,7 @@ function renderWaveCard({
             <button
               type="button"
               className="danger"
-              disabled={busy}
+              disabled={busy || (canAct ? !canAct(run) : false)}
               onClick={onConfirmRollback}
             >
               {busy ? t("Rolling back…") : t("Confirm rollback")}

@@ -16,6 +16,7 @@ export {
 export { WorkflowLine, WorkflowLineProgress } from "./workflow/WorkflowLine";
 export {
   type CanCancelWorkflow,
+  type CanRecoverWorkflow,
   cancelWorkflow,
   nextRunWindow,
   placeWorkflows,
@@ -25,5 +26,6 @@ export {
   workflowActivity,
   workflowLive,
   workflowPaused,
+  workflowRecoverable,
   workflowStartedAt,
 } from "./workflow/workflow-helpers";

@@ -778,16 +778,16 @@ it("formats Epic milestones, Phase 0/1/2 Wave DAG, Verifier verdict, and Breaker
   expect(dispatched[0]).toMatchObject({
     kind: "workflow-resume",
     runId: epicRun.id,
-    epoch: epicRun.epoch,
     breakerId: "brk-1",
     decision: "retry-wave",
     note: "retry after fixing fixture",
   });
+  expect(Object.hasOwn(dispatched[0], "epoch")).toBe(false);
   expect(dispatched[1]).toMatchObject({
     kind: "workflow-rollback",
     runId: epicRun.id,
-    epoch: epicRun.epoch,
     waveIndex: 0,
   });
+  expect(Object.hasOwn(dispatched[1], "epoch")).toBe(false);
   expect(notifications).toHaveLength(2);
 });

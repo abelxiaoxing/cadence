@@ -12,6 +12,7 @@ export function useSidebarWorkflow({
   viewer,
   workbenchStream,
   canCancelWorkflow,
+  canRecoverWorkflow,
   onOpenAgent,
 }: Omit<WorkflowCardProps, "id" | "embedded" | "onChanged"> & {
   signInRequired: boolean;
@@ -37,6 +38,7 @@ export function useSidebarWorkflow({
             id={selectedWorkflow}
             workbenchStream={workbenchStream}
             canCancelWorkflow={canCancelWorkflow}
+            canRecoverWorkflow={canRecoverWorkflow}
             onOpenAgent={onOpenAgent}
           />
         </SectionBoundary>
@@ -49,6 +51,7 @@ export function useSidebarWorkflow({
       viewer,
       workbenchStream,
       canCancelWorkflow,
+      canRecoverWorkflow,
       onOpenAgent,
       close,
     ],

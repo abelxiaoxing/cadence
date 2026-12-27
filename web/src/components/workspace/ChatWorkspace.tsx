@@ -58,6 +58,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     runReader,
     available = enabled,
     canCancelWorkflow,
+    canRecoverWorkflow,
     workbenchStream,
     onChanged,
     hidden = false,
@@ -175,6 +176,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       viewer,
       workbenchStream,
       canCancelWorkflow,
+      canRecoverWorkflow,
       onChanged: onWorkflowChanged,
     }),
     [
@@ -183,6 +185,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       viewer,
       workbenchStream,
       canCancelWorkflow,
+      canRecoverWorkflow,
       onWorkflowChanged,
     ],
   );
