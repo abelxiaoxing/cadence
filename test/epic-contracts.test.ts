@@ -790,3 +790,63 @@ it("parseSpecMarkdown relaxes English/Chinese qualified and numbered headings wi
   expect(subheaded.milestones[0].title).toBe("Phase 1: Core");
   expect(subheaded.milestones[1].title).toBe("Milestone 2: Polish");
 });
+
+it("parseSpecMarkdown keeps milestone ### subheadings mentioning verification/acceptance/exclusions and keeps hyphenated Phase-/Wave- headings in design", () => {
+  const parsed = parseSpecMarkdown(
+    [
+      "## Phase-by-Phase Context",
+      "Background rationale.",
+      "",
+      "## Wave-based Architecture",
+      "Streaming state machine.",
+      "",
+      "## Milestones",
+      "### M1: Core Verification Pipeline — passes unit tests",
+      "### M2: Final Acceptance UI — renders cleanly",
+      "### M3: Exclusions & Non-Goals Audit — logs decisions",
+      "",
+      "## Acceptance",
+      "All gates green.",
+    ].join("\n"),
+  );
+  expect(parsed.design).toContain("## Phase-by-Phase Context");
+  expect(parsed.design).toContain("Background rationale.");
+  expect(parsed.design).toContain("## Wave-based Architecture");
+  expect(parsed.design).toContain("Streaming state machine.");
+  expect(parsed.milestones).toEqual([
+    {
+      id: "M1",
+      title: "Core Verification Pipeline",
+      acceptance: "passes unit tests",
+    },
+    {
+      id: "M2",
+      title: "Final Acceptance UI",
+      acceptance: "renders cleanly",
+    },
+    {
+      id: "M3",
+      title: "Exclusions & Non-Goals Audit",
+      acceptance: "logs decisions",
+    },
+  ]);
+  expect(parsed.nonGoals).toEqual([]);
+  expect(parsed.acceptance).toBe("All gates green.");
+
+  // Same-level headings after `### Milestones` still switch sections, and spaced dashes still match.
+  const sameDepth = parseSpecMarkdown(
+    [
+      "### Phases - Breakdown",
+      "- [m1] First — ok",
+      "### Acceptance",
+      "Verified.",
+    ].join("\n"),
+  );
+  expect(sameDepth.milestones.map((m) => m.id)).toEqual(["m1"]);
+  expect(sameDepth.acceptance).toBe("Verified.");
+
+  const emDash = parseSpecMarkdown(
+    ["## Waves — Schedule", "- [m1] Wave 0 — ok"].join("\n"),
+  );
+  expect(emDash.milestones.map((m) => m.id)).toEqual(["m1"]);
+});

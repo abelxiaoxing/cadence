@@ -1110,11 +1110,11 @@ export interface ParsedSpecMarkdown {
 const HEADING_PREFIX_RE =
   /^(?:[（(](?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[）)]\s*[:：.、\-–—]?\s*|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)\s*[.、)）:：\-–—]\s*|第\s*(?:\d+|[一二三四五六七八九十]+)\s*[部分章节步阶段]?\s*[:：.、\s\-–—]\s*|(?:step|part|section)\s+\d+\s*[:：.\-–—]\s*)/iu;
 const MILESTONE_HEADING =
-  /(?:^|[\s/&|（(【\[:：\-–—])(?:milestones?|roadmap)(?=$|[\s/&|）)】\]:：\-–—,，])|^(?:(?:delivery|implementation|execution|project|development|rolling)\s+)?(?:waves?|phases?)(?=$|\s*[&/|（(【\[:：\-–—]|\s+(?:and|plan|breakdown|schedule|criteria|pass|acceptance|milestones?|overview)\b)|(?:里程碑|波次|路线图)|(?:^|[\s/·\-])(?:(?:研发|开发|实施|交付|执行|主要|各|分)?阶段(?:划分|计划|规划|目标|拆分|安排|清单|列表|任务|里程碑)?)(?=$|[\s/&|与及和（(【\[:：\-–—,，])/iu;
+  /(?:^|[\s/&|（(【\[:：–—])(?:milestones?|roadmap)(?=$|[\s/&|）)】\]:：–—,，])|^(?:(?:delivery|implementation|execution|project|development|rolling)\s+)?(?:waves?|phases?)(?=$|\s*[&/|（(【\[:：–—]|\s+-|\s+(?:and|plan|breakdown|schedule|criteria|pass|acceptance|milestones?|overview)\b)|(?:里程碑|波次|路线图)|(?:^|[\s/·])(?:(?:研发|开发|实施|交付|执行|主要|各|分)?阶段(?:划分|计划|规划|目标|拆分|安排|清单|列表|任务|里程碑)?)(?=$|[\s/&|与及和（(【\[:：–—,，])/iu;
 const NON_GOALS_HEADING =
-  /(?:^|[\s/&|（(【\[:：\-–—])(?:non[- ]?goals?|out[- ]?of[- ]?scope|exclusions?)(?=$|[\s/&|）)】\]:：\-–—,，])|(?:非目标|不做|不在范围|范围外|排除项)/iu;
+  /(?:^|[\s/&|（(【\[:：–—])(?:non[- ]?goals?|out[- ]?of[- ]?scope|exclusions?)(?=$|[\s/&|）)】\]:：–—,，])|(?:非目标|不做|不在范围|范围外|排除项)/iu;
 const ACCEPTANCE_HEADING =
-  /(?:^|[\s/&|（(【\[:：\-–—])(?:acceptance(?:\s+criteria)?|verification(?:\s+criteria)?|definition\s+of\s+done|done(?:\s+criteria)?|(?:pass|success)\s+criteria)(?=$|[\s/&|）)】\]:：\-–—,，])|(?:验收(?:标准|条件|要求)?|完成标准|通过标准|验证标准)/iu;
+  /(?:^|[\s/&|（(【\[:：–—])(?:acceptance(?:\s+criteria)?|verification(?:\s+criteria)?|definition\s+of\s+done|done(?:\s+criteria)?|(?:pass|success)\s+criteria)(?=$|[\s/&|）)】\]:：–—,，])|(?:验收(?:标准|条件|要求)?|完成标准|通过标准|验证标准)/iu;
 
 function stripHeadingPrefix(label: string): string {
   return label.trim().replace(HEADING_PREFIX_RE, "").trim();
@@ -1131,6 +1131,7 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
   const lines = spec.replace(/\r\n/gu, "\n").split("\n");
   type Section = "design" | "milestones" | "nonGoals" | "acceptance";
   let current: Section = "design";
+  let milestoneDepth = 0;
   const sections: Record<Section, string[]> = {
     design: [],
     milestones: [],
@@ -1139,28 +1140,28 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
   };
 
   for (const line of lines) {
-    const heading = /^#{1,3}\s+(.+?)\s*#*$/u.exec(line);
+    const heading = /^(#{1,3})\s+(.+?)\s*#*$/u.exec(line);
     if (heading) {
-      const label = stripHeadingPrefix(heading[1]);
+      const level = heading[1].length;
+      // Level-3 subheadings strictly deeper than the active Milestones heading
+      // (e.g. `### M1: Core Verification Pipeline`) stay as milestone items
+      // even when their titles mention acceptance/verification/exclusion words.
+      if (current === "milestones" && level === 3 && level > milestoneDepth) {
+        sections.milestones.push(line);
+        continue;
+      }
+      const label = stripHeadingPrefix(heading[2]);
       if (NON_GOALS_HEADING.test(label)) {
         current = "nonGoals";
         continue;
       }
       if (MILESTONE_HEADING.test(label)) {
-        if (current === "milestones" && line.startsWith("### ")) {
-          sections.milestones.push(line);
-          continue;
-        }
         current = "milestones";
+        milestoneDepth = level;
         continue;
       }
       if (ACCEPTANCE_HEADING.test(label)) {
         current = "acceptance";
-        continue;
-      }
-      // Subheadings under Milestones (e.g. `### M1: Core`) stay inside milestones.
-      if (current === "milestones" && line.startsWith("### ")) {
-        sections.milestones.push(line);
         continue;
       }
       current = "design";
