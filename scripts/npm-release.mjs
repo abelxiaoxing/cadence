@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { auditPackage } from "./package-audit.mjs";
+import { archiveBodies, auditPackage } from "./package-audit.mjs";
 
 const repository = "abelxiaoxing/cadence";
 const packageName = "@abelxiaoxing/cadence";
@@ -12,11 +12,9 @@ const registry = "https://registry.npmjs.org";
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const stableVersion = (value) =>
   typeof value === "string" && versionPattern.exec(value)?.[0] === value;
-// Only readonly publication observations are retried, never npm publish.
-// One monotonic window bounds metadata reads and polling delays; npm may still
-// be processing the version when it ends, which is pending, not a failure.
-const observationWindowMs = 5 * 60_000;
-const observationDelayMs = 5000;
+// Post-publish confirmation makes one immediate readonly check bounded by this
+// per-request timeout; npm often processes OIDC publishes asynchronously, so
+// pending visibility exits cleanly without blocking the runner in a poll loop.
 const requestTimeoutMs = 30_000;
 const refuse = (reason) => {
   throw new Error(`npm-release-${reason}`);
@@ -99,21 +97,16 @@ export function assertUnpublished(version, latest, existing) {
     refuse("version-not-newer-than-latest");
 }
 
-// The observation window ended before npm finished processing the version.
-class ObservationExpired extends Error {}
-
 // Await the original fetch/body operation, not a Promise.race that abandons it.
 // The request timer stays owned through body consumption and is always cleared.
-async function request(url, fetcher, consume, deadline = Infinity) {
-  const remaining = deadline - performance.now();
-  if (remaining <= 0) throw new ObservationExpired();
+async function request(url, fetcher, consume) {
   const controller = new AbortController();
   const timer = setTimeout(
     () =>
       controller.abort(
         new DOMException("Registry request timed out", "TimeoutError"),
       ),
-    Math.min(requestTimeoutMs, Math.ceil(remaining)),
+    requestTimeoutMs,
   );
   try {
     const response = await fetcher(url, {
@@ -124,19 +117,10 @@ async function request(url, fetcher, consume, deadline = Infinity) {
     try {
       const value = await consume(response);
       controller.signal.throwIfAborted();
-      if (performance.now() >= deadline) throw new ObservationExpired();
       return value;
     } finally {
       if (response.body && !response.bodyUsed) await response.body.cancel();
     }
-  } catch (error) {
-    if (
-      controller.signal.aborted &&
-      performance.now() >= deadline &&
-      (error === controller.signal.reason || error?.name === "AbortError")
-    )
-      throw new ObservationExpired();
-    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -146,7 +130,6 @@ export async function registryVersion(
   version,
   missing = false,
   fetcher = fetch,
-  deadline = Infinity,
 ) {
   return request(
     `${registry}/${packageName.replace("/", "%2f")}/${encodeURIComponent(version)}`,
@@ -165,7 +148,6 @@ export async function registryVersion(
         refuse("registry-version-identity");
       return value;
     },
-    deadline,
   );
 }
 
@@ -221,6 +203,12 @@ export function releaseArchive(
   return artifact;
 }
 
+/** Verify shipped relative runtime imports when devDependencies are installed
+ * (`prepare`); `publish` runs `--source-only` without `node_modules`. */
+export async function auditReleaseImports(archive) {
+  const { assertImportClosure } = await import("./import-closure.mjs");
+  assertImportClosure(archiveBodies(archive));
+}
 /** An already audited release tarball, named by its version, for confirmation. */
 export function auditedArchive(directory, expectedSha256) {
   const [entry] = readdirSync(directory);
@@ -233,13 +221,8 @@ export function auditedArchive(directory, expectedSha256) {
  * audited digests and is `latest`, false while npm is still processing it.
  * npm clients verify every downloaded tarball against `dist.integrity`, so a
  * matching integrity binds what users install to the audited bytes. */
-export async function observePublished(
-  version,
-  artifact,
-  fetcher = fetch,
-  deadline = Infinity,
-) {
-  const published = await registryVersion(version, true, fetcher, deadline);
+export async function observePublished(version, artifact, fetcher = fetch) {
+  const published = await registryVersion(version, true, fetcher);
   // Reject definite corruption before a stale/stalled latest can hide it.
   if (published) {
     if (
@@ -253,30 +236,18 @@ export async function observePublished(
     )
       refuse("published-tarball-url");
   }
-  const latest = await registryVersion("latest", false, fetcher, deadline);
+  const latest = await registryVersion("latest", false, fetcher);
   if (newerThan(latest.version, version)) refuse("latest-moved-ahead");
   return published !== null && latest.version === version;
 }
 
-/** Poll for one fixed window. The end of the window is `pending`, not a
- * failure: npm acknowledges a publish and then processes it asynchronously,
- * sometimes for longer than this job should wait. */
+/** One immediate readonly check right after `npm publish` without polling:
+ * returns "confirmed" when the registry already serves the audited digests as
+ * `latest`, or "pending" while npm is still processing asynchronously. */
 export async function confirmPublished(version, artifact, fetcher = fetch) {
-  const deadline = performance.now() + observationWindowMs;
-  try {
-    for (;;) {
-      if (await observePublished(version, artifact, fetcher, deadline))
-        return "confirmed";
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) return "pending";
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(observationDelayMs, remaining)),
-      );
-    }
-  } catch (error) {
-    if (error instanceof ObservationExpired) return "pending";
-    throw error;
-  }
+  return (await observePublished(version, artifact, fetcher))
+    ? "confirmed"
+    : "pending";
 }
 
 const receipt = (outcome) =>
@@ -383,6 +354,7 @@ async function main() {
   const artifact = releaseArchive(root, directory, version, expectedSha256, {
     sourceOnly,
   });
+  if (!sourceOnly) await auditReleaseImports(artifact.archive);
   if (env.GITHUB_OUTPUT)
     appendFileSync(
       env.GITHUB_OUTPUT,

@@ -15,6 +15,7 @@ import {
   assertReleaseCheckout,
   assertUnpublished,
   auditedArchive,
+  auditReleaseImports,
   confirmationReport,
   confirmPublished,
   observePublished,
@@ -321,6 +322,38 @@ it("sourceOnly release audits require the bound transport digest from prepare", 
     }).sha256,
   ).toBe(expected);
 });
+it("full prepare audits also verify shipped relative runtime import closure", async () => {
+  const writeTar = (files) => {
+    const file = join(temp(), `abelxiaoxing-cadence-${version}.tgz`);
+    writeFileSync(
+      file,
+      gzipSync(
+        Buffer.concat([
+          ...Object.entries(files).map(([name, body]) =>
+            header(`package/${name}`, 48, body),
+          ),
+          Buffer.alloc(1024),
+        ]),
+      ),
+    );
+    return file;
+  };
+  await expect(
+    auditReleaseImports(
+      writeTar({
+        "src/entry.mjs": 'import "./present.mjs";\n',
+        "src/present.mjs": "export const ok = true;\n",
+      }),
+    ),
+  ).resolves.toBeUndefined();
+  await expect(
+    auditReleaseImports(
+      writeTar({
+        "src/entry.mjs": 'import "./missing.mjs";\n',
+      }),
+    ),
+  ).rejects.toThrow("package-import-missing");
+});
 it("confirmation reads the version and digests of one already audited tarball", () => {
   const f = archiveFixture();
   const sha256 = digest("sha256", f.bytes);
@@ -394,64 +427,34 @@ it("one observation says whether the version is public as latest yet", async () 
 function fakeObservationClock() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 }
-it("readonly observation tolerates minutes of propagation without resetting the deadline or publishing", async () => {
-  fakeObservationClock();
-  const visibleAt = performance.now() + 120_000;
-  const f = registryFixture({
-    get missing() {
-      return performance.now() < visibleAt;
-    },
-    get latest() {
-      return performance.now() < visibleAt ? "2.0.38" : version;
-    },
-  });
-  const done = vi.fn();
-  const operation = confirmPublished(version, f.artifact, f.fetcher).then(done);
-  await vi.advanceTimersByTimeAsync(119_999);
-  expect(done).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  await operation;
-  expect(done).toHaveBeenCalledWith("confirmed");
-  for (const [, options] of f.fetcher.mock.calls) {
-    expect(options.method).toBeUndefined();
-    expect(options.body).toBeUndefined();
-    expect(options.headers).toBeUndefined();
-  }
-  expect(vi.getTimerCount()).toBe(0);
-});
 it.each(["version", "latest"])(
-  "%s still processing at the end of one fixed window is pending, not a failure",
+  "one immediate check returns pending without polling when %s is still processing",
   async (phase) => {
     fakeObservationClock();
     const f = registryFixture({
       missing: phase === "version",
       latest: "2.0.38",
     });
-    const outcome = confirmPublished(version, f.artifact, f.fetcher);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await expect(outcome).resolves.toBe("pending");
-    expect(performance.now()).toBe(5 * 60_000);
-    const calls = f.fetcher.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(f.fetcher).toHaveBeenCalledTimes(calls);
+    await expect(
+      confirmPublished(version, f.artifact, f.fetcher),
+    ).resolves.toBe("pending");
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    for (const [, options] of f.fetcher.mock.calls) {
+      expect(options.method).toBeUndefined();
+      expect(options.body).toBeUndefined();
+      expect(options.headers).toBeUndefined();
+    }
     expect(vi.getTimerCount()).toBe(0);
   },
 );
 it.each(["headers", "json-body"])(
-  "the remaining deadline aborts a stalled %s, joins the original read and ends pending",
+  "the per-request timeout aborts a stalled %s and joins the original read",
   async (phase) => {
     fakeObservationClock();
-    const f = registryFixture({
-      get missing() {
-        return performance.now() < 290_000;
-      },
-      latest: "2.0.38",
-    });
+    const f = registryFixture();
     let signal,
       aborted = false;
-    const fetcher = vi.fn((url, options) => {
-      if (performance.now() < 290_000 || url.endsWith("/latest"))
-        return f.fetcher(url, options);
+    const fetcher = vi.fn((_, options) => {
       signal = options.signal;
       if (phase === "headers")
         return new Promise((_, reject) =>
@@ -481,52 +484,20 @@ it.each(["headers", "json-body"])(
         ),
       );
     });
-    const outcome = confirmPublished(version, f.artifact, fetcher);
-    await vi.advanceTimersByTimeAsync(299_999);
+    const outcome = confirmPublished(version, f.artifact, fetcher).catch(
+      (error) => error,
+    );
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(signal.aborted).toBe(false);
     expect(aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    await expect(outcome).resolves.toBe("pending");
+    expect((await outcome).name).toBe("TimeoutError");
     expect(aborted).toBe(true);
     expect(signal.aborted).toBe(true);
+    expect(fetcher).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   },
 );
-it("keeps the original per-request timeout rather than granting each request five minutes", async () => {
-  fakeObservationClock();
-  const f = registryFixture();
-  const fetcher = vi.fn(
-    (_, { signal }) =>
-      new Promise((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), {
-          once: true,
-        });
-      }),
-  );
-  const outcome = confirmPublished(version, f.artifact, fetcher).catch(
-    (error) => error,
-  );
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect((await outcome).name).toBe("TimeoutError");
-  expect(fetcher).toHaveBeenCalledOnce();
-  expect(vi.getTimerCount()).toBe(0);
-});
-it("network time consumes the total deadline and the final sleep is shortened", async () => {
-  fakeObservationClock();
-  const f = registryFixture({ missing: true, latest: "2.0.38" });
-  const fetcher = vi.fn(
-    (url, options) =>
-      new Promise((resolve) => {
-        setTimeout(() => resolve(f.fetcher(url, options)), 700);
-      }),
-  );
-  const outcome = confirmPublished(version, f.artifact, fetcher);
-  await vi.advanceTimersByTimeAsync(300_000);
-  await expect(outcome).resolves.toBe("pending");
-  // 47 rounds use 1400ms network + 5000ms sleep; last sleep has only 4200ms.
-  expect(fetcher).toHaveBeenCalledTimes(94);
-  expect(vi.getTimerCount()).toBe(0);
-});
 it.each(["digest", "url"])(
   "a %s mismatch refuses before reading stale latest",
   async (kind) => {
@@ -684,7 +655,8 @@ it("the parsed workflow isolates OIDC, pins actions and transports only the audi
       .filter((s) => s.run)
       .map((s) => s.run)
       .join("\n");
-  expect(runs(prepare)).toContain("bun run verify");
+  expect(runs(prepare)).toContain("bun run build");
+  expect(runs(prepare)).not.toContain("bun run verify");
   expect(runs(prepare)).toContain("bun install --frozen-lockfile");
   expect(runs(prepare)).toContain(
     'bun pm pack --destination "$TMPDIR/release"',
@@ -712,7 +684,7 @@ it("the parsed workflow isolates OIDC, pins actions and transports only the audi
   expect(index(prepare, "preflight")).toBeLessThan(
     index(prepare, "bun install"),
   );
-  expect(index(prepare, "bun run verify")).toBeLessThan(
+  expect(index(prepare, "bun run build")).toBeLessThan(
     index(prepare, "bun pm pack"),
   );
   expect(index(prepare, "bun pm pack")).toBeLessThan(

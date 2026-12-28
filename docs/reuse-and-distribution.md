@@ -111,7 +111,8 @@ Pre-release/build-metadata tags, forks, moved/deleted tags, dirty checkouts, exi
 This stable-release lane owns registry, access and dist-tag options; `package.json` must not add a competing `publishConfig`.
 
 The preparation job has no OIDC permission.
-It installs the frozen lockfile on its disposable runner, runs the sole gate, and audits a separate real Bun tarball.
+Full verification (`bun run verify` and local live checks) runs locally before tagging.
+On its disposable runner, `prepare` installs the frozen lockfile, runs `bun run build` for the gitignored operator/service/Web outputs, packs a real Bun tarball, and audits every package member, body, Agent pin, notice, WOFF2 font and relative runtime import closure.
 A fresh publish job installs no project dependencies and builds nothing.
 It downloads the immutable artifact by ID, checks its SHA-256 and binds every tracked source body, Agent pin, notice, WOFF2 font, Web asset manifest/identity and native contract identity against the clean tagged source (`--source-only`), then calls `npm publish` once with lifecycle scripts disabled.
 Only that job receives the OIDC permission.
@@ -126,13 +127,13 @@ The live-ref/latest checks are not a transaction with other maintainers; an exte
 
 ### Delayed or pending publication
 
-npm acknowledges `npm publish` and then processes the package asynchronously, sometimes for longer than the confirmation window, before its version and `latest` become publicly visible.
-The confirmation step polls readonly metadata within one monotonic window; the window, interval and per-request ceiling live beside the constants in `scripts/npm-release.mjs`.
+npm acknowledges `npm publish` and then processes the package asynchronously before its version and `latest` become publicly visible.
+The confirmation step performs one immediate readonly metadata check (bounded by the per-request timeout in `scripts/npm-release.mjs`) without blocking the runner in a polling loop.
 A candidate-version 404 and a lagging `latest` mean npm is still processing.
 Digest, identity or tarball-URL mismatches and a newer `latest` refuse immediately; other HTTP, transport, per-request timeout and malformed-response failures are not treated as propagation.
-Each request is limited by the remaining window, aborted on expiry and awaited through settlement.
+Each request is bounded by its timeout, aborted on expiry and awaited through settlement.
 
-If the window ends while npm is still processing, a successful publish ends the job with a **pending** warning rather than a failure: no mismatch was observed, but registry visibility is not yet confirmed and the version is not safe to reuse.
+If npm is still processing when that check runs, a successful publish ends the job with a **pending** warning rather than a failure: no mismatch was observed, but registry visibility is not yet confirmed and the version is not safe to reuse.
 After a failed or unknown publish outcome, pending still fails the job.
 Confirm a pending publication later with one readonly observation of that run's audited artifact while it is retained; the digest is the run's `RELEASE_SHA256`, printed in its summary:
 

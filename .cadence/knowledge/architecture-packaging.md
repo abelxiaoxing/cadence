@@ -43,7 +43,8 @@ Anchors: `src/service/pi-sdk-paths.ts#resolveManagedPiRelease`, `src/service/pi-
 
 ### Publish npm releases only through the GitHub Actions OIDC workflow
 
-Local `npm publish` or token fallbacks bypass clean-checkout artifact auditing and Trusted Publishing. `.github/workflows/publish.yml` and `scripts/npm-release.mjs` bind exact source, tag, archive and registry confirmation with one monotonic deadline; delayed visibility retries readonly checks only, never replays publication.
+Local `npm publish` or token fallbacks bypass clean-checkout artifact auditing and Trusted Publishing.
+Full verification (`bun run verify` and local live checks) runs locally before tagging; `.github/workflows/publish.yml` and `scripts/npm-release.mjs` isolate OIDC by building, packing and auditing package members/import closure in `prepare`, then verifying `--source-only`, publishing and performing one immediate readonly registry check in `publish` (delayed visibility ends pending for manual `npm-release.mjs check`, never blocks in a polling loop or replays publication).
 
 Anchors: `.github/workflows/publish.yml`, `scripts/npm-release.mjs`, `docs/reuse-and-distribution.md`
 

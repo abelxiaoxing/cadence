@@ -23,7 +23,7 @@ jobs:
       github.repository == 'abelxiaoxing/cadence' &&
       github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.candidate.outputs.sha256 }}
@@ -51,13 +51,13 @@ jobs:
           no-cache: true
       - name: Install locked development dependencies
         run: bun install --frozen-lockfile
-      - name: Sole integration and release gate
-        run: bun run verify
+      - name: Build release outputs
+        run: bun run build
       - name: Pack the exact release candidate
         run: |
           mkdir "$TMPDIR/release"
           bun pm pack --destination "$TMPDIR/release"
-      - name: Audit every package member and body
+      - name: Audit every package member, body and import closure
         id: candidate
         run: node scripts/npm-release.mjs audit "$TMPDIR/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,7 +111,7 @@ jobs:
         env:
           RELEASE_ARCHIVE: ${{ steps.candidate.outputs.archive }}
         run: npm publish "$RELEASE_ARCHIVE" --access public --tag latest --ignore-scripts --registry https://registry.npmjs.org
-      - name: Confirm registry digests and latest
+      - name: Check immediate registry visibility and digests
         if: ${{ !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
         env:
           RELEASE_PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
