@@ -622,6 +622,11 @@ describe("Scenario 4: real Git worktrees, programmatic write-scope guard, and 3-
     last.status = "failed";
     last.text =
       "tasks[0].acceptance.redBaseline.expectedExitCode: integer 1–125";
+    d.engine.runner.checkpoint(
+      d.live,
+      "wave-align-head",
+      "owner prepared a new attempt",
+    );
     let received = "";
     d.engine.runner.worker = async (
       live,
@@ -745,6 +750,34 @@ describe("Scenario 4: real Git worktrees, programmatic write-scope guard, and 3-
         ],
       });
       objections.push((await checkRoute!(overlapping, [])) as string | null);
+      const implicit = {
+        tasks: ["p1", "p2"].map((id) => ({
+          id,
+          title: id,
+          instructions: "work",
+          writes: ["src/shared"],
+        })),
+      };
+      expect(await checkRoute!(JSON.stringify(implicit), [])).toContain(
+        "overlapping writeScope",
+      );
+      expect(
+        await checkRoute!(
+          JSON.stringify({
+            hotspots: ["src/shared"],
+            tasks: implicit.tasks.slice(0, 1),
+          }),
+          [],
+        ),
+      ).toContain("conflict");
+      expect(
+        await checkRoute!(
+          JSON.stringify({
+            tasks: [implicit.tasks[0], { ...implicit.tasks[1], after: ["p1"] }],
+          }),
+          [],
+        ),
+      ).toBeNull();
 
       // 3. Valid 3-stage plan with pairwise-disjoint Stage 1 writeScopes -> accepted!
       const valid = JSON.stringify({

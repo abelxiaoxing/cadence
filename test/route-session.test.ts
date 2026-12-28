@@ -95,11 +95,14 @@ it("distinguishes different acceptance errors while correcting the same task", a
     command: ["node", "probe.mjs"],
     outputAssertions: { mustMatch: ["expected 2"] },
   };
-  const greenCriteria = { description: "sum is 2" };
+  const greenCriteria = { description: "sum is 2", command: "node test.mjs" };
   for (const [redBaseline, field] of [
     [{ ...red, expectedExitCode: 0 }, "expectedExitCode"],
-    [{ ...red, outputAssertions: undefined }, "outputAssertions.mustMatch"],
-    [{ ...red, description: "" }, "description"],
+    [
+      { ...red, outputAssertions: { mustMatch: [".*"] } },
+      "outputAssertions.mustMatch",
+    ],
+    [{ ...red, command: ["node", "x".repeat(4096)] }, "command"],
   ] as const) {
     await call(session, tool, {
       tasks: [{ ...task("sum"), acceptance: { redBaseline, greenCriteria } }],
@@ -115,6 +118,23 @@ it("distinguishes different acceptance errors while correcting the same task", a
   };
   expect(await call(session, tool, fixed)).toEqual(fixed);
   expect(session.stop).toBe("");
+});
+
+it("counts a repeated list-limit violation even if the oversize count changes", async () => {
+  const session = new RouteSession([]);
+  const tool = createRouteTool();
+  for (const length of [70, 69, 68]) {
+    await call(session, tool, {
+      tasks: [
+        {
+          ...task("core"),
+          protectedTestPaths: Array.from({ length }, (_, i) => `tests/${i}.js`),
+        },
+      ],
+    });
+  }
+  expect(session.stop).toContain("3 consecutive matching refusals");
+  expect(session.stop).toContain("protectedTestPaths");
 });
 
 it("distinguishes silence from refusal and corrects an owner objection in the same session", async () => {

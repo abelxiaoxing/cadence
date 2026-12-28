@@ -473,7 +473,10 @@ it("requires bounded failure evidence from planners and preserves historical Red
         title: "Sum",
         instructions: "Fix the sum",
         writes: ["sum.mjs"],
-        acceptance: { redBaseline, greenCriteria: { description: "sum is 5" } },
+        acceptance: {
+          redBaseline,
+          greenCriteria: { description: "sum is 5", command: "node check.mjs" },
+        },
       },
     ],
   });
@@ -1062,8 +1065,6 @@ it("normalizes full-field worker submission placeholders and snake_case task IDs
           prepareRouteArguments({
             action: "plan",
             reason: "",
-            waveIndex: 0,
-            milestones: [],
             hotspots: [],
             protectedTestPaths: [],
             tasks: [
@@ -1074,16 +1075,13 @@ it("normalizes full-field worker submission placeholders and snake_case task IDs
                 writes: ["src/core.ts"],
                 after: null,
                 stage: 0,
-                writeScope: { allow: ["src/core.ts"], denyHotspots: [] },
                 denyHotspots: [],
                 acceptance: {
                   redBaseline: { description: "", command: "" },
                   greenCriteria: {
-                    description: "Core passes",
-                    command: "",
+                    command: "node test/core.js",
                     outputAssertions: { mustMatch: [], mustNotMatch: [] },
                   },
-                  protectedTestPaths: [],
                 },
                 protectedTestPaths: [],
               },
@@ -1107,9 +1105,9 @@ it("normalizes full-field worker submission placeholders and snake_case task IDs
     "wave1-integration",
   ]);
   expect(decodedRoute.tasks[1].after).toEqual(["wave1-core"]);
-  expect(decodedRoute.tasks[0].writeScope).toEqual({ allow: ["src/core.ts"] });
+  expect(decodedRoute.tasks[0].writes).toEqual(["src/core.ts"]);
   expect(decodedRoute.tasks[0].acceptance).toEqual({
-    greenCriteria: { description: "Core passes" },
+    greenCriteria: { description: "Core", command: "node test/core.js" },
   });
 
   const preparedReport = validateToolArguments(

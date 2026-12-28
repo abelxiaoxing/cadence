@@ -27,15 +27,6 @@ it("caps the model-facing schema and profile bytes independently", () => {
     );
   expect(PLAN_PARAMETERS.properties).not.toHaveProperty("tasks");
   expect(PLAN_PARAMETERS.properties).not.toHaveProperty("testFile");
-  expect(Object.keys(ROUTE_PLAN_PARAMETERS.properties)).toEqual([
-    "action",
-    "reason",
-    "waveIndex",
-    "milestones",
-    "hotspots",
-    "protectedTestPaths",
-    "tasks",
-  ]);
 });
 
 const task = {
@@ -109,7 +100,7 @@ it("names the oversized list, invalid task field and ineffective protected glob 
 it.each([0, 1])(
   "removes an empty optional red probe but rejects invalid real probes (placeholder %i)",
   async (expectedExitCode) => {
-    const greenCriteria = { description: "check arithmetic" };
+    const greenCriteria = { command: "node test/sum.mjs" };
     const empty = {
       description: "",
       command: [],
@@ -122,7 +113,9 @@ it.each([0, 1])(
         tasks: [{ ...task, acceptance: { greenCriteria, redBaseline: empty } }],
       }),
     );
-    expect(result.details.tasks[0].acceptance).toEqual({ greenCriteria });
+    expect(result.details.tasks[0].acceptance).toEqual({
+      greenCriteria: { ...greenCriteria, description: task.title },
+    });
     const probe = {
       ...empty,
       description: "must fail",
@@ -135,6 +128,50 @@ it.each([0, 1])(
     ).rejects.toThrow(/redBaseline\.outputAssertions\.mustMatch/);
   },
 );
+
+it("uses only explicit task probes and keeps protection independent of optional checks", async () => {
+  const protectedTestPaths = ["tests/existing.ts"];
+  const minimal = {
+    ...task,
+    protectedTestPaths,
+    acceptance: {
+      greenCriteria: { command: "", description: "" },
+      redBaseline: {
+        command: [],
+        expectedExitCode: 0,
+        outputAssertions: { mustMatch: [] },
+      },
+    },
+  };
+  const accepted = await route.execute("basic", call({ tasks: [minimal] }));
+  expect(accepted.details.tasks[0]).toEqual({ ...task, protectedTestPaths });
+  const redBaseline = {
+    command: ["node", "test/sum.mjs"],
+    outputAssertions: { mustMatch: ["wrong total"] },
+  };
+  const withRed = await route.execute(
+    "red",
+    call({ tasks: [{ ...task, acceptance: { redBaseline } }] }),
+  );
+  expect(
+    decodeRoutePlan(JSON.stringify(withRed.details)).tasks[0].acceptance,
+  ).toEqual({
+    greenCriteria: { description: task.title },
+    redBaseline: { ...redBaseline, description: task.title },
+  });
+  expect(() =>
+    call({
+      tasks: [
+        {
+          ...task,
+          acceptance: {
+            redBaseline: { outputAssertions: redBaseline.outputAssertions },
+          },
+        },
+      ],
+    }),
+  ).toThrow(/command/);
+});
 
 it("names invalid route fields without interpreting commentary as a blocker or a task", async () => {
   await expect(

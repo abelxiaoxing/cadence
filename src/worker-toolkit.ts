@@ -433,8 +433,6 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
     action: Type.Optional(Type.Enum(["plan", "blocked"])),
     reason: Type.Optional(Type.String()),
-    waveIndex: Type.Optional(Type.Integer()),
-    milestones: Type.Optional(paths),
     hotspots: Type.Optional(paths),
     protectedTestPaths: Type.Optional(paths),
     tasks: Type.Optional(
@@ -446,25 +444,32 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
           writes: paths,
           after: Type.Optional(paths),
           stage: Type.Optional(Type.Enum([0, 1, 2])),
-          writeScope: Type.Optional(Type.Object({ allow: paths })),
           denyHotspots: Type.Optional(paths),
           acceptance: Type.Optional(
             Type.Object({
               redBaseline: Type.Optional(
                 Type.Object({
-                  description: Type.String(),
-                  command: Type.Optional(Type.Array(Type.String())),
-                  expectedExitCode: Type.Optional(Type.Integer()),
-                  outputAssertions: Type.Optional(
-                    Type.Object({ mustMatch: paths }),
+                  command: paths,
+                  outputAssertions: Type.Object({
+                    mustMatch: paths,
+                    mustNotMatch: Type.Optional(paths),
+                  }),
+                  expectedExitCode: Type.Optional(
+                    Type.Integer({ minimum: 1, maximum: 125 }),
                   ),
                 }),
               ),
-              greenCriteria: Type.Object({
-                description: Type.String(),
-                command: Type.Optional(Type.String()),
-              }),
-              protectedTestPaths: Type.Optional(paths),
+              greenCriteria: Type.Optional(
+                Type.Object({
+                  command: Type.String(),
+                  outputAssertions: Type.Optional(
+                    Type.Object({
+                      mustMatch: Type.Optional(paths),
+                      mustNotMatch: Type.Optional(paths),
+                    }),
+                  ),
+                }),
+              ),
             }),
           ),
           protectedTestPaths: Type.Optional(paths),
@@ -486,44 +491,40 @@ function cleanRouteOutputAssertions(v: unknown): unknown {
   return Object.keys(out).length ? out : undefined;
 }
 
-function cleanRouteAcceptance(v: unknown): unknown {
+// The title labels extra checks in the execution record. Never synthesize a
+// command or failure evidence. Empty optional objects are provider padding.
+function cleanRouteAcceptance(v: unknown, title: unknown) {
   if (isEmptyPlaceholderValue(v) || isAllEmptyRecord(v)) return undefined;
   if (!isPlainRecord(v)) return v;
-  const out: Record<string, unknown> = { ...v };
-  if (
-    Object.hasOwn(out, "protectedTestPaths") &&
-    isEmptyPlaceholderValue(out.protectedTestPaths)
-  )
-    delete out.protectedTestPaths;
+  const out = { ...v };
   for (const key of ["redBaseline", "greenCriteria"]) {
+    if (isEmptyPlaceholderValue(out[key])) {
+      delete out[key];
+      continue;
+    }
     if (!isPlainRecord(out[key])) continue;
     const probe = { ...out[key] };
     if (isEmptyPlaceholderValue(probe.command)) delete probe.command;
     const assertions = cleanRouteOutputAssertions(probe.outputAssertions);
     if (assertions === undefined) delete probe.outputAssertions;
     else probe.outputAssertions = assertions;
-    if (key === "redBaseline") {
-      if (probe.observed == null || probe.observed === "")
-        delete probe.observed;
-      // Some providers fill every optional field. Only a wholly empty probe
-      // can discard a numeric placeholder, never a command or its evidence.
-      if (
-        probe.expectedExitCode == null ||
+    if (
+      key === "redBaseline" &&
+      (probe.expectedExitCode == null ||
         probe.expectedExitCode === "" ||
-        (!Object.hasOwn(probe, "command") &&
+        (!probe.command &&
           !assertions &&
-          (probe.description == null || probe.description === "") &&
-          (probe.expectedExitCode === 0 || probe.expectedExitCode === 1))
-      )
-        delete probe.expectedExitCode;
+          !probe.description &&
+          (probe.expectedExitCode === 0 || probe.expectedExitCode === 1)))
+    )
+      delete probe.expectedExitCode;
+    if (isAllEmptyRecord(probe)) delete out[key];
+    else {
+      if (probe.description == null || probe.description === "")
+        probe.description = title;
+      out[key] = probe;
     }
-    out[key] = probe;
   }
-  if (
-    isEmptyPlaceholderValue(out.redBaseline) ||
-    isAllEmptyRecord(out.redBaseline)
-  )
-    delete out.redBaseline;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -532,8 +533,7 @@ export function prepareRouteArguments(input: unknown) {
   const plan: Record<string, unknown> = { ...input };
   if (plan.reason == null || plan.reason === "") delete plan.reason;
   if (plan.action == null || plan.action === "") delete plan.action;
-  if (plan.waveIndex == null || plan.waveIndex === "") delete plan.waveIndex;
-  for (const key of ["milestones", "hotspots", "protectedTestPaths"]) {
+  for (const key of ["hotspots", "protectedTestPaths"]) {
     if (isEmptyPlaceholderValue(plan[key])) delete plan[key];
   }
   if (
@@ -556,24 +556,8 @@ export function prepareRouteArguments(input: unknown) {
       for (const key of ["denyHotspots", "protectedTestPaths"]) {
         if (isEmptyPlaceholderValue(task[key])) delete task[key];
       }
-      if (Object.hasOwn(task, "writeScope")) {
-        if (
-          isEmptyPlaceholderValue(task.writeScope) ||
-          isAllEmptyRecord(task.writeScope)
-        ) {
-          delete task.writeScope;
-        } else if (isPlainRecord(task.writeScope)) {
-          const ws: Record<string, unknown> = { ...task.writeScope };
-          if (
-            Object.hasOwn(ws, "denyHotspots") &&
-            isEmptyPlaceholderValue(ws.denyHotspots)
-          )
-            delete ws.denyHotspots;
-          task.writeScope = ws;
-        }
-      }
       if (Object.hasOwn(task, "acceptance")) {
-        const cleaned = cleanRouteAcceptance(task.acceptance);
+        const cleaned = cleanRouteAcceptance(task.acceptance, task.title);
         if (cleaned === undefined) delete task.acceptance;
         else task.acceptance = cleaned;
       }
@@ -593,11 +577,23 @@ export function createRouteTool(
     parameters: ROUTE_PLAN_PARAMETERS,
     prepareArguments: prepareRouteArguments,
     async execute(_id, input, signal) {
-      const text = JSON.stringify(prepareRouteArguments(input));
+      const payload = prepareRouteArguments(input);
+      if (!isPlainRecord(payload)) throw new Error("Submit one route object");
+      if (Array.isArray(payload.tasks)) {
+        for (const task of payload.tasks) {
+          if (!isPlainRecord(task) || !isPlainRecord(task.acceptance)) continue;
+          // A negative probe can use the existing project gates as its green check.
+          if (
+            task.acceptance.redBaseline &&
+            !Object.hasOwn(task.acceptance, "greenCriteria")
+          )
+            task.acceptance.greenCriteria = { description: task.title };
+        }
+      }
+      const text = JSON.stringify(payload);
       if (Buffer.byteLength(text) > ROUTE_INPUT_BYTES)
         throw new Error("Route exceeds 64 KiB");
       const route = decodeRoutePlan(text, { secrets });
-      const payload = JSON.parse(text);
       if (route.action === "plan") delete payload.reason;
       const clean = sanitizeData(payload, secrets);
       if (Buffer.byteLength(clean) > ROUTE_INPUT_BYTES)

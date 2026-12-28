@@ -16,6 +16,7 @@ export interface WaveRoutePromptInput {
   contract?: GoalContract;
   epic?: EpicLedger;
   previousRefusal?: string;
+  previousFiles?: readonly string[];
 }
 
 /** Build a fresh clean-context wave route-planning prompt combining the Goal
@@ -26,13 +27,18 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
   const { plan, reserved, head, branch, epic } = input;
   const contract = input.contract ?? epic?.contract ?? plan.contract;
   const active = epic?.waves[epic.currentWave];
+  const previous = epic?.waves[epic.currentWave - 1];
   const lines = [
     "Submit only this wave's DAG. Use one task when appropriate. Each task needs id (lowercase, digits and hyphens), title, instructions and writes. Include tests, fixtures and docs. Use after for dependencies.",
-    "Use checkout-relative files or directories with forward slashes and no trailing slash. Omit .cadence/ and reserved outputs. writes is the default writeScope.allow. List only relevant protectedTestPaths (literal, not globs; max 64 per list). Lock new tests only in downstream tasks, not globally or in their creator.",
+    "writes defines the allowed scope. Use checkout-relative files or directories, forward slashes, no trailing slash. Omit .cadence/ and reserved outputs. protectedTestPaths locks existing tests globally or per task (literal paths, max 64). Protect new tests only in downstream tasks.",
     "Stages: optional 0 serial prerequisites, 1 disjoint parallel worktrees (default), optional 2 serial integration. Reserve shared files in hotspots for stage 2 only.",
-    'Project checks apply automatically. If they cover the task, omit acceptance. Otherwise use e.g. {"greenCriteria":{"description":"routing regression passes","command":"node test/route.mjs"}}. Green command is optional shell text.',
-    'Only add redBaseline for a reliable pre-edit failure. Example: {"description":"wrong sum","command":["node","test/sum.mjs"],"expectedExitCode":1,"outputAssertions":{"mustMatch":["expected 5 got 0"]}}. Use direct argv, exit 1–125 and specific regex evidence. Otherwise omit the entire redBaseline.',
+    'Default: {"tasks":[{"id":"sum","title":"Fix addition","instructions":"Correct the total and test negative inputs","writes":["src/sum.ts","test/sum.ts"]}]}. Project checks run automatically. Put behavioral requirements in instructions.',
+    "Omit acceptance unless adding commands: greenCriteria.command is shell text; redBaseline requires direct command argv and outputAssertions.mustMatch regexes identifying a specific pre-edit failure (exit 1 by default). Never repeat project checks.",
   ];
+  if (previous?.checkpointCommit)
+    lines.push(
+      "Previous wave paths are lookup hints only. Verify relevant interfaces at HEAD, not the old checkpoint.",
+    );
   // Put the current scope first. Repeating the entire Epic and the opening
   // spec on every wave can push the active milestone beyond the prompt cap.
   const payload = {
@@ -46,6 +52,15 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
       targetBranch: epic.targetBranch,
       currentWave: epic.currentWave,
       activeMilestones: active?.milestoneIds,
+      previousWave:
+        previous?.checkpointCommit &&
+        (previous.status === "done" || previous.status === "merged")
+          ? {
+              index: previous.index,
+              checkpoint: previous.checkpointCommit,
+              changedFiles: input.previousFiles,
+            }
+          : undefined,
       completedWaves: epic.waves
         .filter((w) => w.status === "merged" || w.status === "done")
         .map((w) => w.index),
@@ -117,7 +132,11 @@ export class RouteSession {
         typeof first?.text === "string"
           ? first.text.split("\n\nReceived arguments:", 1)[0]
           : "Route submission refused";
-      this.last = diagnosticText(reason, 512, this.secrets);
+      // SDK diagnostics use tasks.0; owner diagnostics use tasks[0].
+      this.last = diagnosticText(reason, 512, this.secrets).replace(
+        /\btasks\.(\d+)(?=[.\s:]|$)/gu,
+        "tasks[$1]",
+      );
       const tasks = (this.args as { tasks?: { id?: unknown }[] } | null)?.tasks;
       // Use the first violated field/rule, not the rest of an SDK error list or
       // the current size of an over-budget value. A changed task is distinct.
@@ -126,9 +145,12 @@ export class RouteSession {
           /^Validation failed for tool [^\n]+:\n\s*- ([^\n]+)/u,
         )?.[1] ?? this.last;
       const key = issue
-        .replace(/\bis \d+ bytes; at most /gu, "exceeds byte limit ")
-        .replace(/tasks(?:\[(\d+)\]|\.(\d+))(?=[.\s:]|$)/gu, (path, a, b) => {
-          const id = Array.isArray(tasks) && tasks[Number(a ?? b)]?.id;
+        .replace(
+          /\b(is|has) \d+ (bytes|entries); at most /gu,
+          "exceeds $2 limit ",
+        )
+        .replace(/tasks\[(\d+)\](?=[.\s:]|$)/gu, (path, index) => {
+          const id = Array.isArray(tasks) && tasks[Number(index)]?.id;
           return typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/u.test(id)
             ? `task(${id})`
             : path;

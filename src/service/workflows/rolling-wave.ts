@@ -2,6 +2,7 @@
  * single-milestone tasks naturally degenerate to 1 Wave while multi-milestone
  * Epics execute rolling wave-by-wave on the target branch's latest merged HEAD,
  * enforcing PolicyEvaluator and pausing cleanly at the 4-red-line circuit breaker. */
+import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import type {
   CircuitBreakerRecord,
@@ -14,6 +15,7 @@ import {
   type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowStep,
+  workflowBoundary,
 } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import {
@@ -198,24 +200,21 @@ export function buildWaveContext(
     lines.push(
       "Completed Waves (already merged onto target branch — DO NOT redo):",
     );
-    for (const done of completed) {
-      const taskList = done.tasks
-        .filter((t) => t.state === "completed")
-        .map((t) => `${t.id}:${t.title}`)
-        .slice(0, 8)
-        .join(", ");
-      lines.push(
-        `- Wave ${done.index} [${done.milestoneIds.join(", ")}] @ ${done.checkpointCommit?.slice(0, 12) ?? "merged"}${done.checkpointRef ? ` (${done.checkpointRef})` : ""}${taskList ? ` — ${taskList}` : ""}`,
-      );
-    }
+    const latest = completed[completed.length - 1];
+    const taskList = latest.tasks
+      .filter((t) => t.state === "completed")
+      .slice(0, 8)
+      .map((t) => `${t.id}:${t.title}`)
+      .join(", ");
+    lines.push(
+      `${completed.length} merged. Latest: Wave ${latest.index} [${latest.milestoneIds.join(", ")}] @ ${latest.checkpointCommit?.slice(0, 12) ?? "merged"}${taskList ? ` — ${taskList}` : ""}`,
+    );
   } else {
     lines.push("Completed Waves: none yet.");
   }
   if (upcoming.length) {
     lines.push(
-      `Deferred Upcoming Waves (out of scope for Wave ${waveIndex}): ${upcoming
-        .map((w) => `Wave ${w.index}[${w.milestoneIds.join(",")}]`)
-        .join(", ")}`,
+      `${upcoming.length} later wave(s) deferred; next: ${upcoming[0].milestoneIds.join(", ")}.`,
     );
   }
   return clipBytes(lines.join("\n"), 16384);
@@ -661,6 +660,8 @@ export class RollingWaveOrchestrator {
       );
       const baselineResidue = new Set(await worktreeResidue(integration));
       const deliveredAll = new Set<string>(live.delivered);
+      // Reuse the landing diff. Hints never grant scope or carry receipts.
+      let previousFiles: string[] | undefined;
 
       for (
         let waveIndex = getLedger().currentWave;
@@ -749,7 +750,12 @@ export class RollingWaveOrchestrator {
               // 1. Plan ONLY current wave's DAG via planner.planRoute.
               live.routing.planned = live.resumeCandidate?.route;
               if (!live.routing.planned)
-                await this.planner.planRoute(live, integration, waveProposal);
+                await this.planner.planRoute(
+                  live,
+                  integration,
+                  waveProposal,
+                  previousFiles,
+                );
               const route = live.routing.planned as RoutePlan | undefined;
               if (!route) {
                 throw new WorkflowFailure(
@@ -1002,12 +1008,25 @@ export class RollingWaveOrchestrator {
           if (task.state !== "completed") task.state = "completed";
           task.commit ??= landedCommit;
         }
-        for (const path of await committedPaths(
+        const landed = await committedPaths(
           integration,
           latestHead,
           landedCommit,
-        )) {
-          deliveredAll.add(path);
+        );
+        for (const path of landed) deliveredAll.add(path);
+        if (waveIndex + 1 < doneLedger.waves.length) {
+          previousFiles = [];
+          const secrets = this.store.secrets();
+          for (const path of landed) {
+            if (previousFiles.length === 16) break;
+            if (
+              Buffer.byteLength(path) <= 160 &&
+              workflowBoundary(path) &&
+              !path.startsWith(".cadence/") &&
+              sanitizeText(path, secrets) === path
+            )
+              previousFiles.push(path);
+          }
         }
         doneWave.status = "done";
         doneWave.settledAt = Date.now();

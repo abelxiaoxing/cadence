@@ -118,18 +118,10 @@ export async function runEngineer(
   const seededPaths = seed?.projection.files ?? [];
   const route = job.route ?? live.routing.planned;
   const routeHotspots = route?.hotspots ?? [];
-  const taskScope: WriteScope | undefined =
-    job.task &&
-    (scopedTask ||
-      job.task.writeScope !== undefined ||
-      (job.task.denyHotspots?.length ?? 0) > 0)
-      ? effectiveWriteScope(job.task, routeHotspots)
-      : undefined;
-  const writes = taskScope
-    ? concreteAllowPrefixes(job.task!)
-    : child
-      ? job.task!.writes
-      : undefined;
+  const taskScope: WriteScope | undefined = job.task
+    ? effectiveWriteScope(job.task, routeHotspots)
+    : undefined;
+  const writes = job.task ? concreteAllowPrefixes(job.task) : undefined;
   const taskId = job.task?.id ?? "engineer";
   const maxScopeViolations =
     live.epic?.contract.limits.maxScopeViolations ??

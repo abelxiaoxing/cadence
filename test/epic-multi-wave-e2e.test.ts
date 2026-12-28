@@ -466,6 +466,14 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(wave1Design).toContain(wave0MergedCommitAtWave1Start);
       expect(wave1Design).toContain("Wave 0 [m1]");
       expect(wave1PlannerObservedHead).toBe(wave0MergedCommitAtWave1Start);
+      const evidence = JSON.parse(wave1Prompt.split("\n").at(-1)!)
+        .progressLedger.previousWave;
+      expect(evidence.checkpoint).toBe(wave0MergedCommitAtWave1Start);
+      expect(evidence.changedFiles).toEqual([
+        "src/alpha.ts",
+        "src/beta.ts",
+        "src/index.ts",
+      ]);
       expect(wave1PlannerObservedFiles.alpha).toContain("ALPHA");
       expect(wave1PlannerObservedFiles.beta).toContain("BETA");
       expect(wave1PlannerObservedFiles.index).toContain("./alpha.ts");

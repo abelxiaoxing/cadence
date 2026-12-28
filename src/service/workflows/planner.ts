@@ -163,7 +163,12 @@ export class WorkflowPlanner {
     live.run.epic = projectEpicLedger(live.epic);
   }
 
-  async planRoute(live: Live, integration: string, p: WorkflowProposal) {
+  async planRoute(
+    live: Live,
+    integration: string,
+    p: WorkflowProposal,
+    previousFiles?: readonly string[],
+  ) {
     const { plan } = p;
     live.run.phase = "planning";
     this.syncWaveStatus(live, "planning");
@@ -222,7 +227,7 @@ export class WorkflowPlanner {
             );
           }
         }
-        if (task.writeScope || task.denyHotspots?.length) {
+        if (task.writeScope || task.denyHotspots?.length || hotspots.length) {
           const scope = effectiveWriteScope(task, hotspots);
           const denyHotspots = scope.denyHotspots ?? [];
           const conflicting = task.writes.filter(
@@ -237,12 +242,9 @@ export class WorkflowPlanner {
           }
         }
       }
-      // When planning an Epic/Contract wave with explicit Stage 1 writeScopes,
-      // require independent parallel Stage 1 tasks to have pairwise-disjoint scopes.
+      // 'writes' is the scope even when no explicit allow list was supplied.
       if (live.epic || plan.contract) {
-        const stage1 = route.tasks.filter(
-          (t) => (t.stage ?? 1) === 1 && t.writeScope !== undefined,
-        );
+        const stage1 = route.tasks.filter((t) => (t.stage ?? 1) === 1);
         for (let i = 0; i < stage1.length; i++) {
           for (let j = i + 1; j < stage1.length; j++) {
             const a = stage1[i];
@@ -259,7 +261,7 @@ export class WorkflowPlanner {
               )
             ) {
               throw new InvalidRoute(
-                `Stage 1 parallel tasks "${a.id}" and "${b.id}" have overlapping writeScope; assign pairwise-disjoint writeScopes, add an "after" dependency, or move shared hotspot files to a stage 2 integration task`,
+                `Stage 1 parallel tasks "${a.id}" and "${b.id}" have overlapping writeScope; split writes, add an "after" dependency, or move shared files to stage 2`,
               );
             }
           }
@@ -267,13 +269,20 @@ export class WorkflowPlanner {
       }
       return route;
     };
-    const last = live.run.steps.at(-1);
+    const wave = live.epic?.waves[live.epic.currentWave];
+    const last =
+      wave &&
+      (wave.retries ||
+        (wave.breaker?.reason === "retry-limit" &&
+          wave.breaker.resolution?.action === "resume"))
+        ? live.run.steps.findLast((s) => s.kind === "planning")
+        : undefined;
     const prompt = this.runner.boundedPrompt(
       buildWaveRoutePrompt({
+        previousFiles,
         previousRefusal:
-          live.epic?.waves[live.epic.currentWave]?.retries &&
-          last?.kind === "planning" &&
-          last.status === "failed"
+          last?.status === "failed" &&
+          (!wave?.startedAt || (last.timing?.createdAt ?? 0) >= wave.startedAt)
             ? diagnosticText(last.text, 512, this.store.secrets())
             : undefined,
         plan,
