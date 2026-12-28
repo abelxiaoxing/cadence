@@ -12,6 +12,10 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
+import type {
+  ModelSelection,
+  ModelSelector,
+} from "../src/service/contracts/domain.ts";
 import {
   buildGoalContract,
   epicCheckpointRef,
@@ -144,6 +148,8 @@ function createWorkflows(
     thinking: "off" as const,
   };
   const execution = { cwd: root, checkoutRoot: root, version, model };
+  const currentIds = new Set<string>([model.sourceSelectionId]);
+  let unavailable = "";
   const owner = {
     lease,
     state: "idle" as "idle" | "stopping" | "quarantined",
@@ -161,8 +167,21 @@ function createWorkflows(
     gate,
     contexts: { capture: () => execution } as never,
     models: {
-      workerSettings: () => fixtureRuntime(),
-      assertCurrent() {},
+      retainSelection(choice: ModelSelector) {
+        if (choice.model === unavailable) throw new Error("model unavailable");
+        const sourceSelectionId = randomUUID();
+        currentIds.add(sourceSelectionId);
+        return { ...choice, sourceSelectionId };
+      },
+      workerSettings(_cwd: string, selected: ModelSelection) {
+        if (!currentIds.has(selected.sourceSelectionId))
+          throw new Error("stale owner");
+        return fixtureRuntime();
+      },
+      assertCurrent(selected: ModelSelection) {
+        if (!currentIds.has(selected.sourceSelectionId))
+          throw new Error("stale role");
+      },
     } as never,
     choice: {
       snapshot: () => ({ version, selected: model }),
@@ -203,7 +222,17 @@ function createWorkflows(
       output: `${done.stdout}${done.stderr}`.trim(),
     };
   };
-  return { lease, epoch, version, execution, owner, workflows };
+  return {
+    lease,
+    epoch,
+    version,
+    execution,
+    owner,
+    workflows,
+    setUnavailable(value: string) {
+      unavailable = value;
+    },
+  };
 }
 
 describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave rollback (Scenario 8)", () => {
@@ -344,6 +373,22 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       epoch: initial.epoch,
       goal: contract.goal,
       execution: initial.execution,
+      roleModels: {
+        implementation: {
+          requested: {
+            provider: "fixture",
+            model: "pinned-engineer",
+            api: "openai-completions",
+            thinking: "high",
+          },
+          selected: {
+            ...initial.execution.model,
+            model: "pinned-engineer",
+            thinking: "high",
+            sourceSelectionId: randomUUID(),
+          },
+        },
+      },
       status: "running",
       phase: "implementing",
       steps: [],
@@ -573,11 +618,32 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
         return { result: OK_RESULT, step, report };
       };
 
-      restarted.workflows.command(randomUUID(), restarted.epoch, {
-        action: "resume",
+      restarted.execution.model.model = "different-current-default";
+      const resume = {
+        action: "resume" as const,
         runId,
         breakerId: recoveredLedger.activeBreaker!.id,
-        decision: "resume",
+        decision: "resume" as const,
+      };
+      restarted.setUnavailable("pinned-engineer");
+      expect(() =>
+        restarted.workflows.command(randomUUID(), restarted.epoch, resume),
+      ).toThrow("model unavailable");
+      expect(
+        readEpicLedger(restarted.workflows.store, runId)?.activeBreaker?.id,
+      ).toBe(resume.breakerId);
+      restarted.setUnavailable("");
+      restarted.workflows.command(randomUUID(), restarted.epoch, resume);
+      const resumed = restarted.workflows.store.active.get(runId)!;
+      expect(resumed.execution.model?.model).toBe(
+        initial.execution.model.model,
+      );
+      expect(resumed.execution.model?.sourceSelectionId).not.toBe(
+        initial.execution.model.sourceSelectionId,
+      );
+      expect(resumed.run.roleModels?.implementation?.selected).toMatchObject({
+        model: "pinned-engineer",
+        thinking: "high",
       });
       await restarted.workflows.join(runId);
 

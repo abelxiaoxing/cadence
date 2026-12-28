@@ -16,6 +16,7 @@ Multi-milestone `local-merge` plans each wave from target HEAD, records `runs/<r
 `WorkflowRunner` adds `usage.costUsd` to `spentBudgetUsd`; `PolicyEvaluator` gates plans and transitions.
 Resume restores a private seal, route, scope and test obligations, not old receipts or the paused directory.
 Retry replans; neither repeats merged waves.
+After restart, rebind the run's exact model and role selectors before resolving the breaker; selection IDs are owner-local.
 
 Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/runner.ts#spentBudgetUsd`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`
 

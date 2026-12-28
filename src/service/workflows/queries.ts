@@ -53,6 +53,7 @@ import {
   workflowPlanInput,
   workflowWrites,
 } from "../contracts/workflow.ts";
+import { assertConversationDirectory } from "../conversation-contexts.ts";
 import type { AcceptedWorkResult } from "../owner.ts";
 import { hash } from "../private-files.ts";
 import { RepositoryCoordination } from "../repository-coordination.ts";
@@ -96,7 +97,7 @@ import {
 import type { WorkflowMerge } from "./merge.ts";
 import { readAcceptedWorkflow, WorkflowReader } from "./reader.ts";
 import type { WorkflowResearch } from "./research.ts";
-import { bindRoles } from "./role-models.ts";
+import { bindRoles, selector } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   clipBytes,
@@ -1051,7 +1052,7 @@ export class WorkflowQueries {
       r.decision === "resume"
         ? this.pausedCandidate(savedRun, ledger)
         : undefined;
-    const { execution, runtime, modelVersion } = this.resolveResumedContext(
+    const { execution, runtime } = this.resolveResumedContext(
       storedProposal,
       savedRun,
       epoch,
@@ -1059,7 +1060,7 @@ export class WorkflowQueries {
     const resumedProposal: WorkflowProposal = {
       ...storedProposal,
       epoch,
-      model: modelVersion,
+      model: execution.version,
     };
 
     if (breakerWave) {
@@ -1361,42 +1362,43 @@ export class WorkflowQueries {
     };
   }
 
-  /** Capture a valid model/execution context for in-place resume, supporting
-   * both same-epoch resume and cross-restart resume on a new owner epoch. */
+  /** A selection ID belongs to one owner. Rebind the admitted selectors,
+   * including confirmed role changes, before consuming the paused breaker. */
   private resolveResumedContext(
-    storedProposal: WorkflowProposal,
-    savedRun: WorkflowRun,
+    proposal: WorkflowProposal,
+    run: WorkflowRun,
     epoch: string,
-  ): {
-    execution: ExecutionContext;
-    runtime: WorkerRuntime;
-    modelVersion: ChoiceVersion;
-  } {
-    let modelVersion: ChoiceVersion = storedProposal.model;
-    if (modelVersion.epoch !== epoch && this.store.o.choice?.snapshot) {
-      const snap = this.store.o.choice.snapshot();
-      modelVersion = {
-        ...snap.version,
-        ...(modelVersion.conversation
-          ? { conversation: modelVersion.conversation }
-          : {}),
-      };
-    }
-    let execution: ExecutionContext;
-    try {
-      execution = this.store.contexts.capture(modelVersion);
-    } catch {
-      if (!savedRun.execution?.model) throw new ContractError("stale");
-      execution = {
-        ...savedRun.execution,
-        version: { ...savedRun.execution.version, epoch },
-      };
-    }
-    if (!execution.model) throw new ContractError("stale");
-    const runtime = unattendedRuntime(
-      this.store.o.models.workerSettings(execution.cwd, execution.model),
+  ) {
+    const saved = run.execution;
+    if (
+      !saved?.model ||
+      saved.cwd !== proposal.cwd ||
+      saved.checkoutRoot !== this.store.cwd
+    )
+      throw new ContractError("stale");
+    assertConversationDirectory(
+      this.store.cwd,
+      saved.cwd,
+      this.store.secrets(),
     );
-    return { execution, runtime, modelVersion };
+    const { models } = this.store.o;
+    const restarted = saved.version.epoch !== epoch;
+    const model = restarted
+      ? models.retainSelection(selector(saved.model))
+      : saved.model;
+    const execution = restarted
+      ? { ...saved, version: { ...saved.version, epoch }, model }
+      : saved;
+    for (const binding of Object.values(run.roleModels ?? {})) {
+      if (!binding.selected) throw new ContractError("unavailable");
+      if (restarted)
+        binding.selected = models.retainSelection(selector(binding.selected));
+      else models.assertCurrent(binding.selected);
+    }
+    const runtime = unattendedRuntime(
+      models.workerSettings(execution.cwd, model),
+    );
+    return { execution, runtime };
   }
 
   /** Any earlier record of this command identity makes a refusal uncertain:
