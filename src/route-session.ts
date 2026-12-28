@@ -15,6 +15,7 @@ export interface WaveRoutePromptInput {
   branch?: string;
   contract?: GoalContract;
   epic?: EpicLedger;
+  previousRefusal?: string;
 }
 
 /** Build a fresh clean-context wave route-planning prompt combining the Goal
@@ -24,64 +25,53 @@ export interface WaveRoutePromptInput {
 export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
   const { plan, reserved, head, branch, epic } = input;
   const contract = input.contract ?? epic?.contract ?? plan.contract;
-  const lines: string[] = [
-    "Plan the execution route for this approved delivery agreement in a fresh clean context.",
-    "Include test, fixture and document paths in each task's write scope. Use `after` for actual dependencies. A single cohesive task is fine when parallelism is unnecessary.",
+  const active = epic?.waves[epic.currentWave];
+  const lines = [
+    "Submit only this wave's DAG. Use one task when appropriate. Each task needs id (lowercase, digits and hyphens), title, instructions and writes. Include tests, fixtures and docs. Use after for dependencies.",
+    "Use checkout-relative files or directories with forward slashes and no trailing slash. Omit .cadence/ and reserved outputs. writes is the default writeScope.allow. List only relevant protectedTestPaths (literal, not globs; max 64 per list). Lock new tests only in downstream tasks, not globally or in their creator.",
+    "Stages: optional 0 serial prerequisites, 1 disjoint parallel worktrees (default), optional 2 serial integration. Reserve shared files in hotspots for stage 2 only.",
+    'Project checks apply automatically. If they cover the task, omit acceptance. Otherwise use e.g. {"greenCriteria":{"description":"routing regression passes","command":"node test/route.mjs"}}. Green command is optional shell text.',
+    'Only add redBaseline for a reliable pre-edit failure. Example: {"description":"wrong sum","command":["node","test/sum.mjs"],"expectedExitCode":1,"outputAssertions":{"mustMatch":["expected 5 got 0"]}}. Use direct argv, exit 1–125 and specific regex evidence. Otherwise omit the entire redBaseline.',
   ];
-
-  if (contract || epic) {
-    lines.push(
-      "Structure multi-task waves into up to 3 strict stages (`stage` defaults to 1 when omitted):",
-      "- `stage: 0` (optional serial contract/skeleton): shared types, schemas, interfaces or stubs; runs sequentially and integrates onto the checkpoint before any Stage 1 task starts.",
-      "- `stage: 1` (parallel multi-worktree dev): 2..N tasks with pairwise-disjoint `writeScope.allow` running concurrently in isolated detached worktrees; place shared hotspot files (`README.md`, root configs, shared index/router registrations) in `denyHotspots` / route `hotspots`.",
-      "- `stage: 2` (optional serial integration): runs sequentially on the integration worktree after all Stage 1 tasks integrate to wire shared entrypoints and hotspot files.",
-      "For each task provide `writeScope: { allow, denyHotspots? }` and executable `acceptance: { redBaseline?, greenCriteria, protectedTestPaths? }` where applicable. Global protectedTestPaths lock existing regressions for every task. Lock newly created tests only in downstream tasks, never globally or for their creator.",
-      'Optional redBaseline probes run before edits. Give description, command as direct argv (e.g. ["node","test/check.mjs"]), expectedExitCode (default 1) and outputAssertions: {mustMatch:["expected 5 got 0"]} with a regex specific to the missing behavior. No shell quoting or observed verdict. Omit when no reliable probe exists. greenCriteria.command remains shell text.',
-    );
-  }
-
-  const payload: Record<string, unknown> = {
+  // Put the current scope first. Repeating the entire Epic and the opening
+  // spec on every wave can push the active milestone beyond the prompt cap.
+  const payload = {
+    ...(input.previousRefusal
+      ? { previousRefusal: input.previousRefusal }
+      : {}),
     ...(head ? { head } : {}),
     ...(branch ? { branch } : {}),
+    progressLedger: epic && {
+      epicId: epic.epicId,
+      targetBranch: epic.targetBranch,
+      currentWave: epic.currentWave,
+      activeMilestones: active?.milestoneIds,
+      completedWaves: epic.waves
+        .filter((w) => w.status === "merged" || w.status === "done")
+        .map((w) => w.index),
+    },
+    goalContract: contract && {
+      milestones: active
+        ? contract.milestones.filter((m) => active.milestoneIds.includes(m.id))
+        : contract.milestones,
+      goal: contract.goal,
+      contractDigest: contract.contractDigest,
+      delivery: contract.delivery,
+      installs: contract.installs,
+      limits: contract.limits,
+      nonGoals: contract.nonGoals,
+      spec:
+        epic && epic.waves.length > 1
+          ? undefined
+          : contract.spec.slice(0, 4096),
+    },
+    reserved,
     areas: plan.areas,
     documents: plan.documents,
     checks: plan.checks,
     testFile: plan.testFile,
     testFiles: plan.testFiles,
-    reserved,
   };
-
-  if (contract) {
-    payload.goalContract = {
-      goal: contract.goal,
-      contractDigest: contract.contractDigest,
-      delivery: contract.delivery,
-      installs: contract.installs,
-      milestones: contract.milestones,
-      nonGoals: contract.nonGoals,
-      limits: contract.limits,
-      spec: contract.spec.slice(0, 4096),
-    };
-  }
-
-  if (epic) {
-    const activeWave = epic.waves[epic.currentWave];
-    payload.progressLedger = {
-      epicId: epic.epicId,
-      targetBranch: epic.targetBranch,
-      currentWave: epic.currentWave,
-      activeMilestones: activeWave?.milestoneIds ?? [],
-      completedWaves: epic.waves
-        .filter((w) => w.status === "merged" || w.status === "done")
-        .map((w) => ({
-          index: w.index,
-          milestoneIds: w.milestoneIds,
-          status: w.status,
-          checkpointCommit: w.checkpointCommit,
-        })),
-    };
-  }
-
   lines.push(JSON.stringify(payload));
   return lines.join("\n");
 }

@@ -267,8 +267,15 @@ export class WorkflowPlanner {
       }
       return route;
     };
+    const last = live.run.steps.at(-1);
     const prompt = this.runner.boundedPrompt(
       buildWaveRoutePrompt({
+        previousRefusal:
+          live.epic?.waves[live.epic.currentWave]?.retries &&
+          last?.kind === "planning" &&
+          last.status === "failed"
+            ? diagnosticText(last.text, 512, this.store.secrets())
+            : undefined,
         plan,
         reserved,
         head,

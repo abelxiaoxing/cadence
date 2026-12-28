@@ -188,6 +188,12 @@ export function buildWaveContext(
       for (const [k, v] of entries) lines.push(`- ${k}: ${v}`);
     }
   }
+  lines.push(
+    `Current Wave ${waveIndex} Scope (plan and implement ONLY this wave):`,
+  );
+  for (const m of currentMilestones) {
+    lines.push(`- [${m.id}] ${m.title}: ${m.acceptance}`);
+  }
   if (completed.length) {
     lines.push(
       "Completed Waves (already merged onto target branch — DO NOT redo):",
@@ -204,12 +210,6 @@ export function buildWaveContext(
     }
   } else {
     lines.push("Completed Waves: none yet.");
-  }
-  lines.push(
-    `Current Wave ${waveIndex} Scope (plan and implement ONLY this wave):`,
-  );
-  for (const m of currentMilestones) {
-    lines.push(`- [${m.id}] ${m.title}: ${m.acceptance}`);
   }
   if (upcoming.length) {
     lines.push(

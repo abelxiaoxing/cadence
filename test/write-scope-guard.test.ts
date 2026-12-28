@@ -589,6 +589,88 @@ describe("Scenario 4: real Git worktrees, programmatic write-scope guard, and 3-
     ]);
   });
 
+  it("keeps the active milestone and the last planning refusal in a long Epic without replaying the backlog", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    const d = repo.delivery("Route for wave 2");
+    await d.create();
+    const ledger = makeEpicLedger(d.id, d.base);
+    ledger.contract.milestones = Array.from({ length: 28 }, (_, i) => ({
+      id: `m${i + 1}`,
+      title: `W${i + 1}`,
+      acceptance: i === 1 ? "当前波次验收条件" : "后续目标".repeat(125),
+    }));
+    ledger.contract.spec = ledger.contract.milestones
+      .map((m) => m.acceptance)
+      .join("\n")
+      .slice(0, 9000);
+    ledger.currentWave = 1;
+    ledger.waves = ledger.contract.milestones.map((m, i) => ({
+      ...ledger.waves[0],
+      index: i,
+      milestoneIds: [m.id],
+      status: i === 0 ? "done" : "pending",
+      retries: i === 1 ? 1 : 0,
+    }));
+    d.live.epic = ledger;
+    const last = d.engine.runner.step(
+      d.live,
+      "route-plan",
+      "planning",
+      randomUUID(),
+    );
+    last.status = "failed";
+    last.text =
+      "tasks[0].acceptance.redBaseline.expectedExitCode: integer 1–125";
+    let received = "";
+    d.engine.runner.worker = async (
+      live,
+      _cwd,
+      id,
+      prompt,
+      _ro,
+      _version,
+      _roots,
+      kind,
+    ) => {
+      received = prompt;
+      const step = d.engine.runner.step(live, id, kind, randomUUID());
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: JSON.stringify({
+          tasks: [
+            {
+              id: "core",
+              title: "Core",
+              instructions: "Build",
+              writes: ["src/core.ts"],
+            },
+          ],
+        }),
+        output: "",
+        truncated: false,
+      };
+      d.engine.runner.finishStep(live, step, result);
+      return { step, result, report: null };
+    };
+    await d.engine.planner.planRoute(d.live, d.cwd, d.proposal);
+    const payload = JSON.parse(received.split("\n").at(-1)!);
+    expect(payload.progressLedger).toMatchObject({
+      currentWave: 1,
+      activeMilestones: ["m2"],
+      completedWaves: [0],
+    });
+    expect(payload.goalContract.milestones).toEqual([
+      ledger.contract.milestones[1],
+    ]);
+    expect(payload.previousRefusal).toBe(last.text);
+    expect(received).not.toContain("后续目标");
+  });
+
   it("planRoute validates fresh-context 3-stage plans and refuses stage inversion or overlapping Stage 1 writeScopes", async () => {
     const repo = repository("main");
     homes.push(repo.home);

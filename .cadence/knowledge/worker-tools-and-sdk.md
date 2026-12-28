@@ -25,6 +25,7 @@ Anchors: `src/subagent-process.ts#WorkerStandbyPool`, `src/service/host.ts#creat
 ### A readonly planner submits only a DAG or blocker
 
 Pi validates the schema in-session and the owner validates graph and write boundaries.
+Show current milestones, not the backlog; carry only the latest bounded planner refusal into a retry.
 Name invalid fields without echoing commands.
 An owner-accepted route or blocker ends the session without prose.
 `submission-end` must identify the current successful call for its purpose and follow a terminal owner acknowledgement, never a refusal or next assignment.
