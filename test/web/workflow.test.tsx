@@ -62,6 +62,7 @@ import {
 import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
 import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
 import { WorkflowOutcome } from "../../web/src/components/workspace/workflow/WorkflowLine";
+import { timelineIssues } from "../../web/src/components/workspace/workflow/workflow-telemetry";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import {
   assignmentCounts,
@@ -2089,6 +2090,91 @@ it("recordedPatch handles blank context lines, CRLF diffs, and trailing newlines
     removed: 1,
     partial: true,
   });
+});
+
+it("keeps recovery local to the accepted planner's wave and preserves cleanup warnings after merge", () => {
+  const epic = epicFixture();
+  const old = step("route-plan", "planning", "failed", "prior wave rejected");
+  const cleanup = step(
+    "worktree-remove-child",
+    "git",
+    "failed",
+    "ignored files retained",
+  );
+  const merged = step("epic-wave-0-done", "checkpoint", "completed");
+  const rejected = step(
+    "route-plan",
+    "planning",
+    "failed",
+    "earlier route rejection",
+  );
+  const fixed = step("route-plan", "planning", "completed");
+  const stillFailed = step(
+    "cleanup-checkpoint-refs",
+    "check",
+    "failed",
+    "current check failed",
+  );
+  const steps = [
+    old,
+    cleanup,
+    merged,
+    rejected,
+    fixed,
+    stillFailed,
+    { ...step("red", "check", "failed"), expectedRed: true as const },
+  ];
+  const record = run({ steps, epic, stepsBefore: 12 });
+  const groups = timelineIssues(record, steps);
+  expect(groups.counts).toEqual({
+    current: 1,
+    recovered: 1,
+    history: 1,
+    cleanup: 1,
+  });
+  expect(groups.byId.get(old.id)).toBe("history");
+  expect(groups.byId.get(rejected.id)).toBe("recovered");
+  expect(groups.byId.get(stillFailed.id)).toBe("current");
+  expect(
+    timelineIssues({ ...record, status: "completed" }, steps).byId.get(
+      cleanup.id,
+    ),
+  ).toBe("cleanup");
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <RunTimeline run={record} showAll />
+    </LocaleProvider>,
+  );
+  for (const name of [
+    "历史异常（1）",
+    "已恢复（1）",
+    "需关注（1）",
+    "清理警告（1）",
+    "后续规划已成功",
+    "current check failed",
+    "ignored files retained",
+    "仅筛选当前已加载的步骤",
+  ])
+    expect(html).toContain(name);
+  expect(html).not.toContain("earlier route rejection");
+  expect(rejected.status).toBe("failed");
+});
+
+it("does not mark a previous refusal recovered on a new attempt, a different job or a rolled-back checkpoint", () => {
+  const epic = epicFixture();
+  epic.waves[0].status = "pending";
+  epic.waves[0].checkpointCommit = null;
+  const rejection = step("route-plan", "planning", "failed");
+  const steps = [
+    rejection,
+    step("route-plan", "planning", "running"),
+    step("unrelated", "planning", "completed"),
+    step("epic-wave-0-done", "checkpoint", "completed"),
+    step("route-plan", "planning", "completed"),
+  ];
+  expect(timelineIssues(run({ epic }), steps).byId.get(rejection.id)).toBe(
+    "current",
+  );
 });
 
 it("RunTimeline marks expectedRed baseline failures with the baseline class instead of failed", () => {

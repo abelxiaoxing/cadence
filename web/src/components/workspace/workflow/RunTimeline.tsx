@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiChevronDown, FiEye } from "react-icons/fi";
+import { FiChevronDown, FiClock, FiEye } from "react-icons/fi";
 import { modelLabel } from "../../../../../src/service/contracts/models.ts";
 import {
   stepDisplayState,
@@ -32,19 +32,13 @@ import {
   memberSurface,
   type SubagentMember,
   subagentMembers,
+  type TimelineIssue,
+  timelineIssues,
 } from "./workflow-telemetry";
 
 const PREVIEW = 4;
 
-const ISSUE_STATES = new Set<string>([
-  "failed",
-  "timeout",
-  "canceled",
-  "unknown",
-  "blocked",
-  "partial",
-  "rejected",
-]);
+const ISSUE_FILTERS = ["current", "recovered", "history", "cleanup"] as const;
 
 /** Counts only the selected retained page; incomplete assignments are not
  * native crashes, nor successful delivery. */
@@ -192,7 +186,10 @@ function renderStepDetailBody({
           {t("Model: {model}", { model: modelLabel(step.model) })}
         </p>
       )}
-      {step.expectedRed && <p>{tx(step.status)}</p>}
+      {(step.expectedRed ||
+        (step.childRunId &&
+          step.status !== "completed" &&
+          step.status !== "running")) && <p>{tx(step.status)}</p>}
       {step.exitCode !== null && (
         <p>
           {t("Exit code")}: {step.exitCode}
@@ -301,7 +298,9 @@ export const RunTimeline = memo(function RunTimeline({
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [peek, setPeek] = useState<string | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
-  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [selectedIssue, setSelectedIssue] = useState<TimelineIssue | null>(
+    null,
+  );
   const streamConnected = !!workbenchStream?.connected;
   const detailLive = Boolean(
     workflowLive(run) &&
@@ -357,20 +356,27 @@ export const RunTimeline = memo(function RunTimeline({
 
   const active = workflowLive(run);
   const current = active && steps.find((step) => step.status === "running");
-  const issueSteps = useMemo(
-    () =>
-      steps.filter(
-        (step) => !step.expectedRed && ISSUE_STATES.has(stepDisplayState(step)),
-      ),
-    [steps],
+  const { byId, counts } = useMemo(
+    () => timelineIssues(run, steps),
+    [run, steps],
   );
-  const canFilterIssues = steps.length > 5 && issueSteps.length > 0;
-  const filteredSteps = canFilterIssues && issuesOnly ? issueSteps : steps;
+  const filter = selectedIssue && counts[selectedIssue] ? selectedIssue : null;
+  const filteredSteps = useMemo(
+    () => (filter ? steps.filter((s) => byId.get(s.id) === filter) : steps),
+    [steps, filter, byId],
+  );
+  const firstIssue = counts.current
+    ? steps.find((s) => byId.get(s.id) === "current")
+    : undefined;
   const start =
-    showAll || all || issuesOnly
-      ? 0
-      : Math.max(0, filteredSteps.length - PREVIEW);
+    showAll || all || filter ? 0 : Math.max(0, steps.length - PREVIEW);
   const visibleSteps = start ? filteredSteps.slice(start) : filteredSteps;
+  const labels = {
+    current: t("Needs attention ({count})", { count: counts.current }),
+    recovered: t("Recovered ({count})", { count: counts.recovered }),
+    history: t("Past issues ({count})", { count: counts.history }),
+    cleanup: t("Cleanup warnings ({count})", { count: counts.cleanup }),
+  };
 
   useEffect(() => {
     const targetId = pendingScrollRef.current;
@@ -401,7 +407,7 @@ export const RunTimeline = memo(function RunTimeline({
       return;
     }
     pendingScrollRef.current = stepId;
-    if (issuesOnly) setIssuesOnly(false);
+    setSelectedIssue(null);
     if (!all) setAll(true);
   };
 
@@ -423,10 +429,10 @@ export const RunTimeline = memo(function RunTimeline({
   };
 
   const hasControls =
-    (!showAll && !issuesOnly && steps.length > PREVIEW) ||
+    (!showAll && steps.length > PREVIEW) ||
     (!!cursor && !!loadEarlier) ||
     (current && steps.length > 5) ||
-    canFilterIssues;
+    byId.size > 0;
 
   return (
     <section className="run-timeline" aria-label={t("Execution timeline")}>
@@ -434,7 +440,7 @@ export const RunTimeline = memo(function RunTimeline({
         <h4 className="workflow-line-heading">{t("Execution timeline")}</h4>
         {hasControls && (
           <nav className="workflow-actions">
-            {!showAll && !issuesOnly && steps.length > PREVIEW && (
+            {!showAll && !filter && steps.length > PREVIEW && (
               <button
                 type="button"
                 className="ghost"
@@ -465,27 +471,36 @@ export const RunTimeline = memo(function RunTimeline({
                 {t("Go to active step")}
               </button>
             )}
-            {canFilterIssues && (
-              <>
-                <button
-                  type="button"
-                  className="ghost"
-                  aria-pressed={issuesOnly}
-                  title={
-                    cursor ? t("Filters currently loaded steps") : undefined
-                  }
-                  onClick={() => setIssuesOnly((prev) => !prev)}
-                >
-                  {t("Issues only ({count})", { count: issueSteps.length })}
-                </button>
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => scrollToStep(issueSteps[0].id)}
-                >
-                  {t("Go to first issue")}
-                </button>
-              </>
+            {byId.size > 0 &&
+              ISSUE_FILTERS.map((key) => {
+                if (!counts[key] && key !== "current") return null;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className="ghost"
+                    data-issue={key}
+                    aria-pressed={filter === key}
+                    disabled={!counts[key]}
+                    title={
+                      cursor ? t("Filters currently loaded steps") : undefined
+                    }
+                    onClick={() =>
+                      setSelectedIssue(filter === key ? null : key)
+                    }
+                  >
+                    {labels[key]}
+                  </button>
+                );
+              })}
+            {firstIssue && steps.length > PREVIEW && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => scrollToStep(firstIssue.id)}
+              >
+                {t("Go to first issue")}
+              </button>
             )}
           </nav>
         )}
@@ -499,8 +514,15 @@ export const RunTimeline = memo(function RunTimeline({
         {visibleSteps.map((step) => {
           const open = expanded.has(step.id);
           const member = membersByStep.get(step.id);
-          const stateClass = step.expectedRed ? "baseline" : step.status;
+          const issue = byId.get(step.id);
+          const past = issue === "history" || issue === "recovered";
+          const stateClass = step.expectedRed
+            ? "baseline"
+            : issue && issue !== "current"
+              ? issue
+              : step.status;
           if (member) {
+            const surface = memberSurface(member);
             const peeking = peek === step.id;
             const canOpenAgent = Boolean(step.childRunId && onOpenStep);
             const kindLabel = tx(step.kind);
@@ -514,7 +536,11 @@ export const RunTimeline = memo(function RunTimeline({
                   else rows.current.delete(step.id);
                 }}
               >
-                <div className="deck-row" {...memberSurface(member)}>
+                <div
+                  className="deck-row"
+                  {...surface}
+                  data-tone={past ? "idle" : surface["data-tone"]}
+                >
                   <button
                     type="button"
                     className={
@@ -534,7 +560,11 @@ export const RunTimeline = memo(function RunTimeline({
                       canOpenAgent ? onOpenStep?.(step) : toggleExpand(step.id)
                     }
                   >
-                    <MemberIcon member={member} />
+                    {past ? (
+                      <FiClock aria-hidden="true" />
+                    ) : (
+                      <MemberIcon member={member} />
+                    )}
                     <span className="deck-row-name" title={member.model}>
                       <strong>{member.label}</strong>
                       {showKind && (
@@ -542,13 +572,19 @@ export const RunTimeline = memo(function RunTimeline({
                       )}
                     </span>
                     <span className="deck-row-info">
-                      <span>{member.activity}</span>
+                      <span>
+                        {issue === "recovered"
+                          ? t("Superseded by a successful plan")
+                          : issue === "history"
+                            ? t("Earlier attempt")
+                            : member.activity}
+                      </span>
                       {step.status === "running" && step.live && (
                         <span className="deck-row-tools">
                           {`${t("Tools")} ${step.live.toolCount}`}
                         </span>
                       )}
-                      {member.issue && step.text && !open && (
+                      {issue === "current" && step.text && !open && (
                         <span className="deck-reason">
                           {step.text.slice(0, 180)}
                         </span>
@@ -634,11 +670,16 @@ export const RunTimeline = memo(function RunTimeline({
                 onClick={() => toggleExpand(step.id)}
               >
                 <StepHeading run={run} step={step} />
+                {issue === "cleanup" && (
+                  <span className="workflow-cleanup-label">
+                    {t("Check cleanup")}
+                  </span>
+                )}
+                {issue === "history" && <span>{t("Earlier attempt")}</span>}
                 <StepElapsed step={step} now={now} />
               </button>
               {!open &&
-                !step.expectedRed &&
-                ISSUE_STATES.has(step.status) &&
+                (issue === "current" || issue === "cleanup") &&
                 step.text && (
                   <p className="step-reason">{step.text.split("\n", 1)[0]}</p>
                 )}

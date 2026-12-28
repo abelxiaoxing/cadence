@@ -848,6 +848,20 @@
   color: var(--text-secondary);
   font-size: var(--workspace-meta-size);
 }
+.run-timeline button[data-issue][aria-pressed="true"] {
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.run-timeline button[data-issue="cleanup"],
+.run-timeline li.cleanup .workflow-status,
+.run-timeline .workflow-cleanup-label {
+  color: var(--amber-text);
+}
+.run-timeline li.history .workflow-status,
+.run-timeline li.history .deck-row-info,
+.run-timeline li.recovered .deck-row-info {
+  color: var(--text-secondary);
+}
 .run-timeline ol {
   margin: 0;
   padding: 0;
@@ -898,7 +912,7 @@
 .run-timeline li:is(.failed, .timeout, .rejected)::after {
   background: var(--agent-error);
 }
-.run-timeline li:is(.unknown, .partial, .blocked)::after {
+.run-timeline li:is(.unknown, .partial, .blocked, .cleanup)::after {
   background: var(--agent-warning);
 }
 .run-timeline time {

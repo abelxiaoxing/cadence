@@ -231,6 +231,15 @@ If checks leave changed or unexpected files, Cadence identifies the affected pat
 Only changes that can be safely attributed and repaired within the controlled workspace go back to the Engineer for correction.
 Repairs, replay on a changed branch and combined deliveries require fresh checks on the resulting candidate.
 
+#### Read the execution timeline
+
+**Needs attention** lists issues on the loaded timeline, not necessarily a paused workflow.
+**Recovered** shows planner failures followed by successful planning in the same wave.
+**Past issues** includes earlier attempts in merged waves and completed runs.
+**Cleanup warnings** stay separate even after a merge: inspect the recorded result before removing anything.
+Select a filter again to return to the timeline.
+Expand a step to see its original status and evidence.
+
 #### Resume a paused wave
 
 **Resume** checks a sealed local candidate again in a fresh worktree, including any replay onto a moved target branch.

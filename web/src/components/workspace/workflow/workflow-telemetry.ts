@@ -10,6 +10,7 @@ import {
 import { contextPercent, formatTokens } from "../../../client/context-usage";
 import type { Translator } from "../../../i18n/locale";
 import {
+  checkSetAside,
   researchLabel,
   workflowAgentLabel,
 } from "../../../navigation/workflow-assignments";
@@ -20,6 +21,62 @@ import {
 } from "./workflow-helpers";
 
 export type SurfaceTone = "idle" | "active" | "success" | "error" | "warning";
+
+const ISSUE_STATES: Partial<Record<WorkflowStep["status"], true>> = {
+  failed: true,
+  timeout: true,
+  canceled: true,
+  unknown: true,
+  blocked: true,
+  partial: true,
+  rejected: true,
+};
+export type TimelineIssue = "current" | "recovered" | "history" | "cleanup";
+
+/** Project only loaded evidence. A completed plan supersedes failed planners,
+ * never another assignment, an earlier wave or a cleanup operation. */
+export function timelineIssues(
+  run: WorkflowRun,
+  steps: readonly WorkflowStep[],
+) {
+  const byId = new Map<string, TimelineIssue>();
+  const counts = { current: 0, recovered: 0, history: 0, cleanup: 0 };
+  let merged = false;
+  let planAccepted = false;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step.kind === "checkpoint" && step.status === "completed") {
+      const marker = /^epic-wave-(\d+)-done$/.exec(workflowAgentLabel(step.id));
+      if (marker) {
+        const wave = run.epic?.waves[Number(marker[1])];
+        merged =
+          !!wave?.checkpointCommit &&
+          (wave.status === "done" || wave.status === "merged");
+        planAccepted = false;
+      }
+      continue;
+    }
+    const planner =
+      step.kind === "planning" && workflowAgentLabel(step.id) === "route-plan";
+    if (planner && step.status === "completed") planAccepted = true;
+    if (step.expectedRed || !ISSUE_STATES[step.status]) continue;
+    let category: TimelineIssue = "current";
+    if (
+      step.kind === "git" &&
+      /^(?:worktree-remove-|cleanup-|remove-merged-worktree$)/.test(
+        workflowAgentLabel(step.id),
+      )
+    )
+      category = "cleanup";
+    else if (planner && planAccepted && step.status === "failed")
+      category = "recovered";
+    else if (merged || run.status === "completed" || checkSetAside(run, step))
+      category = "history";
+    byId.set(step.id, category);
+    counts[category]++;
+  }
+  return { byId, counts };
+}
 
 export interface SubagentMember {
   key: string;
@@ -101,15 +158,7 @@ export function subagentMembers(
         number: members.length + 1,
         label,
         retrying,
-        issue: [
-          "failed",
-          "timeout",
-          "canceled",
-          "unknown",
-          "blocked",
-          "partial",
-          "rejected",
-        ].includes(state),
+        issue: !step.expectedRed && !!ISSUE_STATES[step.status],
         activity:
           step.status !== "running"
             ? tx(state)
