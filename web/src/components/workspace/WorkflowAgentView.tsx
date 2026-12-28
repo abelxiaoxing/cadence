@@ -27,6 +27,7 @@ import { ChatTurnView } from "./ChatTurnView";
 import { ReadOnlyAgentComposer } from "./ReadOnlyAgentComposer";
 import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
+import { assignStepsToWaves } from "./workflow/epic-projections";
 import { MemberIcon } from "./workflow/SubagentTelemetry";
 import {
   type CanCancelWorkflow,
@@ -109,9 +110,80 @@ function AgentView({
       ? page.value.response.run
       : null;
   const step = run?.steps.find((s) => s.id === agent.stepId);
-  const siblingSteps = useMemo(
-    () => (run?.steps ?? []).filter((s) => Boolean(s.childRunId)),
-    [run?.steps],
+  const waveGroups = useMemo(() => {
+    if (!run?.epic || run.epic.totalWaves <= 1) return null;
+    const stepWaves = assignStepsToWaves(run, run.steps);
+    const loadedByStep = new Map<string, (typeof run.steps)[number]>();
+    for (const s of run.steps) if (s.childRunId) loadedByStep.set(s.id, s);
+    const groups: {
+      waveIndex: number;
+      label: string;
+      steps: (typeof run.steps)[number][];
+    }[] = [];
+    for (const wave of run.epic.waves) {
+      const seen = new Set<string>();
+      const waveSteps: (typeof run.steps)[number][] = [];
+      for (const a of wave.agents ?? []) {
+        if (seen.has(a.stepId)) continue;
+        seen.add(a.stepId);
+        waveSteps.push(
+          loadedByStep.get(a.stepId) ?? {
+            id: a.stepId,
+            waveIndex: wave.index,
+            childRunId: a.childRunId,
+            kind: a.kind,
+            status: a.status,
+            text: "",
+            exitCode: null,
+            truncated: false,
+          },
+        );
+      }
+      for (const s of run.steps) {
+        if (
+          s.childRunId &&
+          stepWaves.get(s.id) === wave.index &&
+          !seen.has(s.id)
+        ) {
+          seen.add(s.id);
+          waveSteps.push(s);
+        }
+      }
+      if (waveSteps.length > 0) {
+        groups.push({
+          waveIndex: wave.index,
+          label: wave.milestoneIds[0] ?? `W${wave.index + 1}`,
+          steps: waveSteps,
+        });
+      }
+    }
+    return groups.length > 0 ? groups : null;
+  }, [run]);
+  const ownerWaveIndex = useMemo(() => {
+    if (!waveGroups) return null;
+    const found = waveGroups.find((g) =>
+      g.steps.some((s) => s.id === agent.stepId),
+    );
+    return (
+      found?.waveIndex ?? waveGroups[waveGroups.length - 1]?.waveIndex ?? null
+    );
+  }, [waveGroups, agent.stepId]);
+  const [selectedWave, setSelectedWave] = useState<number | null>(null);
+  const activeWaveIndex = selectedWave ?? ownerWaveIndex;
+  const siblingSteps = useMemo(() => {
+    if (waveGroups && activeWaveIndex !== null) {
+      return (
+        waveGroups.find((g) => g.waveIndex === activeWaveIndex)?.steps ?? []
+      );
+    }
+    return (run?.steps ?? []).filter((s) => Boolean(s.childRunId));
+  }, [run?.steps, waveGroups, activeWaveIndex]);
+  const totalSiblingCount = useMemo(
+    () =>
+      waveGroups
+        ? waveGroups.reduce((sum, g) => sum + g.steps.length, 0)
+        : siblingSteps.length,
+    [waveGroups, siblingSteps.length],
   );
   const siblingMembers = useMemo(() => {
     const map = new Map<string, ReturnType<typeof subagentMembers>[number]>();
@@ -351,8 +423,29 @@ function AgentView({
               {describeError(t, page.error)}
             </p>
           )}
-          {run && siblingSteps.length > 1 && (
+          {run && totalSiblingCount > 1 && (
             <div className="workflow-agent-nav">
+              {waveGroups && waveGroups.length > 1 && (
+                <nav
+                  className="workflow-agent-waves"
+                  aria-label={t("Epic waves")}
+                >
+                  {waveGroups.map((group) => {
+                    const active = group.waveIndex === activeWaveIndex;
+                    return (
+                      <button
+                        key={group.waveIndex}
+                        type="button"
+                        className={`ghost workflow-agent-wave-tab${active ? " active" : ""}`}
+                        aria-pressed={active}
+                        onClick={() => setSelectedWave(group.waveIndex)}
+                      >
+                        {`W${group.waveIndex + 1} · ${group.label} (${group.steps.length})`}
+                      </button>
+                    );
+                  })}
+                </nav>
+              )}
               <nav
                 ref={siblingsNavRef}
                 className="workflow-agent-siblings"

@@ -43,6 +43,7 @@ export function timelineIssues(
   const counts = { current: 0, recovered: 0, history: 0, cleanup: 0 };
   let merged = false;
   let planAccepted = false;
+  let verifierApproved = false;
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
     if (step.kind === "checkpoint" && step.status === "completed") {
@@ -53,12 +54,15 @@ export function timelineIssues(
           !!wave?.checkpointCommit &&
           (wave.status === "done" || wave.status === "merged");
         planAccepted = false;
+        verifierApproved = false;
       }
       continue;
     }
     const planner =
       step.kind === "planning" && workflowAgentLabel(step.id) === "route-plan";
     if (planner && step.status === "completed") planAccepted = true;
+    const reviewer = step.kind === "review";
+    if (reviewer && step.status === "completed") verifierApproved = true;
     if (step.expectedRed || !ISSUE_STATES[step.status]) continue;
     let category: TimelineIssue = "current";
     if (
@@ -69,6 +73,8 @@ export function timelineIssues(
     )
       category = "cleanup";
     else if (planner && planAccepted && step.status === "failed")
+      category = "recovered";
+    else if (reviewer && verifierApproved && step.status === "rejected")
       category = "recovered";
     else if (merged || run.status === "completed" || checkSetAside(run, step))
       category = "history";
@@ -89,6 +95,9 @@ export interface SubagentMember {
   percent?: number;
   context?: string;
   issue: boolean;
+  /** True only for unrecovered active issues (never past waves or superseded retries). */
+  currentIssue: boolean;
+  issueCategory?: TimelineIssue;
   retrying: boolean;
 }
 
@@ -120,6 +129,7 @@ export function subagentMembers(
 ): SubagentMember[] {
   const members: SubagentMember[] = [];
   for (const run of runs) {
+    const { byId } = timelineIssues(run, run.steps);
     let failedQuestions: Set<string> | undefined;
     for (const step of run.steps) {
       if (
@@ -151,6 +161,8 @@ export function subagentMembers(
         state === "running" && used !== undefined && window
           ? contextPercent(used, window)
           : undefined;
+      const issue = !step.expectedRed && !!ISSUE_STATES[step.status];
+      const issueCategory = byId.get(step.id);
       members.push({
         key: `${run.id}:${step.id}`,
         run,
@@ -158,7 +170,9 @@ export function subagentMembers(
         number: members.length + 1,
         label,
         retrying,
-        issue: !step.expectedRed && !!ISSUE_STATES[step.status],
+        issue,
+        currentIssue: issue && (!issueCategory || issueCategory === "current"),
+        issueCategory,
         activity:
           step.status !== "running"
             ? tx(state)

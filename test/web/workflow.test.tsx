@@ -40,6 +40,7 @@ import {
   placeDesign,
 } from "../../web/src/components/workspace/DesignCard.tsx";
 import { RetainedStepResult } from "../../web/src/components/workspace/RetainedStepResult";
+import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
 import {
   AssignmentBoard,
   CircuitBreakerPanel,
@@ -59,6 +60,12 @@ import {
   WorkflowStepSummary,
   workflowLive,
 } from "../../web/src/components/workspace/WorkflowPanel";
+import {
+  assignStepsToWaves,
+  collapseWaveSlots,
+  formatMilestoneCopy,
+  selectWaveShortcuts,
+} from "../../web/src/components/workspace/workflow/epic-projections";
 import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
 import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
 import { WorkflowOutcome } from "../../web/src/components/workspace/workflow/WorkflowLine";
@@ -2959,6 +2966,525 @@ it("allows post-restart Epic resume and per-wave rollback while keeping Stop epo
       /<button[^>]*class="ghost epic-rollback-btn"[^>]*>/,
     );
     expect(offlineCardRollbackMatch?.[0]).toContain('disabled=""');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("scopes multi-wave Epic header focus, wave-local subagent chips, retry folding, deduplicated titles, archived agents and wave sibling tabs", async () => {
+  // 1. Pure copy deduplication for historical clipped Chinese milestones.
+  const dedup = formatMilestoneCopy(
+    "W01 · P0 击退中切图。三条互斥写轨：前段截断",
+    "W01 · P0 击退中切图。三条互斥写轨：前段截断后半完整验收内容。",
+  );
+  expect(dedup).toEqual({
+    headline: "W01 · P0 击退中切图",
+    detail: "三条互斥写轨：前段截断后半完整验收内容。",
+  });
+
+  // 2. Build a 5-wave Epic matching the live 28-wave scenario:
+  //    - Wave 0 (m1): done & merged with 5 subagents (including historical repair/verifier failures)
+  //    - Wave 1 (m2): active integrating with 3 recovered route-plan failures, 1 ok plan,
+  //                   3 done DAG tasks, and 1 running main-visual (30%, 105 tools)
+  //    - Waves 2..4 (m3..m5): pending
+  const w0PlanId = `route-plan-${randomUUID()}`;
+  const w0YardId = `yard-${randomUUID()}`;
+  const w0Repair1Id = `repair-1-${randomUUID()}`;
+  const w0Ver1Id = `independent-verifier: wave 0 (#1)-${randomUUID()}`;
+  const w0Ver2Id = `independent-verifier: wave 0 (#2)-${randomUUID()}`;
+  const w0DoneId = `epic-wave-0-done-${randomUUID()}`;
+  const w1PlanFail1 = `route-plan-${randomUUID()}`;
+  const w1PlanFail2 = `route-plan-${randomUUID()}`;
+  const w1PlanFail3 = `route-plan-${randomUUID()}`;
+  const w1PlanOk = `route-plan-${randomUUID()}`;
+  const w1YardB1 = `yard-b1-${randomUUID()}`;
+  const w1PanB2 = `pan-b2-${randomUUID()}`;
+  const w1YardView = `yard-view-${randomUUID()}`;
+  const w1MainVisual = `main-visual-${randomUUID()}`;
+  const now = 1_700_005_000_000;
+
+  const makeAgentStep = (
+    id: string,
+    kind: WorkflowStep["kind"],
+    status: WorkflowStep["status"],
+    extra: Partial<WorkflowStep> = {},
+  ): WorkflowStep => ({
+    id,
+    childRunId: randomUUID(),
+    kind,
+    status,
+    text: "",
+    exitCode: status === "completed" ? 0 : status === "running" ? null : 1,
+    truncated: false,
+    ...extra,
+  });
+
+  const steps: WorkflowStep[] = [
+    makeAgentStep(w0PlanId, "planning", "completed"),
+    makeAgentStep(w0YardId, "implementation", "completed"),
+    makeAgentStep(w0Repair1Id, "implementation", "failed"),
+    makeAgentStep(w0Ver1Id, "review", "rejected"),
+    makeAgentStep(w0Ver2Id, "review", "completed"),
+    {
+      id: w0DoneId,
+      kind: "checkpoint",
+      status: "completed",
+      text: "Wave 0 merged",
+      exitCode: null,
+      truncated: false,
+    },
+    makeAgentStep(w1PlanFail1, "planning", "failed"),
+    makeAgentStep(w1PlanFail2, "planning", "failed"),
+    makeAgentStep(w1PlanFail3, "planning", "failed"),
+    makeAgentStep(w1PlanOk, "planning", "completed"),
+    makeAgentStep(w1YardB1, "implementation", "completed"),
+    makeAgentStep(w1PanB2, "implementation", "completed"),
+    makeAgentStep(w1YardView, "implementation", "completed"),
+    makeAgentStep(w1MainVisual, "implementation", "running", {
+      live: {
+        toolCount: 105,
+        currentTool: "bash",
+        currentTarget: "scripts/capture_visual.sh",
+        contextTokens: 150_000,
+        contextWindow: 500_000,
+      },
+    }),
+  ];
+
+  const multiEpic: EpicProjection = {
+    epicId: "epic-multi",
+    status: "active",
+    currentWave: 1,
+    totalWaves: 5,
+    contractDigest: "c".repeat(64),
+    limits: {
+      maxWaves: 8,
+      maxParallel: 4,
+      maxTaskRetries: 2,
+      maxWaveRetries: 2,
+      maxScopeViolations: 2,
+      maxVerifierRepairs: 2,
+    },
+    activeBreaker: null,
+    milestones: [
+      {
+        id: "m1",
+        title: "W01 · P0 击退中切图。三条互斥写轨：旧截断",
+        acceptance: "W01 · P0 击退中切图。三条互斥写轨：旧截断完整版。",
+        status: "done",
+      },
+      {
+        id: "m2",
+        title: "W02 · P0 正式小院 B1→B2。从中文菜单进小院",
+        acceptance: "W02 · P0 正式小院 B1→B2。从中文菜单进小院并逐帧验收。",
+        status: "active",
+      },
+      {
+        id: "m3",
+        title: "W03 · B3 互换房主",
+        acceptance: "自动对局收口。",
+        status: "pending",
+      },
+      {
+        id: "m4",
+        title: "W04 · P1 C1",
+        acceptance: "轻击连段与反制。",
+        status: "pending",
+      },
+      {
+        id: "m5",
+        title: "W05 · P2 发行准备",
+        acceptance: "完整打包验收。",
+        status: "pending",
+      },
+    ],
+    waves: [
+      {
+        index: 0,
+        milestoneIds: ["m1"],
+        status: "done",
+        baseCommit: "1".repeat(40),
+        checkpointCommit: "2".repeat(40),
+        checkpointRef: "refs/cadence/epics/epic-multi/wave-0",
+        retries: 0,
+        startedAt: now - 7_200_000,
+        settledAt: now - 3_600_000,
+        tasks: [
+          {
+            id: "yard",
+            title: "固定小院蓝图",
+            stage: 1,
+            after: [],
+            writeScope: { allow: ["core/world"] },
+            state: "completed",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+        verifierVerdict: {
+          verdict: "approved",
+          summary: "Wave 0 passed",
+          findings: [],
+          reviewedAt: now - 3_600_000,
+          attempt: 2,
+        },
+      },
+      {
+        index: 1,
+        milestoneIds: ["m2"],
+        status: "integrating",
+        baseCommit: "2".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        startedAt: now - 1_800_000,
+        tasks: [
+          {
+            id: "yard-b1",
+            title: "常驻小院会话与 B1",
+            stage: 0,
+            after: [],
+            writeScope: { allow: ["core/yard"] },
+            state: "completed",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+          {
+            id: "pan-b2",
+            title: "宽扇形主动击回",
+            stage: 1,
+            after: ["yard-b1"],
+            writeScope: { allow: ["core/combat"] },
+            state: "completed",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+          {
+            id: "yard-view",
+            title: "小院键鼠控制",
+            stage: 1,
+            after: ["yard-b1"],
+            writeScope: { allow: ["ui/yard"] },
+            state: "completed",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+          {
+            id: "main-visual",
+            title: "正式 Main 装配与逐帧验收",
+            stage: 2,
+            after: ["pan-b2", "yard-view"],
+            writeScope: { allow: ["scenes/main.tscn"] },
+            state: "running",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+      },
+      {
+        index: 2,
+        milestoneIds: ["m3"],
+        status: "pending",
+        baseCommit: "2".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        tasks: [],
+      },
+      {
+        index: 3,
+        milestoneIds: ["m4"],
+        status: "pending",
+        baseCommit: "2".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        tasks: [],
+      },
+      {
+        index: 4,
+        milestoneIds: ["m5"],
+        status: "pending",
+        baseCommit: "2".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        tasks: [],
+      },
+    ],
+  };
+
+  const liveRun = run({
+    status: "running",
+    phase: "verifying",
+    stage: "Implement",
+    mergedCommit: "2".repeat(40),
+    notice: "Engineer: 正式 Main 装配与逐帧验收",
+    tasks: [
+      {
+        id: "yard-b1",
+        title: "常驻小院会话与 B1",
+        after: [],
+        state: "completed",
+      },
+      {
+        id: "pan-b2",
+        title: "宽扇形主动击回",
+        after: ["yard-b1"],
+        state: "completed",
+      },
+      {
+        id: "yard-view",
+        title: "小院键鼠控制",
+        after: ["yard-b1"],
+        state: "completed",
+      },
+      {
+        id: "main-visual",
+        title: "正式 Main 装配与逐帧验收",
+        after: ["pan-b2", "yard-view"],
+        state: "running",
+      },
+    ],
+    steps,
+    epic: multiEpic,
+    diagnostics: {
+      acceptedAt: now - 7_200_000,
+      acquiredAt: now - 7_190_000,
+      settledAt: null,
+      owner: {
+        version: "2.5.15",
+        build: "a".repeat(64),
+        entry: "src/service-host.mjs",
+        pid: 1,
+        node: "22.19.0",
+        platform: "linux",
+        startedAt: now - 8_000_000,
+      },
+    },
+  });
+
+  // Checkpoint-boundary wave assignment handles pre-waveIndex runs accurately.
+  const waveMap = assignStepsToWaves(liveRun, steps);
+  expect(waveMap.get(w0YardId)).toBe(0);
+  expect(waveMap.get(w0DoneId)).toBe(0);
+  expect(waveMap.get(w1PlanFail1)).toBe(1);
+  expect(waveMap.get(w1MainVisual)).toBe(1);
+
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <WorkflowLine
+        client={new ServiceClient(transport())}
+        run={liveRun}
+        defaultExpanded
+        onOpenStep={() => {}}
+      />
+    </LocaleProvider>,
+  );
+
+  // Header shows current-wave W2 focus (30%), NOT Wave 0's 1..4 or false red ▲ 5!
+  expect(html).toContain("<span>W2</span>");
+  expect(html).toContain("30%");
+  expect(html).not.toContain('class="deck-issues"');
+  expect(html).not.toContain("+13");
+  // Header reflects active wave status ("集成中") instead of stale run.phase ("验证中").
+  expect(html).toContain("集成中");
+  // Single progress surface when expanded: segmented 5-wave rail replaces duplicate hairline bar.
+  expect(html).not.toContain('class="workflow-progress-bar"');
+  expect(html.match(/data-wave-segment="/g)).toHaveLength(5);
+  // m1 collapsed with wave-local subagent chips on its right; m2 expanded with fused live telemetry.
+  expect(html).toContain('data-wave-index="0"');
+  expect(html).toMatch(/class="epic-wave done collapsed" data-wave-index="0"/);
+  expect(html).toMatch(
+    /class="epic-wave integrating current expanded" data-wave-index="1"/,
+  );
+  // m2 live task card carries context fill, tool count and deduplicated detail.
+  expect(html).toContain("--deck-fill:30%");
+  expect(html).toContain("工具 105");
+  expect(html).toContain("从中文菜单进小院并逐帧验收。");
+  // Per-wave stage strip does NOT falsely mark Local merge done from Wave 0's mergedCommit.
+  expect(html).toContain("epic-wave-stages");
+  expect(html).not.toContain('class="workflow-board"');
+  // Pending m3..m5 folded into 1 summary bar with next-wave preview; raw timeline collapsed.
+  expect(html).toContain("待执行里程碑（3）");
+  expect(html).toContain("下一波：m3 · W03 · B3 互换房主");
+  expect(html).toContain("run-timeline-collapsed");
+  expect(html).toContain("执行日志与检查");
+
+  // 3. Durable wave.agents survives step archiving (`stepsBefore > 0`) on Wave 0!
+  const archivedAgentStepId = `yard-archived-${randomUUID()}`;
+  const archivedRun = run({
+    ...liveRun,
+    stepsBefore: 128,
+    steps: steps.slice(6), // Wave 0 steps completely paged out!
+    epic: {
+      ...multiEpic,
+      waves: [
+        {
+          ...multiEpic.waves[0],
+          agents: [
+            {
+              stepId: archivedAgentStepId,
+              childRunId: randomUUID(),
+              label: "yard",
+              kind: "implementation",
+              status: "completed",
+              taskId: "yard",
+            },
+          ],
+        },
+        ...multiEpic.waves.slice(1),
+      ],
+    },
+  });
+  const archivedHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <EpicWavePanel run={archivedRun} onOpenStep={() => {}} />
+    </LocaleProvider>,
+  );
+  expect(archivedHtml).toContain("epic-wave-chips");
+  expect(archivedHtml).toContain("固定小院蓝图");
+
+  // 4. Retry-chain slot folding + tail/active-priority keeps main-visual visible even in 4 slots.
+  const m2Entries = [
+    ...steps.slice(6).map((s) => ({
+      stepId: s.id,
+      childRunId: s.childRunId,
+      waveIndex: 1,
+      label: workflowAgentLabel(s.id),
+      title: workflowAgentLabel(s.id),
+      kind: s.kind,
+      status: s.status,
+      taskId: ["yard-b1", "pan-b2", "yard-view", "main-visual"].includes(
+        workflowAgentLabel(s.id),
+      )
+        ? workflowAgentLabel(s.id)
+        : undefined,
+      step: s,
+      issueCategory: s.status === "failed" ? ("recovered" as const) : undefined,
+      isActive: s.status === "running",
+      isCurrentIssue: false,
+      archived: false,
+    })),
+  ];
+  const m2Slots = collapseWaveSlots(m2Entries);
+  expect(m2Slots).toHaveLength(5);
+  expect(m2Slots[0].priorFailures).toBe(3);
+  const selected = selectWaveShortcuts(m2Slots, 4);
+  expect(selected.visible.map((s) => s.latest.label)).toEqual([
+    "yard-b1",
+    "pan-b2",
+    "yard-view",
+    "main-visual",
+  ]);
+  expect(selected.hiddenCount).toBe(1);
+  expect(selected.currentIssues).toBe(0);
+  expect(selected.recoveredCount).toBe(3);
+
+  // 5. Single-wave 1-milestone Epic degenerates cleanly without redundant milestone rail.
+  const singleWaveRun = run({
+    status: "running",
+    phase: "implementing",
+    stage: "Implement",
+    epic: {
+      ...multiEpic,
+      currentWave: 0,
+      totalWaves: 1,
+      milestones: [multiEpic.milestones[0]],
+      waves: [multiEpic.waves[0]],
+    },
+  });
+  const singleHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <EpicWavePanel run={singleWaveRun} />
+    </LocaleProvider>,
+  );
+  expect(singleHtml).toContain("epic-panel single-wave");
+  expect(singleHtml).not.toContain("epic-wave-rail");
+
+  // 6. WorkflowAgentView groups siblings by wave on multi-wave Epics.
+  const agentRunApi = new ServiceClient({
+    ...transport(),
+    workbenchRead: async (req) => {
+      if (req.kind === "workflow")
+        return {
+          kind: "ok",
+          value: {
+            kind: "workflow",
+            commandId: null,
+            response: { type: "run", run: liveRun },
+          },
+        };
+      if (req.kind === "workflow-transcript")
+        return {
+          kind: "ok",
+          value: {
+            kind: "workflow-transcript",
+            turn: {
+              id: randomUUID(),
+              epoch: liveRun.epoch,
+              status: "running",
+              items: [],
+              notice: "",
+              omitted: { thinking: false, media: false, other: false },
+            },
+          },
+        };
+      return {
+        kind: "ok",
+        value: { kind: "conversations", entries: [], next: null },
+      };
+    },
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let agentTree!: ReactElement;
+  function AgentProbe() {
+    const outer = WorkflowAgentView({
+      client: agentRunApi,
+      agent: { runId: liveRun.id, stepId: w1MainVisual, label: "main-visual" },
+      backLabel: "Back",
+      onBack: () => {},
+      onOpenAgent: () => {},
+    });
+    const Inner = outer.type as (p: unknown) => ReactElement;
+    agentTree = Inner(outer.props);
+    return null;
+  }
+  try {
+    await act(async () => root.render(<AgentProbe />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const viewHtml = renderToStaticMarkup(
+      <LocaleProvider initial="zh">{agentTree}</LocaleProvider>,
+    );
+    expect(viewHtml).toContain("workflow-agent-waves");
+    expect(viewHtml).toContain("W1 · m1 (5)");
+    expect(viewHtml).toContain("W2 · m2 (8)");
+    expect(viewHtml).toContain("main-visual");
+    // Wave 0's yard should NOT clutter Wave 2's active sibling bar!
+    expect(viewHtml).not.toContain(`data-sibling-step="${w0YardId}"`);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

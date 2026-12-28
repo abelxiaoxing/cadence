@@ -26,6 +26,7 @@ import { checkSetAside } from "../../../navigation/workflow-assignments";
 import { Markdown } from "../../rich/Markdown";
 import { RetainedStepResult } from "../RetainedStepResult";
 import { WorkflowStepSummary } from "../WorkflowEvidence";
+import { assignStepsToWaves } from "./epic-projections";
 import { MemberIcon, PeekTranscript } from "./SubagentTelemetry";
 import { formatElapsed, workflowLive } from "./workflow-helpers";
 import {
@@ -133,7 +134,13 @@ export function useStepPages(
 }
 
 /** Leaf elapsed timer so live ticks never re-render the surrounding timeline. */
-function StepElapsed({ step, now }: { step: WorkflowStep; now?: number }) {
+export function StepElapsed({
+  step,
+  now,
+}: {
+  step: WorkflowStep;
+  now?: number;
+}) {
   const { t } = useT();
   const from = step.timing?.startedAt;
   const to = step.timing?.settledAt;
@@ -256,6 +263,10 @@ export interface RunTimelineProps {
   onOpenStep?(step: WorkflowStep): void;
   /** Start with every step on the loaded page visible (standalone WorkflowCard). */
   showAll?: boolean;
+  /** Collapse the raw step timeline behind a summary disclosure (multi-wave Epics). */
+  defaultCollapsed?: boolean;
+  /** Default wave scope when viewing a multi-wave Epic timeline. */
+  waveFilterIndex?: number;
 }
 
 export const RunTimeline = memo(function RunTimeline({
@@ -271,6 +282,8 @@ export const RunTimeline = memo(function RunTimeline({
   now,
   onOpenStep,
   showAll = false,
+  defaultCollapsed = false,
+  waveFilterIndex,
 }: RunTimelineProps) {
   const translator = useT();
   const { t, tx } = translator;
@@ -294,6 +307,8 @@ export const RunTimeline = memo(function RunTimeline({
   const loadEarlier =
     suppliedLoadEarlier ?? (reader ? paged.loadEarlier : undefined);
 
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [waveOnly, setWaveOnly] = useState(waveFilterIndex !== undefined);
   const [all, setAll] = useState(showAll);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [peek, setPeek] = useState<string | null>(null);
@@ -355,21 +370,43 @@ export const RunTimeline = memo(function RunTimeline({
   }, [effectiveRun, translator]);
 
   const active = workflowLive(run);
-  const current = active && steps.find((step) => step.status === "running");
+  const stepWaves = useMemo(
+    () =>
+      waveFilterIndex !== undefined
+        ? assignStepsToWaves(effectiveRun, steps)
+        : undefined,
+    [waveFilterIndex, effectiveRun, steps],
+  );
+  const scopedSteps = useMemo(
+    () =>
+      waveOnly && waveFilterIndex !== undefined && stepWaves
+        ? steps.filter((step) => stepWaves.get(step.id) === waveFilterIndex)
+        : steps,
+    [waveOnly, waveFilterIndex, stepWaves, steps],
+  );
+  const current =
+    active && scopedSteps.find((step) => step.status === "running");
   const { byId, counts } = useMemo(
-    () => timelineIssues(run, steps),
-    [run, steps],
+    () => timelineIssues(run, scopedSteps),
+    [run, scopedSteps],
+  );
+  const allIssueCounts = useMemo(
+    () => (scopedSteps === steps ? counts : timelineIssues(run, steps).counts),
+    [run, steps, scopedSteps, counts],
   );
   const filter = selectedIssue && counts[selectedIssue] ? selectedIssue : null;
   const filteredSteps = useMemo(
-    () => (filter ? steps.filter((s) => byId.get(s.id) === filter) : steps),
-    [steps, filter, byId],
+    () =>
+      filter
+        ? scopedSteps.filter((s) => byId.get(s.id) === filter)
+        : scopedSteps,
+    [scopedSteps, filter, byId],
   );
   const firstIssue = counts.current
-    ? steps.find((s) => byId.get(s.id) === "current")
+    ? scopedSteps.find((s) => byId.get(s.id) === "current")
     : undefined;
   const start =
-    showAll || all || filter ? 0 : Math.max(0, steps.length - PREVIEW);
+    showAll || all || filter ? 0 : Math.max(0, filteredSteps.length - PREVIEW);
   const visibleSteps = start ? filteredSteps.slice(start) : filteredSteps;
   const labels = {
     current: t("Needs attention ({count})", { count: counts.current }),
@@ -429,18 +466,96 @@ export const RunTimeline = memo(function RunTimeline({
   };
 
   const hasControls =
-    (!showAll && steps.length > PREVIEW) ||
+    waveFilterIndex !== undefined ||
+    (!showAll && scopedSteps.length > PREVIEW) ||
     (!!cursor && !!loadEarlier) ||
-    (current && steps.length > 5) ||
+    (current && scopedSteps.length > 5) ||
     byId.size > 0;
+
+  if (defaultCollapsed && collapsed) {
+    const waveStepCount =
+      waveFilterIndex !== undefined && stepWaves
+        ? steps.filter((step) => stepWaves.get(step.id) === waveFilterIndex)
+            .length
+        : steps.length;
+    const totalStepCount = (cursor ?? 0) + steps.length;
+    const summaryParts = [
+      waveFilterIndex !== undefined
+        ? t("Wave {index}: {count} steps", {
+            index: waveFilterIndex + 1,
+            count: waveStepCount,
+          })
+        : "",
+      t("{count} total steps", { count: totalStepCount }),
+      allIssueCounts.current > 0
+        ? t("Needs attention ({count})", { count: allIssueCounts.current })
+        : "",
+      allIssueCounts.recovered > 0
+        ? t("Recovered ({count})", { count: allIssueCounts.recovered })
+        : "",
+      allIssueCounts.history > 0
+        ? t("Past issues ({count})", { count: allIssueCounts.history })
+        : "",
+      allIssueCounts.cleanup > 0
+        ? t("Cleanup warnings ({count})", { count: allIssueCounts.cleanup })
+        : "",
+    ].filter(Boolean);
+    return (
+      <section
+        className="run-timeline run-timeline-collapsed"
+        aria-label={t("Execution timeline")}
+      >
+        <button
+          type="button"
+          className="ghost run-timeline-toggle"
+          aria-expanded={false}
+          onClick={() => setCollapsed(false)}
+        >
+          <FiChevronDown aria-hidden="true" />
+          <span className="workflow-line-heading">
+            {t("Execution log & checks")}
+          </span>
+          <span className="run-timeline-summary">
+            {summaryParts.join(" · ")}
+          </span>
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="run-timeline" aria-label={t("Execution timeline")}>
       <header>
-        <h4 className="workflow-line-heading">{t("Execution timeline")}</h4>
+        {defaultCollapsed ? (
+          <button
+            type="button"
+            className="ghost run-timeline-toggle open"
+            aria-expanded={true}
+            onClick={() => setCollapsed(true)}
+          >
+            <FiChevronDown aria-hidden="true" />
+            <h4 className="workflow-line-heading">
+              {t("Execution log & checks")}
+            </h4>
+          </button>
+        ) : (
+          <h4 className="workflow-line-heading">{t("Execution timeline")}</h4>
+        )}
         {hasControls && (
           <nav className="workflow-actions">
-            {!showAll && !filter && steps.length > PREVIEW && (
+            {waveFilterIndex !== undefined && (
+              <button
+                type="button"
+                className="ghost"
+                aria-pressed={waveOnly}
+                onClick={() => setWaveOnly((v) => !v)}
+              >
+                {waveOnly
+                  ? t("Wave {index} only", { index: waveFilterIndex + 1 })
+                  : t("All waves")}
+              </button>
+            )}
+            {!showAll && !filter && scopedSteps.length > PREVIEW && (
               <button
                 type="button"
                 className="ghost"
@@ -462,7 +577,7 @@ export const RunTimeline = memo(function RunTimeline({
                 {t("Earlier workflow steps")}
               </button>
             )}
-            {current && steps.length > 5 && (
+            {current && scopedSteps.length > 5 && (
               <button
                 type="button"
                 className="ghost"
@@ -493,7 +608,7 @@ export const RunTimeline = memo(function RunTimeline({
                   </button>
                 );
               })}
-            {firstIssue && steps.length > PREVIEW && (
+            {firstIssue && scopedSteps.length > PREVIEW && (
               <button
                 type="button"
                 className="ghost"

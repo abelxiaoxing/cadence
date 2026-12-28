@@ -30,12 +30,13 @@ import {
 import { CadencePulse } from "./CadencePulse";
 import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
 import { EpicWavePanel } from "./EpicWavePanel";
+import { epicActivityLabel, epicHeaderFocusMembers } from "./epic-projections";
 import {
   type PatchObservation,
   RecordedPatch,
   recordedPatch,
 } from "./RecordedPatch";
-import { RunTimeline } from "./RunTimeline";
+import { RunTimeline, useStepPages } from "./RunTimeline";
 import { SubagentShortcuts } from "./SubagentTelemetry";
 import {
   branchName,
@@ -56,32 +57,50 @@ import { subagentMembers, workflowProgress } from "./workflow-telemetry";
 /** Only elapsed labels subscribe to the clock. No step list on this path. */
 function ElapsedClock({
   at,
+  waveAt,
   run,
   now,
 }: {
   at?: number | null;
+  waveAt?: number | null;
   run?: WorkflowRun;
   now?: number;
 }) {
   const { t, tx } = useT();
   const [time, setTime] = useState(() => Date.now());
   useEffect(() => {
-    if (!at || now !== undefined) return;
+    if ((!at && !waveAt) || now !== undefined) return;
     const timer = setInterval(() => setTime(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [at, now]);
+  }, [at, waveAt, now]);
+  const currentNow = now ?? time;
   const age = at
-    ? formatElapsed(Math.max(0, Math.round(((now ?? time) - at) / 1000)), t)
+    ? formatElapsed(Math.max(0, Math.round((currentNow - at) / 1000)), t)
     : "";
   if (!run) return <time>{age}</time>;
-  const phase = tx(workflowActivity(run));
+  const epic = run.epic;
+  const isMultiWave = Boolean(epic && epic.totalWaves > 1);
+  const phase = tx(
+    isMultiWave ? epicActivityLabel(run) : workflowActivity(run),
+  );
+  const waveTag = isMultiWave
+    ? t("Wave {current} of {total}", {
+        current: Math.min(epic!.currentWave + 1, epic!.totalWaves),
+        total: epic!.totalWaves,
+      })
+    : "";
+  const waveAge =
+    isMultiWave && waveAt && (!at || Math.abs(waveAt - at) >= 60_000)
+      ? formatElapsed(Math.max(0, Math.round((currentNow - waveAt) / 1000)), t)
+      : "";
+  const timing =
+    waveAge && age
+      ? t("wave {wave} · total {total}", { wave: waveAge, total: age })
+      : age;
+  const label = [waveTag, phase, timing].filter(Boolean).join(" · ");
   return (
-    <span
-      className={`workflow-line-meta ep-state ${run.status}`}
-      title={[phase, age].filter(Boolean).join(" · ")}
-    >
-      {phase}
-      {age && ` · ${age}`}
+    <span className={`workflow-line-meta ep-state ${run.status}`} title={label}>
+      {label}
     </span>
   );
 }
@@ -112,12 +131,15 @@ function workflowStages(
         "Complete delivery",
       ];
   const current = deliveryStages.slice(-4).indexOf(run.stage);
+  const runMerged = run.epic
+    ? run.status === "completed" && Boolean(merged(run))
+    : Boolean(merged(run));
   return stages.map((key, index) => {
     let state: WorkflowStageState;
     if (index === 3 && run.delivery?.integration.status === "branch")
       state = "unmerged";
     else if (
-      merged(run) ||
+      runMerged ||
       index < current ||
       (index === current && run.status === "completed")
     )
@@ -536,9 +558,18 @@ export function WorkflowLine({
   const running = live && !paused;
   const initialExpanded = defaultExpanded || paused;
   const expanded = userToggled ?? initialExpanded;
+  const isMultiWaveEpic = Boolean(run.epic && run.epic.totalWaves > 1);
+  const epicFocus = useMemo(
+    () =>
+      running && isMultiWaveEpic
+        ? epicHeaderFocusMembers(run, run.steps, translator)
+        : null,
+    [running, isMultiWaveEpic, run, translator],
+  );
   const members = useMemo(
-    () => (running ? subagentMembers([run], translator) : []),
-    [running, run, translator],
+    () =>
+      running && !isMultiWaveEpic ? subagentMembers([run], translator) : [],
+    [running, isMultiWaveEpic, run, translator],
   );
   const progress = useMemo(
     () => (live ? workflowProgress(run) : null),
@@ -611,7 +642,11 @@ export function WorkflowLine({
             {run.goal}
           </span>
           {running ? (
-            <ElapsedClock at={run.diagnostics?.acceptedAt} run={run} />
+            <ElapsedClock
+              at={run.diagnostics?.acceptedAt}
+              waveAt={epicFocus?.waveStartedAt}
+              run={run}
+            />
           ) : (
             <span
               className={`workflow-line-meta ep-state ${run.status}`}
@@ -633,9 +668,20 @@ export function WorkflowLine({
           )}
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
-        {running && members.length > 0 && (
-          <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
-        )}
+        {running &&
+          (epicFocus
+            ? (epicFocus.members.length > 0 || epicFocus.currentIssues > 0) && (
+                <SubagentShortcuts
+                  members={epicFocus.members}
+                  wavePrefix={`W${epicFocus.waveNumber}`}
+                  hiddenCount={epicFocus.hiddenCount}
+                  currentIssues={epicFocus.currentIssues}
+                  onOpenStep={onOpenStep}
+                />
+              )
+            : members.length > 0 && (
+                <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
+              ))}
         {live && (
           <WorkflowStop
             client={client}
@@ -645,7 +691,7 @@ export function WorkflowLine({
           />
         )}
       </div>
-      {live && progress && (
+      {live && progress && !(expanded && isMultiWaveEpic) && (
         <div
           className="workflow-progress-bar"
           data-tone={progress.tone}
@@ -713,10 +759,27 @@ export function WorkflowLineProgress({
 }) {
   const { t, tx } = useT();
   const live = workflowLive(run);
+  const paged = useStepPages(reader, run);
+  const steps = reader ? paged.steps : run.steps;
+  const hasEpicWaves = Boolean(run.epic?.waves.length);
+  const isMultiWaveEpic = Boolean(run.epic && run.epic.totalWaves > 1);
+  const currentWaveIndex = isMultiWaveEpic
+    ? Math.max(
+        0,
+        Math.min(
+          run.epic!.currentWave,
+          Math.max(0, run.epic!.waves.length - 1),
+        ),
+      )
+    : undefined;
   return (
     <div className="workflow-line-body" id={id}>
-      {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
-      {live && run.notice && !run.epic?.activeBreaker && (
+      {research(run) ? (
+        <p>{t("Research")}</p>
+      ) : (
+        !isMultiWaveEpic && <WorkflowStages run={run} />
+      )}
+      {live && run.notice && !run.epic?.activeBreaker && !isMultiWaveEpic && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
       <CircuitBreakerPanel
@@ -727,6 +790,10 @@ export function WorkflowLineProgress({
       />
       <EpicWavePanel
         run={run}
+        steps={steps}
+        reader={reader}
+        workbenchStream={workbenchStream}
+        now={now}
         client={client}
         canAct={canRecoverWorkflow}
         onChanged={onChanged}
@@ -734,18 +801,28 @@ export function WorkflowLineProgress({
       />
       {!!run.deviations?.length && <Deviations run={run} />}
       {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
-      <AssignmentBoard
-        run={run}
-        steps={run.steps}
-        partial={(run.stepsBefore ?? 0) > 0}
-        onOpen={onOpenStep}
-      />
+      {!hasEpicWaves && (
+        <AssignmentBoard
+          run={run}
+          steps={steps}
+          partial={((reader ? paged.cursor : run.stepsBefore) ?? 0) > 0}
+          onOpen={onOpenStep}
+        />
+      )}
       <RunTimeline
         run={run}
+        steps={steps}
+        cursor={reader ? paged.cursor : run.stepsBefore}
+        older={reader ? paged.older : null}
+        loadingEarlier={reader ? paged.loading : false}
+        earlierError={reader ? paged.error : undefined}
+        onLoadEarlier={reader ? paged.loadEarlier : undefined}
         reader={reader}
         workbenchStream={workbenchStream}
         now={now}
         onOpenStep={onOpenStep}
+        defaultCollapsed={isMultiWaveEpic}
+        waveFilterIndex={currentWaveIndex}
       />
       {record}
     </div>

@@ -153,28 +153,67 @@ export function PeekTranscript({
 
 const SHORTCUTS = 4;
 
+function selectHeaderShortcuts(
+  members: readonly SubagentMember[],
+  limit = SHORTCUTS,
+): SubagentMember[] {
+  if (members.length <= limit) return [...members];
+  const picked = new Set<SubagentMember>();
+  for (const member of members) {
+    if (
+      picked.size < limit &&
+      (member.step.status === "running" || member.currentIssue)
+    ) {
+      picked.add(member);
+    }
+  }
+  for (const member of members) {
+    if (picked.size >= limit) break;
+    picked.add(member);
+  }
+  return members.filter((member) => picked.has(member));
+}
+
 /** Numbered subagent shortcut pills whose translucent gradient fill reflects
  * live context usage while their tone tracks step state. */
 export function SubagentShortcuts({
   members,
   onOpenStep,
   viewingStepId,
+  wavePrefix,
+  hiddenCount,
+  currentIssues,
 }: {
   members: readonly SubagentMember[];
   onOpenStep?(step: WorkflowStep): void;
   viewingStepId?: string;
+  /** Optional wave label (e.g. `W2`) for multi-wave Epic header focus pills. */
+  wavePrefix?: string;
+  hiddenCount?: number;
+  currentIssues?: number;
 }) {
   const { t } = useT();
-  if (!members.length) return null;
-  let issues = 0;
-  for (const member of members) if (member.issue) issues++;
+  const visible = selectHeaderShortcuts(members, SHORTCUTS);
+  const more =
+    hiddenCount !== undefined
+      ? hiddenCount
+      : Math.max(0, members.length - visible.length);
+  const issues =
+    currentIssues !== undefined
+      ? currentIssues
+      : members.reduce(
+          (count, member) => count + (member.currentIssue ? 1 : 0),
+          0,
+        );
+  if (!visible.length && issues === 0) return null;
   return (
     <div className="deck-shortcuts">
-      {members.slice(0, SHORTCUTS).map((member) => {
+      {visible.map((member) => {
         const { key, step, label, activity, model, context, percent, number } =
           member;
         const selected = viewingStepId === step.id;
         const info = [
+          wavePrefix,
           label,
           activity,
           model,
@@ -184,6 +223,11 @@ export function SubagentShortcuts({
           .filter(Boolean)
           .join(" · ");
         const clickable = Boolean(step.childRunId && onOpenStep);
+        const badge = wavePrefix
+          ? visible.length === 1
+            ? wavePrefix
+            : `${wavePrefix}#${number}`
+          : String(number);
         const content = (
           <>
             {selected ? (
@@ -191,7 +235,7 @@ export function SubagentShortcuts({
             ) : (
               <MemberIcon member={member} />
             )}
-            {number}
+            <span>{badge}</span>
             {percent !== undefined && (
               <span className="deck-percent">{percent}%</span>
             )}
@@ -204,7 +248,7 @@ export function SubagentShortcuts({
             className={`deck-shortcut ${step.status}`}
             title={info}
             {...memberSurface(member)}
-            aria-label={`${t("Open subagent context")} ${number} · ${info}`}
+            aria-label={`${t("Open subagent context")} ${badge} · ${info}`}
             aria-current={selected ? "true" : undefined}
             onClick={() => onOpenStep?.(step)}
           >
@@ -221,11 +265,7 @@ export function SubagentShortcuts({
           </span>
         );
       })}
-      {members.length > SHORTCUTS && (
-        <span className="deck-shortcuts-more">
-          +{members.length - SHORTCUTS}
-        </span>
-      )}
+      {more > 0 && <span className="deck-shortcuts-more">+{more}</span>}
       {issues > 0 && (
         <span
           className="deck-issues"

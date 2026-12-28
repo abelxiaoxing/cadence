@@ -143,6 +143,9 @@ function WorkflowCardView({
       {!embedded && run && (
         <EpicWavePanel
           run={run}
+          steps={paged.steps}
+          reader={reader}
+          workbenchStream={workbenchStream}
           client={client}
           canAct={canRecoverWorkflow}
           onChanged={handleChanged}
@@ -221,7 +224,7 @@ function WorkflowCardView({
             refresh={page.refresh}
           />
         )}
-      {!embedded && run && !!run.tasks?.length && (
+      {!embedded && run && !!run.tasks?.length && !run.epic?.waves.length && (
         <details onToggle={(event) => showTasks(event.currentTarget.open)}>
           <summary>{t("Assignments")}</summary>
           {tasks && (
