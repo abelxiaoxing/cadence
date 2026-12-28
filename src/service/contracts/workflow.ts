@@ -405,6 +405,8 @@ export interface WorkflowStepLive {
 }
 export interface WorkflowStep {
   live?: WorkflowStepLive;
+  /** Zero-based Epic wave index recorded by the owner when running under an Epic. */
+  waveIndex?: number;
   /** The owner observed a failing test command; native status remains failed. */
   expectedRed?: true;
   model?: ModelSelector;
@@ -2962,6 +2964,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         "text",
         "exitCode",
         "truncated",
+        ...(Object.hasOwn(v ?? {}, "waveIndex") ? ["waveIndex"] : []),
         ...(Object.hasOwn(v ?? {}, "timing") ? ["timing"] : []),
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
@@ -3068,6 +3071,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
               })(),
             }),
         id: text(s.id, 160, true),
+        ...(s.waveIndex === undefined
+          ? {}
+          : { waveIndex: integer(s.waveIndex, 0, 1024) }),
         ...(linked ? { childRunId: decodeId(s.childRunId) } : {}),
         ...(s.investigation === undefined
           ? {}

@@ -304,6 +304,38 @@ export const WAVE_TASK_STATES = [
   "blocked",
 ] as const;
 
+export const WAVE_AGENT_KINDS = [
+  "research",
+  "planning",
+  "implementation",
+  "quality",
+  "diagnosis",
+  "knowledge",
+  "review",
+] as const;
+
+export const WAVE_AGENT_STATUSES = [
+  "running",
+  "completed",
+  "rejected",
+  "partial",
+  "blocked",
+  "not-run",
+  "failed",
+  "canceled",
+  "timeout",
+  "unknown",
+] as const;
+
+export interface WaveAgentRecord {
+  stepId: string;
+  childRunId: string;
+  label: string;
+  kind: (typeof WAVE_AGENT_KINDS)[number];
+  status: (typeof WAVE_AGENT_STATUSES)[number];
+  taskId?: string;
+}
+
 export interface WaveTaskLedger {
   id: string;
   title: string;
@@ -317,6 +349,8 @@ export interface WaveTaskLedger {
   evidence: string[];
   commit?: string;
   worktreePath?: string;
+  stepId?: string;
+  childRunId?: string;
   specDispute?: SpecDispute;
 }
 
@@ -330,6 +364,7 @@ export interface WaveRecord {
   planDigest?: string;
   retries: number;
   tasks: WaveTaskLedger[];
+  agents?: WaveAgentRecord[];
   verifierVerdict?: VerifierVerdict;
   breaker?: CircuitBreakerRecord;
   startedAt?: number;
@@ -1007,6 +1042,25 @@ export function decodeCircuitBreakerRecord(v: unknown): CircuitBreakerRecord {
   };
 }
 
+export function decodeWaveAgentRecord(v: unknown): WaveAgentRecord {
+  const o = closed(v, [
+    "stepId",
+    "childRunId",
+    "label",
+    "kind",
+    "status",
+    ...(has(v, "taskId") ? ["taskId"] : []),
+  ]);
+  return {
+    stepId: text(o.stepId, 160, true),
+    childRunId: decodeId(o.childRunId),
+    label: text(o.label, 160, true),
+    kind: oneOf(o.kind, WAVE_AGENT_KINDS),
+    status: oneOf(o.status, WAVE_AGENT_STATUSES),
+    ...(o.taskId === undefined ? {} : { taskId: decodeEpicTaskId(o.taskId) }),
+  };
+}
+
 export function decodeWaveTaskLedger(v: unknown): WaveTaskLedger {
   const o = closed(v, [
     "id",
@@ -1018,9 +1072,14 @@ export function decodeWaveTaskLedger(v: unknown): WaveTaskLedger {
     "retries",
     "scopeViolations",
     "evidence",
-    ...["acceptance", "commit", "worktreePath", "specDispute"].filter((k) =>
-      has(v, k),
-    ),
+    ...[
+      "acceptance",
+      "commit",
+      "worktreePath",
+      "stepId",
+      "childRunId",
+      "specDispute",
+    ].filter((k) => has(v, k)),
   ]);
   const after = list(o.after, 32, decodeEpicTaskId);
   if (new Set(after).size !== after.length) throw new ContractError("invalid");
@@ -1041,6 +1100,10 @@ export function decodeWaveTaskLedger(v: unknown): WaveTaskLedger {
     ...(o.worktreePath === undefined
       ? {}
       : { worktreePath: decodeWorktreePath(o.worktreePath) }),
+    ...(o.stepId === undefined ? {} : { stepId: text(o.stepId, 160, true) }),
+    ...(o.childRunId === undefined
+      ? {}
+      : { childRunId: decodeId(o.childRunId) }),
     ...(o.specDispute === undefined
       ? {}
       : { specDispute: decodeSpecDispute(o.specDispute) }),
@@ -1059,6 +1122,7 @@ export function decodeWaveRecord(v: unknown): WaveRecord {
     "tasks",
     ...[
       "planDigest",
+      "agents",
       "verifierVerdict",
       "breaker",
       "startedAt",
@@ -1080,6 +1144,9 @@ export function decodeWaveRecord(v: unknown): WaveRecord {
       : { planDigest: decodeHash(o.planDigest) }),
     retries: integer(o.retries, 0, 100),
     tasks: list(o.tasks, 32, decodeWaveTaskLedger),
+    ...(o.agents === undefined
+      ? {}
+      : { agents: list(o.agents, 32, decodeWaveAgentRecord) }),
     ...(o.verifierVerdict === undefined
       ? {}
       : { verifierVerdict: decodeVerifierVerdict(o.verifierVerdict) }),
@@ -1350,7 +1417,11 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
       /^([mMwW][0-9]+|[a-z][a-z0-9-]{0,31})\s*[:：]\s*(.+)$/u.exec(body);
     const preferredId = bracketed?.[1];
     const rest = (bracketed?.[2] ?? body).trim();
-    const split = /^(.+?)\s*(?:—|--|->|=>|\|)\s*(.+)$/u.exec(rest);
+    const split =
+      /^(.+?)\s*(?:—|--|->|=>|\|)\s*(.+)$/u.exec(rest) ??
+      /^\*\*(.+?)\*\*\s*(?:[：:。.;；\-–—]\s*)?(.+)$/u.exec(rest) ??
+      /^(.{2,160}?)[。；]\s*(.+)$/u.exec(rest) ??
+      /^(.{2,160}?)\.\s+(.+)$/u.exec(rest);
     const title = clipTitle(split ? split[1] : rest, 256);
     const acceptance = clipUtf8Bytes((split ? split[2] : rest).trim(), 2048);
     if (!title) continue;

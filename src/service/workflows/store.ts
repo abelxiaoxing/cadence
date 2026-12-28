@@ -57,7 +57,11 @@ import {
   provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
-import { sanitizeEpicProjection } from "./epic-store.ts";
+import {
+  epicLedgerPath,
+  sanitizeEpicProjection,
+  syncEpicWaveAgents,
+} from "./epic-store.ts";
 import { createCircuitBreaker } from "./policy-evaluator.ts";
 import {
   boundChangedFiles,
@@ -658,6 +662,15 @@ export class WorkflowStore {
           tasks: wave.tasks.map((t) =>
             t.state === "running" ? { ...t, state: "failed" as const } : t,
           ),
+          ...(wave.agents
+            ? {
+                agents: wave.agents.map((agent) =>
+                  agent.status === "running"
+                    ? { ...agent, status: "unknown" as const }
+                    : agent,
+                ),
+              }
+            : {}),
         };
       }
       return wave;
@@ -714,6 +727,48 @@ export class WorkflowStore {
     };
   }
 
+  /** Compact verbose settled-wave fields (evidence & acceptance detail) on a
+   * projected Epic snapshot when state.json approaches RECORD_BYTES, without
+   * mutating epic.json on disk or dropping checkpoints/verdicts/agent pointers. */
+  private compactSettledEpic(
+    epic: NonNullable<WorkflowRun["epic"]>,
+  ): NonNullable<WorkflowRun["epic"]> {
+    let latestDone = -1;
+    for (const wave of epic.waves) {
+      if (wave.status === "done" || wave.status === "merged")
+        latestDone = Math.max(latestDone, wave.index);
+    }
+    return {
+      ...epic,
+      waves: epic.waves.map((wave) => {
+        if (
+          (wave.status !== "done" && wave.status !== "merged") ||
+          wave.index === latestDone
+        )
+          return wave;
+        return {
+          ...wave,
+          tasks: wave.tasks.map((task) => ({
+            ...task,
+            evidence: [],
+            ...(task.acceptance
+              ? {
+                  acceptance: {
+                    greenCriteria: {
+                      description: clipBytes(
+                        task.acceptance.greenCriteria.description,
+                        160,
+                      ),
+                    },
+                  },
+                }
+              : {}),
+          })),
+        };
+      }),
+    };
+  }
+
   /** Clip step previews (and if still oversize, drop the advisory changed-file
    * summary while keeping its total count) so settlement/recovery never fail oversize. */
   private fitRecordBytes(run: WorkflowRun, secrets?: readonly string[]): void {
@@ -748,6 +803,13 @@ export class WorkflowStore {
           run.changedFiles.length,
         );
         run.changedFiles = [];
+      }
+    }
+    try {
+      canonicalJson(run, RECORD_BYTES);
+    } catch {
+      if (run.epic?.waves.length) {
+        run.epic = this.compactSettledEpic(run.epic);
       }
     }
     if (run.phase === "finished" && run.status !== "completed") {
@@ -857,18 +919,37 @@ export class WorkflowStore {
       m.since = now;
     }
     if (!live.file) throw new ContractError("corrupt-selected");
+    const epicAgentsChanged = Boolean(
+      live.epic && syncEpicWaveAgents(live.epic, live.run.steps),
+    );
+    if (live.epic && epicAgentsChanged) {
+      live.epic.updatedAt = Date.now();
+      live.run.epic = sanitizeEpicProjection(live.epic, this.o.secrets());
+    }
     // Step `live` telemetry is purely in-memory progress; strip it from durable state.json.
-    const persisted = live.run.steps.some((step) => step.live !== undefined)
+    let persisted = live.run.steps.some((step) => step.live !== undefined)
       ? {
           ...live.run,
           steps: live.run.steps.map(({ live: _live, ...rest }) => rest),
         }
       : live.run;
+    if (
+      persisted.epic?.waves.length &&
+      Buffer.byteLength(JSON.stringify(persisted)) > RECORD_BYTES - 16384
+    ) {
+      persisted = {
+        ...persisted,
+        epic: this.compactSettledEpic(persisted.epic),
+      };
+    }
     live.file = this.write(
       this.path(live.run.id, "state.json"),
       persisted,
       live.file,
     );
+    if (live.epic && epicAgentsChanged) {
+      this.persist(epicLedgerPath(this, live.epic.runId), live.epic);
+    }
     this.notifyChanged(live);
   }
 

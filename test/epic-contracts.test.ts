@@ -22,6 +22,7 @@ import {
   decodeEpicProjection,
   decodeGoalContract,
   decodeSpecDispute,
+  decodeWaveAgentRecord,
   decodeWaveRecord,
   decodeWorkflowCheckOutputAssertions,
   decodeWriteScope,
@@ -56,6 +57,7 @@ import {
   SUBMISSION_TOOLS,
   verifierVerdictReport,
 } from "../src/service/workflow-report.ts";
+import { syncEpicWaveAgents } from "../src/service/workflows/epic-store.ts";
 import { WorkflowReader } from "../src/service/workflows/reader.ts";
 import { roleForPurpose } from "../src/worker-public.ts";
 import {
@@ -1174,4 +1176,158 @@ it("normalizes full-field worker submission placeholders and snake_case task IDs
     summary: "Clean diff",
     findings: [{ severity: "minor", detail: "Nit only" }],
   });
+});
+
+it("splits Chinese prose milestones cleanly and syncs durable per-wave agent pointers with waveIndex", () => {
+  const parsed = parseSpecMarkdown(
+    [
+      "## 里程碑",
+      "- [m1] W01 · P0 击退中切图。三条互斥写轨：证明撤权、作废、释放与重建。",
+      "- [m2] **W02 · 正式小院 B1→B2**：从中文菜单进小院并完成逐帧验收。",
+      "- [m3] Ship API v1.2 endpoints. Verify status codes and error handling.",
+    ].join("\n"),
+  );
+  expect(parsed.milestones).toEqual([
+    {
+      id: "m1",
+      title: "W01 · P0 击退中切图",
+      acceptance: "三条互斥写轨：证明撤权、作废、释放与重建。",
+    },
+    {
+      id: "m2",
+      title: "W02 · 正式小院 B1→B2",
+      acceptance: "从中文菜单进小院并完成逐帧验收。",
+    },
+    {
+      id: "m3",
+      title: "Ship API v1.2 endpoints",
+      acceptance: "Verify status codes and error handling.",
+    },
+  ]);
+
+  const agent = decodeWaveAgentRecord({
+    stepId: `yard-b1-${randomUUID()}`,
+    childRunId: randomUUID(),
+    label: "yard-b1",
+    kind: "implementation",
+    status: "completed",
+    taskId: "yard-b1",
+  });
+  expect(agent.taskId).toBe("yard-b1");
+
+  const contract = buildGoalContract({
+    goal: "Two wave sync",
+    spec: "## Milestones\n- [m1] Wave one — done\n- [m2] Wave two — done",
+    delivery: "local-merge",
+  });
+  const ledger = decodeEpicLedger({
+    schema: "cadence-epic/1",
+    epicId: "epic-sync",
+    runId: randomUUID(),
+    contract,
+    contractDigest: contract.contractDigest,
+    targetBranch: "main",
+    status: "active",
+    currentWave: 1,
+    waves: [
+      {
+        index: 0,
+        milestoneIds: ["m1"],
+        status: "done",
+        baseCommit: OID_A,
+        checkpointCommit: OID_B,
+        checkpointRef: epicCheckpointRef("epic-sync", 0),
+        retries: 0,
+        tasks: [],
+      },
+      {
+        index: 1,
+        milestoneIds: ["m2"],
+        status: "executing",
+        baseCommit: OID_B,
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        tasks: [
+          {
+            id: "main-visual",
+            title: "Main visual",
+            stage: 2,
+            after: [],
+            writeScope: { allow: ["src/main.ts"] },
+            state: "running",
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+      },
+    ],
+    activeBreaker: null,
+    updatedAt: 1000,
+  });
+
+  const planStepId = `route-plan-${randomUUID()}`;
+  const planChild = randomUUID();
+  const mainStepId = `main-visual-${randomUUID()}`;
+  const mainChild = randomUUID();
+  const steps = [
+    {
+      id: planStepId,
+      waveIndex: 1,
+      childRunId: planChild,
+      kind: "planning" as const,
+      status: "completed" as const,
+      text: "",
+      exitCode: 0,
+      truncated: false,
+    },
+    {
+      id: mainStepId,
+      waveIndex: 1,
+      childRunId: mainChild,
+      kind: "implementation" as const,
+      status: "running" as const,
+      text: "",
+      exitCode: null,
+      truncated: false,
+    },
+  ];
+  expect(syncEpicWaveAgents(ledger, steps)).toBe(true);
+  expect(syncEpicWaveAgents(ledger, steps)).toBe(false);
+  expect(ledger.waves[1].tasks[0].stepId).toBe(mainStepId);
+  expect(ledger.waves[1].tasks[0].childRunId).toBe(mainChild);
+  expect(ledger.waves[1].agents).toEqual([
+    {
+      stepId: planStepId,
+      childRunId: planChild,
+      label: "route-plan",
+      kind: "planning",
+      status: "completed",
+    },
+    {
+      stepId: mainStepId,
+      childRunId: mainChild,
+      label: "main-visual",
+      kind: "implementation",
+      status: "running",
+      taskId: "main-visual",
+    },
+  ]);
+
+  const decodedRun = decodeWorkflowRun({
+    id: ledger.runId,
+    epoch: randomUUID(),
+    goal: "Two wave sync",
+    status: "running",
+    phase: "implementing",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    steps,
+    epic: projectEpicLedger(ledger),
+  });
+  expect(decodedRun.steps[0].waveIndex).toBe(1);
+  expect(decodedRun.epic?.waves[1].agents).toHaveLength(2);
+  expect(decodedRun.epic?.waves[1].tasks[0].stepId).toBe(mainStepId);
 });

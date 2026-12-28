@@ -15,9 +15,15 @@ import {
   type GoalContract,
   type GoalMilestone,
   projectEpicLedger,
+  WAVE_AGENT_KINDS,
+  type WaveAgentRecord,
   type WaveRecord,
 } from "../contracts/epic.ts";
-import { decodeWorkflowRun, type WorkflowRun } from "../contracts/workflow.ts";
+import {
+  decodeWorkflowRun,
+  type WorkflowRun,
+  type WorkflowStep,
+} from "../contracts/workflow.ts";
 import { RepositoryCoordination } from "../repository-coordination.ts";
 import {
   deliveryTarget,
@@ -65,6 +71,89 @@ export function sanitizeEpicProjection(
   return decodeEpicProjection(
     JSON.parse(sanitizeData(projectEpicLedger(ledger), secrets)),
   );
+}
+
+const WAVE_AGENT_KIND_SET = new Set<string>(WAVE_AGENT_KINDS);
+const MAX_WAVE_AGENTS = 32;
+
+function stepAgentLabel(stepId: string): string {
+  return stepId.replace(
+    /(?:-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})+$/iu,
+    "",
+  );
+}
+
+/** Synchronize durable per-wave subagent pointers (`wave.agents` and
+ * `wave.tasks[].stepId/childRunId`) from recorded child-run steps carrying
+ * `waveIndex`. Preserves already-recorded entries from archived step pages. */
+export function syncEpicWaveAgents(
+  ledger: EpicLedger,
+  steps: readonly WorkflowStep[],
+): boolean {
+  let changed = false;
+  for (const step of steps) {
+    if (
+      !step.childRunId ||
+      step.waveIndex === undefined ||
+      !WAVE_AGENT_KIND_SET.has(step.kind)
+    )
+      continue;
+    const wave = ledger.waves[step.waveIndex];
+    if (!wave) continue;
+    const label = stepAgentLabel(step.id).slice(0, 160) || step.kind;
+    const matchedTask = wave.tasks.find((task) => task.id === label);
+    if (matchedTask) {
+      if (
+        matchedTask.stepId !== step.id ||
+        matchedTask.childRunId !== step.childRunId
+      ) {
+        matchedTask.stepId = step.id;
+        matchedTask.childRunId = step.childRunId;
+        changed = true;
+      }
+    }
+    const nextEntry: WaveAgentRecord = {
+      stepId: step.id,
+      childRunId: step.childRunId,
+      label,
+      kind: step.kind as WaveAgentRecord["kind"],
+      status: step.status,
+      ...(matchedTask ? { taskId: matchedTask.id } : {}),
+    };
+    const agents = wave.agents ?? [];
+    const existingIndex = agents.findIndex((entry) => entry.stepId === step.id);
+    if (existingIndex >= 0) {
+      const prev = agents[existingIndex];
+      if (
+        prev.status !== nextEntry.status ||
+        prev.label !== nextEntry.label ||
+        prev.taskId !== nextEntry.taskId ||
+        prev.childRunId !== nextEntry.childRunId
+      ) {
+        agents[existingIndex] = nextEntry;
+        wave.agents = agents;
+        changed = true;
+      }
+    } else {
+      const updated = [...agents, nextEntry];
+      while (updated.length > MAX_WAVE_AGENTS) {
+        const dropIdx = updated.findIndex(
+          (entry) =>
+            entry.status !== "running" &&
+            entry.status !== "completed" &&
+            entry.stepId !== step.id,
+        );
+        const fallbackIdx = updated.findIndex(
+          (entry) => entry.status !== "running" && entry.stepId !== step.id,
+        );
+        const removeAt = dropIdx >= 0 ? dropIdx : Math.max(0, fallbackIdx);
+        updated.splice(removeAt, 1);
+      }
+      wave.agents = updated;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Deterministically order milestones respecting `dependsOn`, preserving input

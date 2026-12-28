@@ -235,8 +235,21 @@ export class WorkflowRunner {
       live.run.steps = live.run.steps.filter((s) => !paged.has(s));
       live.run.stepsBefore = offset + prefix.length;
     }
+    const waveMarker = /^epic-(?:wave|checkpoint-wave)-(\d+)(?:-done)?$/u.exec(
+      id,
+    );
+    const markerIndex = waveMarker ? Number(waveMarker[1]) : undefined;
+    const waveIndex =
+      markerIndex !== undefined &&
+      live.epic &&
+      markerIndex < live.epic.waves.length
+        ? markerIndex
+        : live.epic && live.epic.currentWave < live.epic.waves.length
+          ? live.epic.currentWave
+          : undefined;
     const s: WorkflowStep = {
       id: `${clipUnits(id, STEP_UNITS)}-${randomUUID()}`,
+      ...(waveIndex !== undefined ? { waveIndex } : {}),
       ...(childRunId ? { childRunId } : {}),
       ...(model ? { model } : {}),
       kind,
