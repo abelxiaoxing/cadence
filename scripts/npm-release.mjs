@@ -97,6 +97,45 @@ export function assertUnpublished(version, latest, existing) {
     refuse("version-not-newer-than-latest");
 }
 
+const hasProxyEnv = (env) =>
+  Boolean(env.HTTPS_PROXY?.trim() || env.https_proxy?.trim());
+
+/** Use built-in fetch when direct or when Node's env-proxy mode is already on.
+ * Locally, when HTTPS_PROXY/https_proxy is set without --use-env-proxy, load
+ * undici's EnvHttpProxyAgent dynamically so `node scripts/npm-release.mjs check`
+ * works out of the box while CI's dependency-free publish job stays zero-dep. */
+export async function withRegistryFetcher(run, options = {}) {
+  const {
+    env = process.env,
+    execArgv = process.execArgv,
+    baseFetch = fetch,
+    loadUndici = () => import("undici"),
+  } = options;
+  if (
+    !hasProxyEnv(env) ||
+    env.NODE_USE_ENV_PROXY === "1" ||
+    execArgv.includes("--use-env-proxy")
+  )
+    return run(baseFetch);
+  let api;
+  try {
+    api = await loadUndici();
+  } catch {
+    return run(baseFetch);
+  }
+  if (
+    typeof api?.EnvHttpProxyAgent !== "function" ||
+    typeof api?.fetch !== "function"
+  )
+    return run(baseFetch);
+  const dispatcher = new api.EnvHttpProxyAgent();
+  try {
+    return await run((url, init) => api.fetch(url, { ...init, dispatcher }));
+  } finally {
+    await dispatcher.close();
+  }
+}
+
 // Await the original fetch/body operation, not a Promise.race that abandons it.
 // The request timer stays owned through body consumption and is always cleared.
 async function request(url, fetcher, consume) {
@@ -302,7 +341,11 @@ async function main() {
   if (command === "check") {
     const artifact = auditedArchive(directory, expectedSha256);
     const id = `${packageName}@${artifact.version}`;
-    if (await observePublished(artifact.version, artifact))
+    if (
+      await withRegistryFetcher((fetcher) =>
+        observePublished(artifact.version, artifact, fetcher),
+      )
+    )
       console.log(`Registry shows ${id} as latest with the audited integrity.`);
     else {
       console.log(`${id} is not yet public as latest; no mismatch observed.`);
@@ -312,9 +355,9 @@ async function main() {
   }
   if (command === "confirm") {
     const artifact = auditedArchive(directory, expectedSha256);
-    const result = await confirmPublished(artifact.version, artifact).catch(
-      (error) => error,
-    );
+    const result = await withRegistryFetcher((fetcher) =>
+      confirmPublished(artifact.version, artifact, fetcher),
+    ).catch((error) => error);
     const outcome = env.RELEASE_PUBLISH_OUTCOME;
     const report = confirmationReport(
       outcome,
@@ -341,11 +384,13 @@ async function main() {
   );
   if (command === "preflight") {
     const commit = assertReleaseCheckout(root, env);
-    assertUnpublished(
-      version,
-      await registryVersion("latest"),
-      await registryVersion(version, true),
-    );
+    await withRegistryFetcher(async (fetcher) => {
+      assertUnpublished(
+        version,
+        await registryVersion("latest", false, fetcher),
+        await registryVersion(version, true, fetcher),
+      );
+    });
     console.log(
       `Release preflight: v${version}, commit ${commit}, unpublished`,
     );
@@ -366,5 +411,20 @@ async function main() {
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-)
-  await main();
+) {
+  let code = 0;
+  try {
+    await main();
+    code = Number(process.exitCode ?? 0);
+  } catch (error) {
+    console.error(error);
+    code = 1;
+  }
+  // Flush stdio then exit explicitly so a stalled libuv DNS worker (e.g. WSL
+  // TCP DNS timeout) cannot keep the CLI alive indefinitely after failure.
+  await Promise.all([
+    new Promise((done) => process.stdout.write("", done)),
+    new Promise((done) => process.stderr.write("", done)),
+  ]);
+  process.exit(code);
+}

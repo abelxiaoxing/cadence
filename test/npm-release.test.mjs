@@ -22,6 +22,7 @@ import {
   registryVersion,
   releaseArchive,
   releaseVersion,
+  withRegistryFetcher,
 } from "../scripts/npm-release.mjs";
 import { header } from "./helpers/tar-fixture.mjs";
 
@@ -398,6 +399,72 @@ function registryFixture(overrides = {}) {
   });
   return { artifact, metadata, fetcher };
 }
+it("uses undici EnvHttpProxyAgent only when proxy env is set without Node env-proxy opt-in", async () => {
+  const baseFetch = vi.fn(async () => Response.json({ ok: true }));
+  const loadUndici = vi.fn();
+  for (const [envInput, execArgv] of [
+    [{}, []],
+    [{ HTTPS_PROXY: "http://127.0.0.1:7890", NODE_USE_ENV_PROXY: "1" }, []],
+    [{ https_proxy: "http://127.0.0.1:7890" }, ["--use-env-proxy"]],
+  ]) {
+    await withRegistryFetcher(
+      async (fetcher) => {
+        expect(fetcher).toBe(baseFetch);
+      },
+      { env: envInput, execArgv, baseFetch, loadUndici },
+    );
+  }
+  expect(loadUndici).not.toHaveBeenCalled();
+
+  const close = vi.fn(async () => {});
+  const undiciFetch = vi.fn(async () => Response.json({ ok: true }));
+  const instances = [];
+  class FakeEnvHttpProxyAgent {
+    constructor() {
+      this.close = close;
+      instances.push(this);
+    }
+  }
+  const loader = vi.fn(async () => ({
+    EnvHttpProxyAgent: FakeEnvHttpProxyAgent,
+    fetch: undiciFetch,
+  }));
+  await expect(
+    withRegistryFetcher(
+      async (fetcher) => {
+        await fetcher("https://registry.npmjs.org/test", { cache: "no-store" });
+        throw new Error("boom");
+      },
+      {
+        env: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+        execArgv: [],
+        baseFetch,
+        loadUndici: loader,
+      },
+    ),
+  ).rejects.toThrow("boom");
+  expect(loader).toHaveBeenCalledOnce();
+  expect(undiciFetch).toHaveBeenCalledWith("https://registry.npmjs.org/test", {
+    cache: "no-store",
+    dispatcher: instances[0],
+  });
+  expect(close).toHaveBeenCalledOnce();
+
+  await withRegistryFetcher(
+    async (fetcher) => {
+      expect(fetcher).toBe(baseFetch);
+    },
+    {
+      env: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+      execArgv: [],
+      baseFetch,
+      loadUndici: async () => {
+        throw new Error("module not found");
+      },
+    },
+  );
+});
+
 it("confirms both registry digests and latest from metadata alone, without any write request", async () => {
   const f = registryFixture();
   await expect(confirmPublished(version, f.artifact, f.fetcher)).resolves.toBe(
