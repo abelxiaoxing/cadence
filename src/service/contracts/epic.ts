@@ -729,86 +729,141 @@ export function decodeWriteScope(v: unknown): WriteScope {
   };
 }
 
-export function decodeAcceptanceSpec(v: unknown): AcceptanceSpec {
-  const o = closed(v, [
-    "greenCriteria",
-    ...["redBaseline", "protectedTestPaths"].filter((k) => has(v, k)),
-  ]);
-  const redBaseline =
-    o.redBaseline === undefined
-      ? undefined
-      : (() => {
-          const r = closed(o.redBaseline, [
-            "description",
-            ...[
-              "command",
-              "expectedExitCode",
-              "outputAssertions",
-              "observed",
-            ].filter((k) => has(o.redBaseline, k)),
-          ]);
-          const command = Array.isArray(r.command)
-            ? list(r.command, 64, (arg) => text(arg, 4096, true))
-            : r.command === undefined
-              ? undefined
-              : text(r.command, 4096, true);
-          const outputAssertions =
-            r.outputAssertions === undefined
-              ? undefined
-              : decodeWorkflowCheckOutputAssertions(r.outputAssertions);
-          if (Array.isArray(command)) {
-            text(command.join(" "), 4096, true);
-            if (
-              !outputAssertions?.mustMatch?.some((p) => !new RegExp(p).test(""))
-            )
-              throw new ContractError("invalid");
-          } else if (outputAssertions || r.expectedExitCode !== undefined) {
-            throw new ContractError("invalid");
-          }
-          return {
-            description: text(r.description, 2048, true),
-            ...(command === undefined ? {} : { command }),
-            ...(r.expectedExitCode === undefined
-              ? {}
-              : { expectedExitCode: integer(r.expectedExitCode, 1, 125) }),
-            ...(outputAssertions ? { outputAssertions } : {}),
-            ...(r.observed === undefined
-              ? {}
-              : {
-                  observed: oneOf(r.observed, [
-                    "failed",
-                    "skipped",
-                    "not-run",
-                  ] as const),
-                }),
-          };
-        })();
-  const g = closed(o.greenCriteria, [
-    "description",
-    ...["command", "outputAssertions"].filter((k) => has(o.greenCriteria, k)),
-  ]);
+export function decodeAcceptanceSpec(
+  v: unknown,
+  refuse?: (issue: string) => never,
+): AcceptanceSpec {
+  // One decoder for saved records and live plans. Never include a rejected
+  // value (especially command text or output patterns) in planner feedback.
+  function field<T>(issue: string, read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      if (refuse && error instanceof ContractError) refuse(issue);
+      throw error;
+    }
+  }
+  const assertions = (key: string, value: unknown) =>
+    field(
+      `${key}.outputAssertions: use mustMatch or mustNotMatch arrays of up to ${OUTPUT_ASSERTION_LIMITS.patterns} valid regex strings (${OUTPUT_ASSERTION_LIMITS.patternBytes} bytes each)`,
+      () => decodeWorkflowCheckOutputAssertions(value),
+    );
+  const o = field(
+    "greenCriteria: required; only redBaseline and protectedTestPaths are optional",
+    () =>
+      closed(v, [
+        "greenCriteria",
+        ...["redBaseline", "protectedTestPaths"].filter((k) => has(v, k)),
+      ]),
+  );
+  const g = field(
+    "greenCriteria: provide {description, command?, outputAssertions?}",
+    () =>
+      closed(o.greenCriteria, [
+        "description",
+        ...["command", "outputAssertions"].filter((k) =>
+          has(o.greenCriteria, k),
+        ),
+      ]),
+  );
   const greenCriteria = {
-    description: text(g.description, 2048, true),
+    description: field(
+      "greenCriteria.description: non-empty text up to 2048 bytes",
+      () => text(g.description, 2048, true),
+    ),
     ...(g.command === undefined
       ? {}
-      : { command: text(g.command, 4096, true) }),
-    ...(g.outputAssertions === undefined
-      ? {}
       : {
-          outputAssertions: decodeWorkflowCheckOutputAssertions(
-            g.outputAssertions,
+          command: field(
+            "greenCriteria.command: shell text up to 4096 bytes, not argv",
+            () => text(g.command, 4096, true),
           ),
         }),
+    ...(g.outputAssertions === undefined
+      ? {}
+      : { outputAssertions: assertions("greenCriteria", g.outputAssertions) }),
   };
+  let redBaseline: AcceptanceSpec["redBaseline"];
+  if (o.redBaseline !== undefined) {
+    const r = field(
+      "redBaseline: provide {description, command?, expectedExitCode?, outputAssertions?} or omit this optional probe",
+      () =>
+        closed(o.redBaseline, [
+          "description",
+          ...[
+            "command",
+            "expectedExitCode",
+            "outputAssertions",
+            "observed",
+          ].filter((k) => has(o.redBaseline, k)),
+        ]),
+    );
+    const description = field(
+      "redBaseline.description: non-empty text up to 2048 bytes",
+      () => text(r.description, 2048, true),
+    );
+    const command = field(
+      "redBaseline.command: non-empty argv of up to 64 strings, 4096 bytes total",
+      () => {
+        if (r.command === undefined) return;
+        if (!Array.isArray(r.command)) return text(r.command, 4096, true);
+        const argv = list(r.command, 64, (arg) => text(arg, 4096, true));
+        text(argv.join(" "), 4096, true);
+        return argv;
+      },
+    );
+    const outputAssertions =
+      r.outputAssertions === undefined
+        ? undefined
+        : assertions("redBaseline", r.outputAssertions);
+    if (Array.isArray(command)) {
+      if (!outputAssertions?.mustMatch?.some((p) => !new RegExp(p).test(""))) {
+        refuse?.(
+          "redBaseline.outputAssertions.mustMatch: provide a regex matching the specific failure, not empty output, or omit redBaseline",
+        );
+        throw new ContractError("invalid");
+      }
+    } else if (outputAssertions || r.expectedExitCode !== undefined) {
+      refuse?.(
+        "redBaseline.command: exit or output evidence requires direct argv; omit the entire redBaseline if not probing",
+      );
+      throw new ContractError("invalid");
+    }
+    redBaseline = {
+      description,
+      ...(command === undefined ? {} : { command }),
+      ...(r.expectedExitCode === undefined
+        ? {}
+        : {
+            expectedExitCode: field(
+              "redBaseline.expectedExitCode: integer 1–125 (default 1)",
+              () => integer(r.expectedExitCode, 1, 125),
+            ),
+          }),
+      ...(outputAssertions ? { outputAssertions } : {}),
+      ...(r.observed === undefined
+        ? {}
+        : {
+            observed: field(
+              "redBaseline.observed: recorded by the owner only",
+              () =>
+                oneOf(r.observed, ["failed", "skipped", "not-run"] as const),
+            ),
+          }),
+    };
+  }
   const protectedTestPaths =
     o.protectedTestPaths === undefined
       ? undefined
-      : list(o.protectedTestPaths, 64, decodeRepoPath);
-  if (
-    protectedTestPaths &&
-    new Set(protectedTestPaths).size !== protectedTestPaths.length
-  )
-    throw new ContractError("invalid");
+      : field(
+          "protectedTestPaths: at most 64 distinct repository-relative paths, no trailing slash",
+          () => {
+            const paths = list(o.protectedTestPaths, 64, decodeRepoPath);
+            if (new Set(paths).size !== paths.length)
+              throw new ContractError("invalid");
+            return paths;
+          },
+        );
   return {
     ...(redBaseline ? { redBaseline } : {}),
     greenCriteria,

@@ -87,6 +87,36 @@ it("names SDK refusals before execute, without echoing the input, and counts the
   expect(session.correction()).toBeUndefined();
 });
 
+it("distinguishes different acceptance errors while correcting the same task", async () => {
+  const session = new RouteSession([]);
+  const tool = createRouteTool();
+  const red = {
+    description: "reproduce mismatch",
+    command: ["node", "probe.mjs"],
+    outputAssertions: { mustMatch: ["expected 2"] },
+  };
+  const greenCriteria = { description: "sum is 2" };
+  for (const [redBaseline, field] of [
+    [{ ...red, expectedExitCode: 0 }, "expectedExitCode"],
+    [{ ...red, outputAssertions: undefined }, "outputAssertions.mustMatch"],
+    [{ ...red, description: "" }, "description"],
+  ] as const) {
+    await call(session, tool, {
+      tasks: [{ ...task("sum"), acceptance: { redBaseline, greenCriteria } }],
+    });
+    const message = session.correction();
+    expect(message).toContain(`tasks[0].acceptance.redBaseline.${field}`);
+    expect(message).not.toContain("probe.mjs");
+  }
+  const fixed = {
+    tasks: [
+      { ...task("sum"), acceptance: { redBaseline: red, greenCriteria } },
+    ],
+  };
+  expect(await call(session, tool, fixed)).toEqual(fixed);
+  expect(session.stop).toBe("");
+});
+
 it("distinguishes silence from refusal and corrects an owner objection in the same session", async () => {
   const session = new RouteSession(["private-literal"]);
   expect(session.correction()).toContain("complete route");

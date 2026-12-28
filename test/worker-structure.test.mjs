@@ -82,6 +82,60 @@ it.each([{}, { action: "plan" }])(
     );
   },
 );
+it("names the oversized list, invalid task field and ineffective protected glob instead of blaming JSON", async () => {
+  const paths = Array.from({ length: 65 }, (_, i) => `tests/${i}.js`);
+  await expect(
+    route.execute("t", { tasks: [task], protectedTestPaths: paths }),
+  ).rejects.toThrow(/protectedTestPaths:.*64/);
+  await expect(
+    route.execute("t", { tasks: [{ ...task, writes: ["src/"] }] }),
+  ).rejects.toThrow(/tasks\[0\]\.writes\[0\]/);
+  await expect(
+    route.execute("t", { tasks: [{ ...task, invented: true }] }),
+  ).rejects.toThrow(/tasks\[0\]/);
+  await expect(
+    route.execute("t", { tasks: [task], hotspots: [".cadence/config.json"] }),
+  ).rejects.toThrow(/hotspots\[0\].*managed/);
+  await expect(
+    route.execute("t", { tasks: [task], protectedTestPaths: ["tests/mp_*"] }),
+  ).rejects.toThrow(/protectedTestPaths\[0\].*literal/);
+  const accepted = await route.execute(
+    "t",
+    call({ tasks: [task], protectedTestPaths: paths.slice(1) }),
+  );
+  expect(accepted.details.protectedTestPaths).toEqual(paths.slice(1));
+});
+
+it.each([0, 1])(
+  "removes an empty optional red probe but rejects invalid real probes (placeholder %i)",
+  async (expectedExitCode) => {
+    const greenCriteria = { description: "check arithmetic" };
+    const empty = {
+      description: "",
+      command: [],
+      expectedExitCode,
+      outputAssertions: { mustMatch: [], mustNotMatch: [] },
+    };
+    const result = await route.execute(
+      "t",
+      call({
+        tasks: [{ ...task, acceptance: { greenCriteria, redBaseline: empty } }],
+      }),
+    );
+    expect(result.details.tasks[0].acceptance).toEqual({ greenCriteria });
+    const probe = {
+      ...empty,
+      description: "must fail",
+      command: ["node", "probe.mjs"],
+    };
+    await expect(
+      route.execute("t", {
+        tasks: [{ ...task, acceptance: { greenCriteria, redBaseline: probe } }],
+      }),
+    ).rejects.toThrow(/redBaseline\.outputAssertions\.mustMatch/);
+  },
+);
+
 it("names invalid route fields without interpreting commentary as a blocker or a task", async () => {
   await expect(
     route.execute("t", {

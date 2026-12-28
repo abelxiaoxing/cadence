@@ -525,6 +525,55 @@ it("requires bounded failure evidence from planners and preserves historical Red
     ).toThrow();
 });
 
+it("identifies invalid acceptance fields without exposing commands or weakened assertions", () => {
+  const green = {
+    description: "verifies behavior",
+    command: "private-command",
+  };
+  const task = {
+    id: "verify",
+    title: "Verify",
+    instructions: "verify",
+    writes: ["tests/check.js"],
+  };
+  for (const [acceptance, field] of [
+    [{}, "greenCriteria"],
+    [
+      { greenCriteria: { ...green, command: ["private-command"] } },
+      "greenCriteria.command",
+    ],
+    [
+      { greenCriteria: { ...green, outputAssertions: { mustMatch: ["["] } } },
+      "greenCriteria.outputAssertions",
+    ],
+    [
+      {
+        greenCriteria: {
+          description: "pass",
+          outputAssertions: { mustMatch: ["pass"] },
+        },
+      },
+      "greenCriteria.command",
+    ],
+    [
+      {
+        greenCriteria: green,
+        redBaseline: { description: "probe", expectedExitCode: 1 },
+      },
+      "redBaseline.command",
+    ],
+    [
+      { greenCriteria: green, protectedTestPaths: ["tests/a", "tests/a"] },
+      "protectedTestPaths",
+    ],
+  ] as const) {
+    const decode = () =>
+      decodeRoutePlan(JSON.stringify({ tasks: [{ ...task, acceptance }] }));
+    expect(decode).toThrow(`tasks[0].acceptance.${field}`);
+    expect(decode).not.toThrow(/private-command/);
+  }
+});
+
 it("decodes Phase B RoutePlan, spec_dispute report, cadence_verdict tool and verify purpose", async () => {
   expect(roleForPurpose("verify")).toBe("independent-verifier");
   expect(

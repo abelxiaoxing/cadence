@@ -426,7 +426,6 @@ export function prepareReportArguments(input: unknown): unknown {
   }
   return report;
 }
-const id = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
 const paths = Type.Array(Type.String());
 // Keep the model-facing DAG compact; decodeRoutePlan validates the complete
 // scope, dependencies and output assertions both here and at the owner.
@@ -440,37 +439,36 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
     protectedTestPaths: Type.Optional(paths),
     tasks: Type.Optional(
       Type.Array(
-        Type.Object(
-          {
-            id,
-            title: Type.String(),
-            instructions: Type.String(),
-            writes: paths,
-            after: Type.Optional(paths),
-            stage: Type.Optional(Type.Enum([0, 1, 2])),
-            writeScope: Type.Optional(Type.Object({ allow: paths })),
-            denyHotspots: Type.Optional(paths),
-            acceptance: Type.Optional(
-              Type.Object({
-                redBaseline: Type.Optional(
-                  Type.Object({
-                    description: Type.String(),
-                    command: Type.Optional(Type.Array(Type.String())),
-                    expectedExitCode: Type.Optional(Type.Integer()),
-                    outputAssertions: Type.Optional(Type.Object({})),
-                  }),
-                ),
-                greenCriteria: Type.Object({
+        Type.Object({
+          id: Type.String(),
+          title: Type.String(),
+          instructions: Type.String(),
+          writes: paths,
+          after: Type.Optional(paths),
+          stage: Type.Optional(Type.Enum([0, 1, 2])),
+          writeScope: Type.Optional(Type.Object({ allow: paths })),
+          denyHotspots: Type.Optional(paths),
+          acceptance: Type.Optional(
+            Type.Object({
+              redBaseline: Type.Optional(
+                Type.Object({
                   description: Type.String(),
-                  command: Type.Optional(Type.String()),
+                  command: Type.Optional(Type.Array(Type.String())),
+                  expectedExitCode: Type.Optional(Type.Integer()),
+                  outputAssertions: Type.Optional(
+                    Type.Object({ mustMatch: paths }),
+                  ),
                 }),
-                protectedTestPaths: Type.Optional(paths),
+              ),
+              greenCriteria: Type.Object({
+                description: Type.String(),
+                command: Type.Optional(Type.String()),
               }),
-            ),
-            protectedTestPaths: Type.Optional(paths),
-          },
-          { additionalProperties: false },
-        ),
+              protectedTestPaths: Type.Optional(paths),
+            }),
+          ),
+          protectedTestPaths: Type.Optional(paths),
+        }),
       ),
     ),
   },
@@ -501,15 +499,24 @@ function cleanRouteAcceptance(v: unknown): unknown {
     if (!isPlainRecord(out[key])) continue;
     const probe = { ...out[key] };
     if (isEmptyPlaceholderValue(probe.command)) delete probe.command;
-    if (key === "redBaseline") {
-      if (probe.observed == null || probe.observed === "")
-        delete probe.observed;
-      if (probe.expectedExitCode == null || probe.expectedExitCode === "")
-        delete probe.expectedExitCode;
-    }
     const assertions = cleanRouteOutputAssertions(probe.outputAssertions);
     if (assertions === undefined) delete probe.outputAssertions;
     else probe.outputAssertions = assertions;
+    if (key === "redBaseline") {
+      if (probe.observed == null || probe.observed === "")
+        delete probe.observed;
+      // Some providers fill every optional field. Only a wholly empty probe
+      // can discard a numeric placeholder, never a command or its evidence.
+      if (
+        probe.expectedExitCode == null ||
+        probe.expectedExitCode === "" ||
+        (!Object.hasOwn(probe, "command") &&
+          !assertions &&
+          (probe.description == null || probe.description === "") &&
+          (probe.expectedExitCode === 0 || probe.expectedExitCode === 1))
+      )
+        delete probe.expectedExitCode;
+    }
     out[key] = probe;
   }
   if (

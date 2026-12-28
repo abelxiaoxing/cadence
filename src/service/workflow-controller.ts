@@ -4,10 +4,7 @@ import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
-  closed,
   integer,
-  list,
-  oneOf,
   parseWireJson,
   text,
   utf8Bytes,
@@ -18,6 +15,8 @@ import {
   decodeWriteScope,
 } from "./contracts/epic.ts";
 import {
+  entries,
+  fields,
   WORKFLOW_LIMITS,
   WorkflowInputError,
   type WorkflowTask,
@@ -90,13 +89,15 @@ export function decodeRoutePlan(
     const raw = parseWireJson(reply, ROUTE_PLAN_BYTES);
     const has = (key: string) => Object.hasOwn((raw ?? {}) as object, key);
     const actionRaw = has("action")
-      ? oneOf((raw as Record<string, unknown>).action, ["plan", "blocked"])
+      ? (raw as Record<string, unknown>).action
       : "plan";
+    if (actionRaw !== "plan" && actionRaw !== "blocked")
+      refuse("action: use plan or blocked");
     if (actionRaw === "blocked") {
       if (has("tasks"))
         refuse("tasks: omit assignments when action is blocked");
       if (!has("reason")) refuse("reason: describe the external blocker");
-      const o = closed(raw, ["action", "reason"]);
+      const o = fields("blocked", raw, ["action", "reason"]);
       return {
         action: "blocked",
         tasks: [],
@@ -104,17 +105,19 @@ export function decodeRoutePlan(
       };
     }
     if (!has("tasks")) refuse("tasks: provide the assignments for this plan");
-    const o = closed(raw, [
-      "tasks",
-      ...[
+    const o = fields(
+      "plan",
+      raw,
+      ["tasks"],
+      [
         "action",
         "reason",
         "waveIndex",
         "milestones",
         "hotspots",
         "protectedTestPaths",
-      ].filter(has),
-    ]);
+      ],
+    );
     // A planner can explain a DAG. Only a blocked route owns a reason.
     if (has("reason") && o.reason !== "") clean("reason", o.reason, 4096);
     const checkedPath = (p: unknown, label: string): string => {
@@ -132,10 +135,18 @@ export function decodeRoutePlan(
         );
       if (normalized === ".cadence" || normalized.startsWith(".cadence/"))
         refuse(
-          `${label} (${normalized}) is managed automatically under .cadence/ and must not be listed in task writes`,
+          `${label} (${normalized}) is managed automatically under .cadence/; omit it from this list`,
         );
       if (sanitizeText(normalized, secrets) !== normalized)
         refuse(`${label} names protected text`);
+      if (
+        !options.stored &&
+        label.includes("protectedTestPaths") &&
+        /[*?]/u.test(normalized)
+      )
+        refuse(
+          `${label}: protectedTestPaths lock literal files or directories, not glob patterns`,
+        );
       return normalized;
     };
     const checkedPathList = (
@@ -143,9 +154,7 @@ export function decodeRoutePlan(
       label: string,
       max: number,
     ): string[] => {
-      const items = list(rawList, max, (p) => p).map((p, j) =>
-        checkedPath(p, `${label}[${j}]`),
-      );
+      const items = entries(label, rawList, max, checkedPath);
       if (new Set(items).size !== items.length)
         refuse(`${label} lists a path twice`);
       return items;
@@ -164,11 +173,11 @@ export function decodeRoutePlan(
       o.milestones === undefined
         ? undefined
         : (() => {
-            const items = list(o.milestones, 32, (m) => m).map((m, j) => {
+            const items = entries("milestones", o.milestones, 32, (m, path) => {
               try {
                 return decodeMilestoneId(m);
               } catch {
-                return refuse(`milestones[${j}] is not a valid milestone id`);
+                return refuse(`${path} is not a valid milestone id`);
               }
             });
             if (new Set(items).size !== items.length)
@@ -183,25 +192,24 @@ export function decodeRoutePlan(
       o.protectedTestPaths === undefined
         ? undefined
         : checkedPathList(o.protectedTestPaths, "protectedTestPaths", 64);
-    const tasks = list(o.tasks, WORKFLOW_LIMITS.tasks, (entry) => entry).map(
-      (entry, index): WorkflowTask => {
-        const prefix = `tasks[${index}]`;
-        const hasField = (key: string) =>
-          Object.hasOwn((entry ?? {}) as object, key);
-        const t = closed(entry, [
-          "id",
-          "title",
-          "instructions",
-          "writes",
-          ...[
+    const tasks = entries(
+      "tasks",
+      o.tasks,
+      WORKFLOW_LIMITS.tasks,
+      (entry, prefix): WorkflowTask => {
+        const t = fields(
+          prefix,
+          entry,
+          ["id", "title", "instructions", "writes"],
+          [
             "after",
             "stage",
             "writeScope",
             "denyHotspots",
             "acceptance",
             "protectedTestPaths",
-          ].filter(hasField),
-        ]);
+          ],
+        );
         let id = "";
         try {
           id = workflowTaskId(t.id);
@@ -215,17 +223,21 @@ export function decodeRoutePlan(
           refuse(
             `${prefix}.writes needs at least one repository-relative path`,
           );
-        const after = hasField("after")
-          ? list(t.after, WORKFLOW_LIMITS.tasks, (dep) => dep).map((dep, j) => {
-              try {
-                return workflowTaskId(dep);
-              } catch {
-                return refuse(
-                  `${prefix}.after[${j}] is not a valid assignment id`,
-                );
-              }
-            })
-          : [];
+        const after =
+          t.after !== undefined
+            ? entries(
+                `${prefix}.after`,
+                t.after,
+                WORKFLOW_LIMITS.tasks,
+                (dep, path) => {
+                  try {
+                    return workflowTaskId(dep);
+                  } catch {
+                    return refuse(`${path} is not a valid assignment id`);
+                  }
+                },
+              )
+            : [];
         if (new Set(after).size !== after.length)
           refuse(`${prefix}.after lists an assignment twice`);
         const stage: 0 | 1 | 2 | undefined =
@@ -277,14 +289,17 @@ export function decodeRoutePlan(
           t.acceptance === undefined
             ? undefined
             : (() => {
-                let decoded: ReturnType<typeof decodeAcceptanceSpec>;
-                try {
-                  decoded = decodeAcceptanceSpec(t.acceptance);
-                } catch {
+                const decoded = decodeAcceptanceSpec(t.acceptance, (issue) =>
+                  refuse(`${prefix}.acceptance.${issue}`),
+                );
+                if (
+                  !options.stored &&
+                  decoded.greenCriteria.outputAssertions &&
+                  !decoded.greenCriteria.command
+                )
                   refuse(
-                    `${prefix}.acceptance requires greenCriteria; a redBaseline probe needs command argv and outputAssertions.mustMatch naming the specific failure (expectedExitCode 1–125, default 1)`,
+                    `${prefix}.acceptance.greenCriteria.command is required to check outputAssertions`,
                   );
-                }
                 const greenDescription = clean(
                   `${prefix}.acceptance.greenCriteria.description`,
                   decoded.greenCriteria.description,
@@ -424,7 +439,7 @@ export function decodeRoutePlan(
   } catch (error) {
     if (error instanceof InvalidRoute) throw error;
     if (error instanceof WorkflowInputError)
-      throw new InvalidRoute(error.message);
+      throw new InvalidRoute(diagnosticText(error.message, 512, secrets));
     if (error instanceof ContractError)
       throw new InvalidRoute(
         "The cadence_route submission is not the requested JSON object: one complete object with only the known fields, within its byte bound",
