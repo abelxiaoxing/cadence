@@ -411,6 +411,21 @@ function fixture() {
   return { step, turn, requests, detail };
 }
 
+it.each([
+  [59_499, "59s"],
+  [59_500, "1m0s"],
+  [119_999, "2m0s"],
+] as const)("shows the rounded tool duration for %i ms", (ms, expected) => {
+  const { turn, step } = fixture();
+  step.durationMs = ms;
+  const tree = render(() => ToolStep({ turn, index: 0, step }));
+  const head = elements<ComponentProps<typeof CollapsibleHead>>(
+    tree,
+    CollapsibleHead,
+  )[0];
+  expect(words(head.props.summary).seen).toContain(expected);
+});
+
 it("reads only opened details, refreshes equal-part revisions and every reply terminal transition", async () => {
   const { turn, step, requests, detail } = fixture();
   render(() => useStepDetail(turn, 0, step, false));

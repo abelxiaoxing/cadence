@@ -39,7 +39,7 @@ export interface CheckpointEntry {
   ref: string;
   oid: string;
   kind: "dev" | "merge" | "delivery";
-  status: "intent" | "confirmed" | "deleted";
+  status: "intent" | "confirmed" | "deleted" | "cleanup-failed";
 }
 
 export interface BranchUpdateEntry {
@@ -50,7 +50,10 @@ export interface BranchUpdateEntry {
 }
 
 export interface DeliveryJournal {
-  recordCheckpoints(entries: readonly CheckpointEntry[]): void;
+  recordCheckpoints(
+    entries: readonly CheckpointEntry[],
+    nextSeq?: number,
+  ): void;
   recordBranchUpdate?(entry: BranchUpdateEntry): void;
   /** Identity-verified owner-provisioned symlinks in `cwd` (never excludes staged/committed/residue). */
   managedLinks?(cwd: string): readonly string[];
@@ -163,8 +166,12 @@ export class WorkflowDelivery {
   private token: string | undefined;
   /** Reservation of each live child worktree, by its path. */
   private readonly children = new Map<string, string>();
-  /** Private checkpoint refs pinned by this run (in creation order). */
+  /** Private checkpoint refs pinned by this run (active wave + any cleanup-failed). */
   private readonly checkpoints: CheckpointEntry[] = [];
+  /** Monotonic checkpoint sequence counter for this allocation (never resets to 1
+   * when per-wave temp refs are cleaned, preventing ref collisions if an earlier
+   * exact-OID deletion failed). */
+  private nextSeq = 1;
   /** Parent for the live candidate. Mirror the actual worktree parent for
    * later read-only observation; no interrupted delivery can resume. */
   private base: string;
@@ -188,7 +195,68 @@ export class WorkflowDelivery {
 
   /** Confirmed private checkpoint refs currently owned by this run. */
   confirmedCheckpoints(): readonly CheckpointEntry[] {
-    return this.checkpoints.filter((c) => c.status === "confirmed");
+    return this.checkpoints.filter(
+      (c) => c.status === "confirmed" || c.status === "cleanup-failed",
+    );
+  }
+
+  /** Latest confirmed delivery checkpoint entry (used to build immutable v2 seals). */
+  lastConfirmedDeliveryCheckpoint(): CheckpointEntry | undefined {
+    for (let i = this.checkpoints.length - 1; i >= 0; i--) {
+      const entry = this.checkpoints[i];
+      if (entry.kind === "delivery" && entry.status === "confirmed") {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  /** Seed the monotonic sequence floor (e.g. from persisted `checkpoints.json`). */
+  initCheckpointSeq(nextSeq: number): void {
+    if (Number.isSafeInteger(nextSeq) && nextSeq > this.nextSeq) {
+      this.nextSeq = nextSeq;
+    }
+  }
+
+  /** Exact-OID cleanup of temporary checkpoints from a just-landed wave so
+   * `checkpoints.json` stays bounded across 64 waves. Never resets `nextSeq`,
+   * never deletes `retainRef` (an active seal), and retains `cleanup-failed`
+   * entries so exact-OID cleanup credentials are never lost. */
+  async resetWaveCheckpoints(options: {
+    deleteCheckpointRefs: (
+      refs: readonly { ref: string; oid: string }[],
+    ) => Promise<readonly string[]>;
+    retainRef?: string | null;
+  }): Promise<void> {
+    const candidates = this.checkpoints.filter(
+      (cp) =>
+        (cp.status === "confirmed" || cp.status === "cleanup-failed") &&
+        cp.ref !== options.retainRef,
+    );
+    if (!candidates.length) return;
+    let deletedSet = new Set<string>();
+    try {
+      deletedSet = new Set(
+        await options.deleteCheckpointRefs(
+          candidates.map((cp) => ({ ref: cp.ref, oid: cp.oid })),
+        ),
+      );
+    } catch {
+      /* Preserve all candidates as cleanup-failed if batch deletion throws. */
+    }
+    const retained: CheckpointEntry[] = [];
+    for (const cp of this.checkpoints) {
+      if (cp.status === "deleted") continue;
+      if (cp.ref === options.retainRef || cp.status === "intent") {
+        retained.push(cp);
+        continue;
+      }
+      if (deletedSet.has(cp.ref)) continue;
+      retained.push({ ...cp, status: "cleanup-failed" });
+    }
+    this.checkpoints.length = 0;
+    this.checkpoints.push(...retained);
+    this.journal?.recordCheckpoints(this.checkpoints, this.nextSeq);
   }
 
   /** Whether `oid` was confirmed as a sealed delivery commit owned by this run. */
@@ -283,7 +351,7 @@ export class WorkflowDelivery {
     git: Git,
     cwd = this.view.worktreeRoot,
   ): Promise<CheckpointEntry> {
-    const seq = this.checkpoints.length + 1;
+    const seq = this.nextSeq++;
     const ref = `refs/cadence/runs/${decodeId(this.runId)}/checkpoints/${seq}`;
     const entry: CheckpointEntry = {
       seq,
@@ -293,18 +361,16 @@ export class WorkflowDelivery {
       status: "intent",
     };
     this.checkpoints.push(entry);
-    this.journal?.recordCheckpoints(this.checkpoints);
+    this.journal?.recordCheckpoints(this.checkpoints, this.nextSeq);
     await git(["update-ref", "--no-deref", ref, oid, zeroOid(oid)]);
     const confirmed = (
       await gitText(cwd, ["rev-parse", "--verify", "--quiet", ref])
     ).trim();
     if (confirmed !== oid) throw new ContractError("stale");
     entry.status = "confirmed";
-    this.journal?.recordCheckpoints(this.checkpoints);
+    this.journal?.recordCheckpoints(this.checkpoints, this.nextSeq);
     this.view.lastCheckpoint = oid;
-    this.view.checkpointCount = this.checkpoints.filter(
-      (c) => c.status === "confirmed",
-    ).length;
+    this.view.checkpointCount = seq;
     this.save();
     return entry;
   }
@@ -736,6 +802,44 @@ export class WorkflowDelivery {
     return candidate;
   }
 
+  /** Cleanly remove an interrupted (unmerged) integration worktree on explicit
+   * user `pause-now`, preserving any active sealed checkpoint ref (`retainRef`)
+   * in Git so subsequent resume/verification never leaks worktrees. */
+  async cleanupPausedWorktree(
+    remove: (path: string) => Promise<void>,
+    options: {
+      prepareCleanup?: () => Promise<void> | void;
+      retainRef?: string | null;
+      deleteCheckpointRefs?: (
+        refs: readonly { ref: string; oid: string }[],
+      ) => Promise<readonly string[]>;
+    } = {},
+  ): Promise<boolean> {
+    const path = this.view.worktreeRoot;
+    try {
+      await options.prepareCleanup?.();
+      if (safeDirectory(path)) {
+        await remove(path);
+      }
+      if (safeDirectory(path))
+        throw new Error("Paused worktree removal was not confirmed");
+      this.resources.release(this.token ?? "");
+      this.token = undefined;
+      if (this.view.workspace) this.view.workspace.state = "removed";
+      this.view.cleanup = { status: "removed", reason: "" };
+      if (options.deleteCheckpointRefs) {
+        await this.resetWaveCheckpoints({
+          deleteCheckpointRefs: options.deleteCheckpointRefs,
+          retainRef: options.retainRef ?? null,
+        });
+      }
+      this.save();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Only a landed, accepted candidate leads here; ignored residue anywhere
    * retains the worktree. The named branch is never deleted, even on
    * successful cleanup: it is what keeps the delivery commit reachable once
@@ -788,7 +892,7 @@ export class WorkflowDelivery {
       if (this.view.workspace) this.view.workspace.state = "removed";
       this.view.cleanup = { status: "removed", reason: "" };
       const confirmed = this.checkpoints.filter(
-        (cp) => cp.status === "confirmed",
+        (cp) => cp.status === "confirmed" || cp.status === "cleanup-failed",
       );
       if (options.deleteCheckpointRefs && confirmed.length) {
         try {
@@ -798,11 +902,12 @@ export class WorkflowDelivery {
             ),
           );
           for (const cp of confirmed)
-            if (deleted.has(cp.ref)) cp.status = "deleted";
+            cp.status = deleted.has(cp.ref) ? "deleted" : "cleanup-failed";
         } catch {
+          for (const cp of confirmed) cp.status = "cleanup-failed";
           /* Retain refs if exact-OID deletion fails; never break settled cleanup. */
         }
-        this.journal?.recordCheckpoints(this.checkpoints);
+        this.journal?.recordCheckpoints(this.checkpoints, this.nextSeq);
       }
     } catch (error) {
       if (this.view.workspace) this.view.workspace.state = "retained";

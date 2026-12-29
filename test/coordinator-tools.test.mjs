@@ -395,7 +395,7 @@ it("uses Pi preferred strict declarations only where supported (real adapters, n
       "openai-responses",
       supportsStrictMode === undefined ? undefined : { supportsStrictMode },
     );
-    expect(p.tools).toHaveLength(6);
+    expect(p.tools).toHaveLength(7);
     for (const tool of p.tools) {
       const singleRequired = tool.name === "cadence_knowledge";
       expect(tool.strict, tool.name).toBe(
@@ -418,7 +418,7 @@ it("uses Pi preferred strict declarations only where supported (real adapters, n
     const p = await payload(anthropic, "anthropic-messages", {
       supportsStrictTools,
     });
-    expect(p.tools).toHaveLength(6);
+    expect(p.tools).toHaveLength(7);
     for (const tool of p.tools)
       expect(!!tool.strict, tool.name).toBe(
         supportsStrictTools && tool.name === "cadence_knowledge",

@@ -25,13 +25,13 @@ import {
   FiTerminal,
   FiX,
 } from "react-icons/fi";
+import { formatCompactDuration } from "../../../../src/compact-duration.ts";
 import { modelActivityLabel } from "../../../../src/worker-public.ts";
 import { type TurnSource, unsettled } from "../../client/conversation-reader";
 import { useT } from "../../i18n/locale";
 import { StreamMarkdown } from "../StreamMarkdown";
 import { CollapsibleHead } from "../transcript/CollapsibleHead";
 import {
-  formatStepDuration,
   type IndexedStep,
   LEGACY_OMITTED_NOTICE,
   ReadBatchItem,
@@ -640,7 +640,7 @@ export const ChatTurnView = memo(function ChatTurnView({
                 >
                   <FiAlertTriangle aria-hidden="true" />
                   {t("first token after {duration}", {
-                    duration: formatStepDuration(header.firstTokenMs),
+                    duration: formatCompactDuration(header.firstTokenMs),
                   })}
                 </span>
               )}

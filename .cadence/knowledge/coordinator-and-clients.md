@@ -21,6 +21,14 @@ Anchors: `src/service/conversation-workflow.ts#setMode`, `src/cadence-mode.ts#sy
 
 Anchors: `src/coordinator-tools.ts#deliverParameters`, `src/coordinator-deliver-normalize.ts#normalizeDeliverArguments`, `src/coordinator-status.ts#stepToolInput`, `src/service/conversation-workflow.ts#designOnBranch`, `test/protocol-slim-regressions.test.ts`
 
+### Conversational paused Epic amendment and single-click confirmation
+
+`buildCoordinatorContext` injects the paused v2 Epic identity; `cadence_amend_epic` stages a draft only and excludes `cadence_deliver` on that Send.
+Web and native require the complete changed values, command/install/limit impacts and seal warnings for the exact draft and base agreement before one explicit confirmation.
+Replacing the draft invalidates previous controls even on the same Run; offline reads never grant approval.
+
+Anchors: `src/coordinator-tools.ts#prepareAmendEpicArguments`, `web/src/components/workspace/workflow/AmendmentCard.tsx#AmendmentCard`, `src/native-workflow-history.ts#resolveAmendmentAction`, `test/web/epic-amendment.test.tsx`, `test/native-epic-amend.test.ts`
+
 ### A new Pi session is identified at the writer, not the first read
 
 Pi applies `message_end` replacements to the original user object before appending it.

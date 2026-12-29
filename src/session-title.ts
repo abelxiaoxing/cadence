@@ -8,6 +8,7 @@ import type {
   SimpleStreamOptions,
   ThinkingLevel,
 } from "@earendil-works/pi-ai";
+import { messagePart } from "./worker-public.ts";
 
 export const MAX_TITLE_INPUT_CHARS = 2000;
 export const MAX_GENERATED_TITLE_CHARS = 60;
@@ -155,9 +156,15 @@ const THINKING_ORDER = [
   "max",
 ] as const satisfies readonly ThinkingLevel[];
 
+function titleTail(message: string, units: number): string {
+  const start = message.length - units;
+  const first = message.charCodeAt(start);
+  return message.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start);
+}
+
 function windowEdges(message: string, edgeChars: number): string {
   if (message.length <= edgeChars * 2) return message;
-  return `${message.slice(0, edgeChars)}\n…\n${message.slice(-edgeChars)}`;
+  return `${messagePart(message, 0, edgeChars)}\n…\n${titleTail(message, edgeChars)}`;
 }
 
 function collapseWhitespace(message: string): string {
@@ -191,18 +198,18 @@ export function truncateTitleInput(
 ): string {
   if (message.length <= max) return message;
   let omitted = message.length - max;
-  let marker = "";
-  let headChars = 0;
-  let tailChars = 0;
-  for (let pass = 0; pass < 2; pass++) {
-    marker = `\n[… ${omitted} chars omitted …]\n`;
-    const kept = Math.max(0, max - marker.length);
-    headChars = Math.ceil((kept * 2) / 3);
-    tailChars = kept - headChars;
-    omitted = message.length - headChars - tailChars;
+  // Removing a split pair can grow the omission count by another digit.
+  for (;;) {
+    const marker = `\n[… ${omitted} chars omitted …]\n`;
+    if (marker.length > max) return messagePart(message, 0, Math.max(0, max));
+    const kept = max - marker.length;
+    const headUnits = Math.ceil((kept * 2) / 3);
+    const head = messagePart(message, 0, headUnits);
+    const tail = titleTail(message, kept - headUnits);
+    const actual = message.length - head.length - tail.length;
+    if (actual === omitted) return `${head}${marker}${tail}`;
+    omitted = actual;
   }
-  marker = `\n[… ${omitted} chars omitted …]\n`;
-  return `${message.slice(0, headChars)}${marker}${tailChars > 0 ? message.slice(-tailChars) : ""}`;
 }
 
 export function preprocessTitleInput(message: string): string {

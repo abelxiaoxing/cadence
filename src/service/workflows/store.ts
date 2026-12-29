@@ -24,9 +24,14 @@ import {
   parseWireJson,
 } from "../contracts/core.ts";
 import {
+  createPauseState,
   decodeEpicLedger,
+  decodeEpicLedgerV2,
+  type EpicLedgerV2,
   epicCheckpointRef,
+  isEpicLedgerV2,
   type WaveRecord,
+  type WaveSummaryV2,
 } from "../contracts/epic.ts";
 import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import {
@@ -48,7 +53,12 @@ import { KNOWLEDGE_SCOPE } from "../knowledge-store.ts";
 import { type FileSnapshot, hash } from "../private-files.ts";
 import { RecoveryLog } from "../recovery-log.ts";
 import type { CheckpointEntry } from "../workflow-delivery.ts";
-import { gitAnswer, gitRead, worktreeResidue } from "../workflow-git.ts";
+import {
+  gitAnswer,
+  gitRead,
+  repositoryIdentity,
+  worktreeResidue,
+} from "../workflow-git.ts";
 import { wipBackupRef } from "../workflow-landing.ts";
 import {
   confirmedManagedLinkPaths,
@@ -58,9 +68,14 @@ import {
   unlinkManagedLinks,
 } from "../workflow-links.ts";
 import {
+  checkpointQuery,
   epicLedgerPath,
+  localBranchRef,
+  projectStoreEpic,
   sanitizeEpicProjection,
+  saveWaveDetail,
   syncEpicWaveAgents,
+  syncWaveDetailAgents,
 } from "./epic-store.ts";
 import { createCircuitBreaker } from "./policy-evaluator.ts";
 import {
@@ -109,6 +124,14 @@ export class WorkflowStore {
   readonly contexts: ConversationContexts;
   readonly worktreeRoot: string;
   readonly active = new Map<string, Live>();
+  /** Authoritative per-conversation index of non-terminal (queued/running/paused)
+   * delivery runs, populated from disk at startup and maintained live. Research
+   * runs never enter this map. */
+  private readonly laneDeliveries = new Map<string, Set<string>>();
+  private readonly recoveredLaneDeliveries: {
+    runId: string;
+    conversationId: string;
+  }[] = [];
 
   constructor(readonly o: WorkflowOptions) {
     this.contexts = o.contexts ?? new ConversationContexts(o);
@@ -135,9 +158,16 @@ export class WorkflowStore {
   }
 
   /** Where the record of a run's backup reference is kept; startup reads
-   * these to let old backups go. */
-  backupRecord(run: string): string {
-    return join(this.root, "wip-backups", `${decodeId(run)}.json`);
+   * these to let old backups go. v2 multi-wave runs pass a per-backup UUID
+   * (`<runId>--<backupId>.json`) so distinct wave carry-overs never collide. */
+  backupRecord(run: string, backupId?: string): string {
+    return join(
+      this.root,
+      "wip-backups",
+      backupId
+        ? `${decodeId(run)}--${decodeId(backupId)}.json`
+        : `${decodeId(run)}.json`,
+    );
   }
 
   readProposal(id: string): WorkflowProposal {
@@ -289,16 +319,208 @@ export class WorkflowStore {
     for (const id of ids) {
       const link = this.settleInterrupted(id);
       if (link) recovered.push(link);
+      this.indexRecoveredLaneDelivery(id);
     }
     return recovered;
+  }
+
+  private indexRecoveredLaneDelivery(runId: string): void {
+    const stateSnap = this.retained(this.path(runId, "state.json"));
+    if (!stateSnap) return;
+    let run: WorkflowRun;
+    try {
+      run = decodeWorkflowRun(
+        parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
+      );
+    } catch {
+      return;
+    }
+    if (run.id !== runId) return;
+    const conversationId = run.execution?.version.conversation?.id;
+    if (!conversationId) return;
+    const isDelivery = Boolean(
+      run.delivery || run.epic || run.phase !== "research",
+    );
+    if (!isDelivery) return;
+    // Authoritative status check: prefer v2 epic.json when present.
+    let nonTerminal =
+      run.status === "queued" ||
+      run.status === "running" ||
+      run.status === "paused";
+    const epicSnap = this.retained(this.path(runId, "epic.json"));
+    if (epicSnap) {
+      try {
+        const ledger = decodeEpicLedger(
+          parseWireJson(epicSnap.bytes.toString("utf8"), RECORD_BYTES),
+        );
+        if (ledger.runId === runId) {
+          nonTerminal =
+            ledger.status === "active" ||
+            ledger.status === "paused" ||
+            ledger.status === "blocked";
+        }
+      } catch {
+        nonTerminal = true;
+      }
+    }
+    if (nonTerminal) {
+      this.trackDeliveryLane(conversationId, runId);
+      this.recoveredLaneDeliveries.push({ runId, conversationId });
+    }
+  }
+
+  getRecoveredLaneDeliveries(): readonly {
+    runId: string;
+    conversationId: string;
+  }[] {
+    return this.recoveredLaneDeliveries;
+  }
+
+  trackDeliveryLane(conversationId: string | undefined, runId: string): void {
+    if (!conversationId) return;
+    let set = this.laneDeliveries.get(conversationId);
+    if (!set) {
+      set = new Set();
+      this.laneDeliveries.set(conversationId, set);
+    }
+    set.add(runId);
+  }
+
+  releaseDeliveryLane(conversationId: string | undefined, runId: string): void {
+    if (!conversationId) return;
+    const set = this.laneDeliveries.get(conversationId);
+    if (!set) return;
+    set.delete(runId);
+    if (set.size === 0) this.laneDeliveries.delete(conversationId);
+  }
+
+  /** Whether a recorded run ID is still non-terminal (`queued`/`running`/`paused`)
+   * or unreadable/unsettled (fail-closed for conversation main-line mutex). */
+  isDeliveryStillNonTerminal(runId: string): boolean {
+    if (this.active.has(runId)) {
+      const live = this.active.get(runId)!;
+      return Boolean(live.proposal || live.epic);
+    }
+    const epicSnap = this.retained(this.path(runId, "epic.json"));
+    if (epicSnap === null) return true; // Corrupt epic.json: fail closed.
+    if (epicSnap) {
+      try {
+        const ledger = decodeEpicLedger(
+          parseWireJson(epicSnap.bytes.toString("utf8"), RECORD_BYTES),
+        );
+        if (ledger.runId !== runId) return true;
+        return (
+          ledger.status === "active" ||
+          ledger.status === "paused" ||
+          ledger.status === "blocked"
+        );
+      } catch {
+        return true;
+      }
+    }
+    const stateSnap = this.retained(this.path(runId, "state.json"));
+    if (stateSnap === null) return true;
+    if (!stateSnap) return false;
+    try {
+      const run = decodeWorkflowRun(
+        parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
+      );
+      if (run.id !== runId) return true;
+      return (
+        run.status === "queued" ||
+        run.status === "running" ||
+        run.status === "paused"
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  /** Return all other non-terminal delivery runIds occupying `conversationId`. */
+  nonTerminalDeliveriesForConversation(
+    conversationId: string,
+    excludeRunId?: string,
+  ): string[] {
+    const found = new Set<string>();
+    for (const live of this.active.values()) {
+      if (
+        (live.proposal || live.epic) &&
+        live.execution.version.conversation?.id === conversationId &&
+        live.run.id !== excludeRunId
+      ) {
+        found.add(live.run.id);
+      }
+    }
+    const tracked = this.laneDeliveries.get(conversationId);
+    if (tracked) {
+      for (const id of [...tracked]) {
+        if (id === excludeRunId) continue;
+        if (this.isDeliveryStillNonTerminal(id)) {
+          found.add(id);
+        } else {
+          tracked.delete(id);
+        }
+      }
+      if (tracked.size === 0) this.laneDeliveries.delete(conversationId);
+    }
+    return [...found];
+  }
+
+  /** Determine whether a run's backups are still protected because the run is
+   * live, paused, or unreadable on disk (conservative retention). Returns false
+   * only when the run is confirmed terminal or has no remaining run directory. */
+  private isBackupRunProtected(runId: string): boolean {
+    if (this.active.has(runId)) return true;
+    const epicPath = this.path(runId, "epic.json");
+    const epicSnap = this.retained(epicPath);
+    if (epicSnap === null) return true; // Corrupt epic.json: preserve conservatively.
+    if (epicSnap) {
+      try {
+        const ledger = decodeEpicLedger(
+          parseWireJson(epicSnap.bytes.toString("utf8"), RECORD_BYTES),
+        );
+        if (ledger.runId !== runId) return true;
+        if (
+          ledger.status === "active" ||
+          ledger.status === "paused" ||
+          ledger.status === "blocked"
+        )
+          return true;
+        return false;
+      } catch {
+        return true;
+      }
+    }
+    const statePath = this.path(runId, "state.json");
+    const stateSnap = this.retained(statePath);
+    if (stateSnap === null) return true; // Corrupt state.json: preserve conservatively.
+    if (stateSnap) {
+      try {
+        const run = decodeWorkflowRun(
+          parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
+        );
+        if (run.id !== runId) return true;
+        if (
+          run.phase !== "finished" ||
+          run.status === "queued" ||
+          run.status === "running" ||
+          run.status === "paused"
+        )
+          return true;
+        return false;
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Lets go of backups of uncommitted changes whose run settled long ago.
    * A reference is deleted only while it still holds exactly the commit
    * recorded for it. One that holds something else is not this owner's to
-   * delete: it is left, and its record says so. A record that cannot be read
-   * goes to the recovery archive; it is never deleted. Nothing here stops a
-   * start. */
+   * delete: it is left, and its record says so. Active, paused, reopened or
+   * unreadable runs are always preserved. A record that cannot be read goes to
+   * the recovery archive; it is never deleted. Nothing here stops a start. */
   expireBackups(): void {
     const directory = join(this.root, "wip-backups");
     let names: string[] = [];
@@ -319,6 +541,8 @@ export class WorkflowStore {
       try {
         const file = this.files.read(path, RECORD_BYTES);
         if (!file) continue;
+        let runId: string;
+        let backupId: string | undefined;
         let record: {
           ref: string;
           oid: string;
@@ -327,12 +551,20 @@ export class WorkflowStore {
           left?: string;
         };
         try {
+          const stem = name.slice(0, -5);
+          const sepIdx = stem.indexOf("--");
+          if (sepIdx >= 0) {
+            runId = decodeId(stem.slice(0, sepIdx));
+            backupId = decodeId(stem.slice(sepIdx + 2));
+          } else {
+            runId = decodeId(stem);
+          }
           const o = parseWireJson(
             file.bytes.toString("utf8"),
             RECORD_BYTES,
           ) as Record<string, unknown>;
           if (
-            o.ref !== wipBackupRef(decodeId(name.slice(0, -5))) ||
+            o.ref !== wipBackupRef(runId, backupId) ||
             typeof o.oid !== "string" ||
             !OBJECT.test(o.oid) ||
             typeof o.at !== "number"
@@ -353,11 +585,18 @@ export class WorkflowStore {
           });
           continue;
         }
+        if (record.left || this.isBackupRunProtected(runId)) continue;
+        // For v2 per-backup records on an existing run, require an explicit
+        // terminal settledAt before ageing out; legacy or orphaned records
+        // retain fallback to `at`.
+        const baseTime = record.settledAt ?? record.at;
         if (
-          record.left ||
-          Date.now() < (record.settledAt ?? record.at) + WIP_BACKUP_MS
+          backupId !== undefined &&
+          record.settledAt === undefined &&
+          this.files.directory(join(this.root, "runs", runId))
         )
           continue;
+        if (Date.now() < baseTime + WIP_BACKUP_MS) continue;
         const current = gitAnswer(this.cwd, [
           "rev-parse",
           "--verify",
@@ -382,27 +621,81 @@ export class WorkflowStore {
     }
   }
 
-  /** A settled run's backup, if it took one, starts ageing now. */
-  settleBackup(live: Live): void {
-    const path = this.backupRecord(live.run.id);
+  private listBackupRecordPaths(runId: string): string[] {
+    const id = decodeId(runId);
+    const directory = join(this.root, "wip-backups");
+    const paths: string[] = [];
     try {
-      const file = this.files.read(path, RECORD_BYTES);
-      if (!file) return;
-      this.files.replace(
-        path,
-        file,
-        canonicalJson({
-          ...(parseWireJson(
-            file.bytes.toString("utf8"),
-            RECORD_BYTES,
-          ) as object),
-          settledAt: Date.now(),
-        }),
-        RECORD_BYTES,
-      );
+      if (!this.files.directory(directory)) return paths;
+      const prefix = `${id}--`;
+      const exact = `${id}.json`;
+      const dir = opendirSync(directory);
+      try {
+        for (let e = dir.readSync(); e; e = dir.readSync()) {
+          if (!e.isFile() || !e.name.endsWith(".json")) continue;
+          if (e.name === exact || e.name.startsWith(prefix)) {
+            paths.push(join(directory, e.name));
+          }
+        }
+      } finally {
+        dir.closeSync();
+      }
     } catch {
-      /* Its own time of writing is used instead. */
+      /* Fallback to legacy single path if directory scan fails. */
+      paths.push(this.backupRecord(id));
     }
+    return paths;
+  }
+
+  /** Mark every WIP backup belonging to a terminally settled run so its 30-day
+   * retention window starts now. Never called on `paused` settlement. */
+  settleBackupsForRun(runId: string): void {
+    const now = Date.now();
+    for (const path of this.listBackupRecordPaths(runId)) {
+      try {
+        const file = this.files.read(path, RECORD_BYTES);
+        if (!file) continue;
+        this.files.replace(
+          path,
+          file,
+          canonicalJson({
+            ...(parseWireJson(
+              file.bytes.toString("utf8"),
+              RECORD_BYTES,
+            ) as object),
+            settledAt: now,
+          }),
+          RECORD_BYTES,
+        );
+      } catch {
+        /* Its own time of writing is used instead. */
+      }
+    }
+  }
+
+  /** Clear `settledAt` on every WIP backup belonging to a run reopened from
+   * `completed` back to `paused` via rollback so active backups never expire. */
+  reopenBackupsForRun(runId: string): void {
+    for (const path of this.listBackupRecordPaths(runId)) {
+      try {
+        const file = this.files.read(path, RECORD_BYTES);
+        if (!file) continue;
+        const parsed = parseWireJson(
+          file.bytes.toString("utf8"),
+          RECORD_BYTES,
+        ) as Record<string, unknown>;
+        if (!Object.hasOwn(parsed, "settledAt")) continue;
+        const { settledAt: _removed, ...rest } = parsed;
+        this.files.replace(path, file, canonicalJson(rest), RECORD_BYTES);
+      } catch {
+        /* Conservative retention: isBackupRunProtected also checks epic.json. */
+      }
+    }
+  }
+
+  /** A terminally settled run's backups start ageing now. */
+  settleBackup(live: Live): void {
+    this.settleBackupsForRun(live.run.id);
   }
 
   /** Unreadable retained bytes are left untouched and refused on selection; only
@@ -454,9 +747,36 @@ export class WorkflowStore {
     } catch {
       return undefined;
     }
+    let needsV2Reconcile = false;
+    if (
+      run.id === id &&
+      !["queued", "running"].includes(run.status) &&
+      run.phase === "finished"
+    ) {
+      // For v2 Epics, epic.json is the authoritative control plane: do not skip
+      // reconciliation if state.json settled while epic.json was still active.
+      const epicSnap = this.retained(this.path(id, "epic.json"));
+      if (epicSnap) {
+        try {
+          const rawEpic = decodeEpicLedger(
+            parseWireJson(epicSnap.bytes.toString("utf8"), RECORD_BYTES),
+          );
+          if (
+            isEpicLedgerV2(rawEpic) &&
+            (rawEpic.status === "active" || rawEpic.activeExecutionId !== null)
+          ) {
+            needsV2Reconcile = true;
+          }
+        } catch {
+          /* Unreadable epic.json stays untouched. */
+        }
+      }
+    }
     if (
       run.id !== id ||
-      (!["queued", "running"].includes(run.status) && run.phase === "finished")
+      (!needsV2Reconcile &&
+        !["queued", "running"].includes(run.status) &&
+        run.phase === "finished")
     )
       return undefined;
     if (!run.execution) {
@@ -527,6 +847,7 @@ export class WorkflowStore {
     // Only a recorded intent means the branch may have been touched: a run
     // that was still waiting its turn or verifying had moved nothing.
     let landingNote = "";
+    let parsedLanding: Record<string, unknown> | undefined;
     const landingFile = this.retained(this.path(id, "landing.json"));
     if (landingFile !== undefined) {
       let landing: Record<string, unknown> | undefined;
@@ -539,6 +860,7 @@ export class WorkflowStore {
       } catch {
         /* Said below; the journal stays as it is. */
       }
+      parsedLanding = landing;
       if (
         typeof landing?.branch !== "string" ||
         typeof landing.before !== "string" ||
@@ -554,16 +876,21 @@ export class WorkflowStore {
       }
     }
     // When an interrupted rolling-wave Epic has verified completed wave
-    // checkpoints and no ambiguous in-flight landing, preserve those completed
-    // waves intact and mark the run paused/resumable from the next wave.
-    const epicRecovery = !landingNote
-      ? this.recoverEpicCheckpoints(id)
-      : undefined;
+    // checkpoints (or a proven post-branch-move landing witness without WIP
+    // write-back in flight), preserve those completed waves intact and settle
+    // honestly as paused/completed without re-executing landed waves.
+    const epicRecovery =
+      landingFile === undefined || parsedLanding?.status === "abandoned"
+        ? this.recoverEpicCheckpoints(id)
+        : parsedLanding?.status === "intent" ||
+            parsedLanding?.status === "confirmed"
+          ? this.recoverEpicCheckpoints(id, parsedLanding, run.delivery)
+          : undefined;
     if (epicRecovery) {
       run.status = epicRecovery.runStatus;
       run.phase = "finished";
       run.mergedCommit = epicRecovery.lastCheckpointCommit;
-      run.epic = sanitizeEpicProjection(epicRecovery.ledger, []);
+      run.epic = projectStoreEpic(this, epicRecovery.ledger);
       run.notice = diagnosticText(
         [run.notice, epicRecovery.notice, checkpointNote]
           .filter(Boolean)
@@ -584,10 +911,154 @@ export class WorkflowStore {
     return conversationId ? { runId: id, conversationId } : undefined;
   }
 
-  /** Inspect `runs/<id>/epic.json` during crash recovery and preserve verified
-   * committed wave checkpoints so the run can resume from the next wave without
-   * re-running completed waves. */
-  private recoverEpicCheckpoints(id: string):
+  /** The journal is reused on each wave. A prior completed wave is not a
+   * witness for the next one. Only fill the first gap, never replace a ref. */
+  private recoverLanding(
+    ledger: EpicLedgerV2,
+    verifiedIndices: number[],
+    landing: Record<string, unknown>,
+    delivery: WorkflowRun["delivery"],
+  ): boolean {
+    const {
+      branch,
+      before,
+      after,
+      ownCommit,
+      groupTip,
+      milestoneId,
+      attemptNo,
+    } = landing;
+    const target = localBranchRef(ledger.targetBranch);
+    if (
+      ledger.delivery !== "local-merge" ||
+      (landing.runId !== undefined && landing.runId !== ledger.runId) ||
+      (landing.epicId !== undefined && landing.epicId !== ledger.epicId) ||
+      typeof branch !== "string" ||
+      localBranchRef(branch) !== target ||
+      (delivery &&
+        (localBranchRef(delivery.binding.target.branch) !== target ||
+          delivery.binding.target.repositoryIdentity !==
+            repositoryIdentity(this.cwd).repositoryIdentity)) ||
+      typeof before !== "string" ||
+      !OBJECT.test(before) ||
+      typeof ownCommit !== "string" ||
+      !OBJECT.test(ownCommit) ||
+      typeof groupTip !== "string" ||
+      !OBJECT.test(groupTip) ||
+      (after !== ownCommit && after !== groupTip) ||
+      (landing.wipPending !== undefined && landing.wipPending !== false) ||
+      (landing.backup !== undefined &&
+        (landing.status !== "confirmed" || landing.wipPending !== false))
+    ) {
+      return false;
+    }
+    const index = ledger.waves.findIndex((w) => w.milestoneId === milestoneId);
+    const wave = ledger.waves[index];
+    if (
+      !wave ||
+      (landing.waveIndex !== undefined && landing.waveIndex !== index) ||
+      wave.attemptNo === 0 ||
+      wave.attemptNo !== attemptNo
+    ) {
+      return false;
+    }
+    if (index < verifiedIndices.length)
+      return wave.checkpointCommit === ownCommit;
+    if (
+      index !== verifiedIndices.length ||
+      index !== ledger.currentWave ||
+      ledger.status !== "active" ||
+      !ledger.activeExecutionId ||
+      (landing.executionId !== undefined &&
+        landing.executionId !== ledger.activeExecutionId) ||
+      wave.status === "done" ||
+      wave.status === "pending" ||
+      wave.status === "paused" ||
+      wave.checkpointCommit ||
+      wave.checkpointRef
+    ) {
+      return false;
+    }
+    if (landing.members !== undefined) {
+      const members = landing.members;
+      if (
+        !Array.isArray(members) ||
+        members.at(-1)?.commit !== groupTip ||
+        !members.some(
+          (member) =>
+            member?.runId === ledger.runId &&
+            member.commit === ownCommit &&
+            member.parent === before,
+        )
+      ) {
+        return false;
+      }
+    }
+    // A group leader records the group tip as `after`, followers record their
+    // own commit. Prove the whole group landed, then pin only this member.
+    const head = gitRead(this.cwd, [
+      "show-ref",
+      "--verify",
+      "--hash",
+      target,
+    ]).trim();
+    if (
+      (head !== groupTip &&
+        gitAnswer(this.cwd, ["merge-base", "--is-ancestor", groupTip, head]) ===
+          null) ||
+      (groupTip !== ownCommit &&
+        gitAnswer(this.cwd, [
+          "merge-base",
+          "--is-ancestor",
+          ownCommit,
+          groupTip,
+        ]) === null) ||
+      gitRead(this.cwd, ["show", "-s", "--format=%P", ownCommit]).trim() !==
+        before
+    ) {
+      return false;
+    }
+    const ref = epicCheckpointRef(ledger.epicId, index);
+    const expected = `${ref} commit ${ownCommit}`;
+    const observed = gitRead(this.cwd, checkpointQuery(ref)).trim();
+    if (observed !== expected) {
+      if (observed) return false;
+      gitRead(this.cwd, [
+        "update-ref",
+        "--no-deref",
+        ref,
+        ownCommit,
+        "0".repeat(ownCommit.length),
+      ]);
+      if (gitRead(this.cwd, checkpointQuery(ref)).trim() !== expected)
+        return false;
+    }
+    wave.checkpointCommit = ownCommit;
+    wave.checkpointRef = ref;
+    verifiedIndices.push(index);
+    ledger.sealedCandidate = null;
+    if (delivery) {
+      delivery.integration = {
+        ...delivery.integration,
+        status: "applied",
+        before,
+        after: ownCommit,
+        reason: "",
+      };
+    }
+    return true;
+  }
+
+  /** Inspect `runs/<id>/epic.json` during crash recovery and preserve a STRICT
+   * contiguous prefix `0..k` of verified committed wave checkpoints (plus any
+   * proven post-branch-move `landing.json` witness whose checkpoint pin was
+   * interrupted) so the run resumes from `k+1` or completes cleanly if all
+   * waves landed. */
+  private recoverEpicCheckpoints(
+    id: string,
+    landing?: Record<string, unknown>,
+    delivery?: WorkflowRun["delivery"],
+  ):
     | {
         ledger: ReturnType<typeof decodeEpicLedger>;
         runStatus: WorkflowRun["status"];
@@ -606,74 +1077,160 @@ export class WorkflowStore {
     } catch {
       return undefined;
     }
-    if (ledger.runId !== id) return undefined;
+    if (ledger.runId !== id || ledger.waves.some((wave, i) => wave.index !== i))
+      return undefined;
 
-    // Verify completed/merged wave checkpoints against Git refs by exact OID.
-    const verified: WaveRecord[] = [];
-    for (const wave of ledger.waves) {
-      if (
-        (wave.status === "merged" || wave.status === "done") &&
-        wave.checkpointCommit &&
-        wave.checkpointRef === epicCheckpointRef(ledger.epicId, wave.index)
-      ) {
-        let observed: string | null = null;
-        try {
-          observed =
-            gitAnswer(this.cwd, [
-              "rev-parse",
-              "--verify",
-              "--quiet",
-              `${wave.checkpointRef}^{commit}`,
-            ])?.trim() ?? null;
-        } catch {
-          observed = null;
+    const verifiedIndices: number[] = [];
+    try {
+      const refs = new Set(
+        gitRead(
+          this.cwd,
+          checkpointQuery(`refs/cadence/epics/${ledger.epicId}/wave-*`),
+        ).split("\n"),
+      );
+      for (const wave of ledger.waves) {
+        if (
+          (wave.status !== "merged" && wave.status !== "done") ||
+          !wave.checkpointCommit ||
+          wave.checkpointRef !== epicCheckpointRef(ledger.epicId, wave.index) ||
+          !refs.has(`${wave.checkpointRef} commit ${wave.checkpointCommit}`)
+        ) {
+          break;
         }
-        if (observed === wave.checkpointCommit) verified.push(wave);
+        verifiedIndices.push(wave.index);
       }
+      if (landing) {
+        if (isEpicLedgerV2(ledger)) {
+          if (!this.recoverLanding(ledger, verifiedIndices, landing, delivery))
+            return undefined;
+        } else if (landing.status !== "confirmed") {
+          return undefined;
+        }
+      }
+    } catch (error) {
+      // Missing Git objects, a competing pin or unreadable target is not proof.
+      if (error instanceof ContractError) return undefined;
+      throw error;
     }
-    if (!verified.length) return undefined;
-
-    const lastVerified = verified[verified.length - 1];
-    const lastIndex = lastVerified.index;
-    const completedIndices = verified.map((w) => w.index);
+    const lastIndex = verifiedIndices.at(-1);
+    if (lastIndex === undefined) return undefined;
+    const {
+      checkpointCommit: lastVerifiedCommit,
+      checkpointRef: lastVerifiedRef,
+    } = ledger.waves[lastIndex];
+    if (!lastVerifiedCommit || !lastVerifiedRef) return undefined;
     const nextWaveIndex = lastIndex + 1;
+    const now = Date.now();
 
+    if (isEpicLedgerV2(ledger)) {
+      const updatedWaves: WaveSummaryV2[] = ledger.waves.map((wave) => {
+        if (wave.index <= lastIndex) {
+          return {
+            ...wave,
+            status: "done",
+            settledAt: wave.settledAt ?? now,
+          };
+        }
+        return {
+          ...wave,
+          status: "pending",
+          baseCommit: lastVerifiedCommit,
+          checkpointCommit: null,
+          checkpointRef: null,
+        };
+      });
+
+      if (nextWaveIndex < updatedWaves.length) {
+        const nextWave = updatedWaves[nextWaveIndex];
+        const pause = createPauseState({
+          id: `pause-recover-w${nextWaveIndex}-${now.toString(36)}`,
+          kind: "crash-recovery",
+          reason: "owner-restarted",
+          waveMilestoneId: nextWave.milestoneId,
+          waveIndex: nextWaveIndex,
+          summary: `Owner restarted mid-wave; preserved verified completed wave(s) [${verifiedIndices.join(", ")}] up to ${lastVerifiedCommit.slice(0, 12)}. Resume from wave ${nextWaveIndex}, rollback to wave ${lastIndex}, or abort.`,
+          completedWaves: verifiedIndices,
+          evidence: verifiedIndices.map(
+            (idx) =>
+              `${updatedWaves[idx].checkpointRef}=${updatedWaves[idx].checkpointCommit}`,
+          ),
+        });
+        const recoveredLedger = decodeEpicLedgerV2({
+          ...ledger,
+          status: "paused",
+          controlRevision: ledger.controlRevision + 1,
+          activeExecutionId: null,
+          currentWave: nextWaveIndex,
+          waves: updatedWaves,
+          pauseRequest: null,
+          activePause: pause,
+          updatedAt: now,
+        });
+        this.write(epicPath, recoveredLedger, epicSnap);
+        return {
+          ledger: recoveredLedger,
+          runStatus: "paused",
+          lastCheckpointCommit: lastVerifiedCommit,
+          notice: `Interrupted mid-wave; preserved verified checkpoint(s) for wave(s) [${verifiedIndices.join(", ")}] (${lastVerifiedRef} @ ${lastVerifiedCommit.slice(0, 12)}). Run paused for resume (${pause.id}) or per-wave rollback.`,
+        };
+      }
+
+      // All waves already have verified committed checkpoints -> settle COMPLETED (not paused!).
+      const completedLedger = decodeEpicLedgerV2({
+        ...ledger,
+        status: "completed",
+        controlRevision: ledger.controlRevision + 1,
+        activeExecutionId: null,
+        currentWave: updatedWaves.length,
+        waves: updatedWaves,
+        pauseRequest: null,
+        activePause: null,
+        sealedCandidate: null,
+        updatedAt: now,
+      });
+      this.write(epicPath, completedLedger, epicSnap);
+      return {
+        ledger: completedLedger,
+        runStatus: "completed",
+        lastCheckpointCommit: lastVerifiedCommit,
+        notice: `Recovered finalization after all wave checkpoints [${verifiedIndices.join(", ")}] were verified on ${ledger.targetBranch} (${lastVerifiedCommit.slice(0, 12)}).`,
+      };
+    }
+
+    // Legacy cadence-epic/1 recovery (strict contiguous prefix + completed finalization fix).
     const updatedWaves: WaveRecord[] = ledger.waves.map((wave) => {
-      if (wave.index <= lastIndex && completedIndices.includes(wave.index)) {
+      if (wave.index <= lastIndex) {
         return {
           ...wave,
           status: "done",
-          settledAt: wave.settledAt ?? Date.now(),
+          settledAt: wave.settledAt ?? now,
         };
       }
-      if (wave.index > lastIndex) {
-        const wasActive = [
-          "planning",
-          "executing",
-          "integrating",
-          "verifying",
-        ].includes(wave.status);
-        return {
-          ...wave,
-          status: wasActive ? "blocked" : wave.status,
-          baseCommit: lastVerified.checkpointCommit!,
-          checkpointCommit: null,
-          checkpointRef: null,
-          tasks: wave.tasks.map((t) =>
-            t.state === "running" ? { ...t, state: "failed" as const } : t,
-          ),
-          ...(wave.agents
-            ? {
-                agents: wave.agents.map((agent) =>
-                  agent.status === "running"
-                    ? { ...agent, status: "unknown" as const }
-                    : agent,
-                ),
-              }
-            : {}),
-        };
-      }
-      return wave;
+      const wasActive = [
+        "planning",
+        "executing",
+        "integrating",
+        "verifying",
+      ].includes(wave.status);
+      return {
+        ...wave,
+        status: wasActive ? "blocked" : wave.status,
+        baseCommit: lastVerifiedCommit,
+        checkpointCommit: null,
+        checkpointRef: null,
+        tasks: wave.tasks.map((t) =>
+          t.state === "running" ? { ...t, state: "failed" as const } : t,
+        ),
+        ...(wave.agents
+          ? {
+              agents: wave.agents.map((agent) =>
+                agent.status === "running"
+                  ? { ...agent, status: "unknown" as const }
+                  : agent,
+              ),
+            }
+          : {}),
+      };
     });
 
     if (nextWaveIndex < updatedWaves.length) {
@@ -681,10 +1238,11 @@ export class WorkflowStore {
         id: `breaker-recover-w${nextWaveIndex}`,
         reason: "retry-limit",
         waveIndex: nextWaveIndex,
-        summary: `Owner restarted mid-wave; preserved verified completed wave(s) [${completedIndices.join(", ")}] up to ${lastVerified.checkpointCommit!.slice(0, 12)}. Resume from wave ${nextWaveIndex}, rollback to wave ${lastIndex}, or abort.`,
-        completedWaves: completedIndices,
-        evidence: verified.map(
-          (w) => `${w.checkpointRef}=${w.checkpointCommit}`,
+        summary: `Owner restarted mid-wave; preserved verified completed wave(s) [${verifiedIndices.join(", ")}] up to ${lastVerifiedCommit.slice(0, 12)}. Resume from wave ${nextWaveIndex}, rollback to wave ${lastIndex}, or abort.`,
+        completedWaves: verifiedIndices,
+        evidence: verifiedIndices.map(
+          (idx) =>
+            `${updatedWaves[idx].checkpointRef}=${updatedWaves[idx].checkpointCommit}`,
         ),
       });
       updatedWaves[nextWaveIndex] = {
@@ -698,32 +1256,32 @@ export class WorkflowStore {
         currentWave: nextWaveIndex,
         waves: updatedWaves,
         activeBreaker: breaker,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
       this.write(epicPath, recoveredLedger, epicSnap);
       return {
         ledger: recoveredLedger,
         runStatus: "paused",
-        lastCheckpointCommit: lastVerified.checkpointCommit!,
-        notice: `Interrupted mid-wave; preserved verified checkpoint(s) for wave(s) [${completedIndices.join(", ")}] (${lastVerified.checkpointRef} @ ${lastVerified.checkpointCommit!.slice(0, 12)}). Run paused for resume (breaker ${breaker.id}) or per-wave rollback.`,
+        lastCheckpointCommit: lastVerifiedCommit,
+        notice: `Interrupted mid-wave; preserved verified checkpoint(s) for wave(s) [${verifiedIndices.join(", ")}] (${lastVerifiedRef} @ ${lastVerifiedCommit.slice(0, 12)}). Run paused for resume (breaker ${breaker.id}) or per-wave rollback.`,
       };
     }
 
-    // All waves already had verified committed checkpoints when interrupted.
+    // All waves already had verified committed checkpoints when interrupted -> settle COMPLETED.
     const completedLedger = decodeEpicLedger({
       ...ledger,
       status: "completed",
       currentWave: updatedWaves.length,
       waves: updatedWaves,
       activeBreaker: null,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
     this.write(epicPath, completedLedger, epicSnap);
     return {
       ledger: completedLedger,
-      runStatus: "paused",
-      lastCheckpointCommit: lastVerified.checkpointCommit!,
-      notice: `Interrupted during finalization after all wave checkpoints [${completedIndices.join(", ")}] were verified on ${ledger.targetBranch} (${lastVerified.checkpointCommit!.slice(0, 12)}).`,
+      runStatus: "completed",
+      lastCheckpointCommit: lastVerifiedCommit,
+      notice: `Recovered finalization after all wave checkpoints [${verifiedIndices.join(", ")}] were verified on ${ledger.targetBranch} (${lastVerifiedCommit.slice(0, 12)}).`,
     };
   }
 
@@ -812,7 +1370,11 @@ export class WorkflowStore {
         run.epic = this.compactSettledEpic(run.epic);
       }
     }
-    if (run.phase === "finished" && run.status !== "completed") {
+    if (
+      run.phase === "finished" &&
+      run.status !== "completed" &&
+      run.status !== "paused"
+    ) {
       try {
         canonicalJson(run, RECORD_BYTES);
       } catch {
@@ -919,12 +1481,36 @@ export class WorkflowStore {
       m.since = now;
     }
     if (!live.file) throw new ContractError("corrupt-selected");
-    const epicAgentsChanged = Boolean(
-      live.epic && syncEpicWaveAgents(live.epic, live.run.steps),
-    );
-    if (live.epic && epicAgentsChanged) {
-      live.epic.updatedAt = Date.now();
-      live.run.epic = sanitizeEpicProjection(live.epic, this.o.secrets());
+    // v2 Epics NEVER bypass-write epic.json from store.save(); subagent telemetry
+    // updates only `waves/<hash(milestoneId)>.json` and the state.json projection.
+    let v1EpicAgentsChanged = false;
+    if (live.epic) {
+      if (isEpicLedgerV2(live.epic)) {
+        if (
+          live.waveDetail &&
+          syncWaveDetailAgents(
+            live.waveDetail,
+            live.epic.currentWave,
+            live.run.steps,
+          )
+        ) {
+          // Persist waves/<hash>.json only when a child step settles (avoiding
+          // double fsync on every intermediate telemetry save; live.run.epic still reflects it).
+          const hasSettledChange = live.run.steps.some(
+            (s) => s.childRunId && s.status !== "running",
+          );
+          if (hasSettledChange) {
+            saveWaveDetail(this, live.run.id, live.waveDetail, live);
+          }
+          live.run.epic = projectStoreEpic(this, live.epic, { live });
+        }
+      } else {
+        v1EpicAgentsChanged = syncEpicWaveAgents(live.epic, live.run.steps);
+        if (v1EpicAgentsChanged) {
+          live.epic.updatedAt = Date.now();
+          live.run.epic = sanitizeEpicProjection(live.epic, this.o.secrets());
+        }
+      }
     }
     // Step `live` telemetry is purely in-memory progress; strip it from durable state.json.
     let persisted = live.run.steps.some((step) => step.live !== undefined)
@@ -947,7 +1533,7 @@ export class WorkflowStore {
       persisted,
       live.file,
     );
-    if (live.epic && epicAgentsChanged) {
+    if (live.epic && !isEpicLedgerV2(live.epic) && v1EpicAgentsChanged) {
       this.persist(epicLedgerPath(this, live.epic.runId), live.epic);
     }
     this.notifyChanged(live);
@@ -1004,11 +1590,19 @@ export class WorkflowStore {
     // their own fresh membership/identity check, even within one checkout.
     if (
       live.abort.signal.aborted ||
+      live.pauseSignal?.signal.aborted ||
       (live.execution.cwd !== this.cwd &&
         (resolveWorkspace(live.execution.cwd).root !== this.cwd ||
           realpathSync(live.execution.cwd) !== live.execution.cwd))
     )
       throw new ContractError("stale");
+  }
+
+  /** Tier-3 protected settlement guard: verifies real owner lease and
+   * non-quarantined state without letting `pause-now` or terminal `Cancel`
+   * abort required post-branch-move witnesses or wave checkpoints. */
+  assertOwnerForSettlement(_live: Live): void {
+    this.current(true);
   }
 
   /** The run's current write scope: the agreement's, plus what revisions added. */

@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -120,6 +121,66 @@ it("native publication is private/atomic, single-writer and noncreating on read;
   expect(() => f.files.withdraw(record.instance, a)).toThrow();
   f.files.withdraw(record.instance, b);
   expect(f.files.scan().records).toEqual([]);
+});
+it("an interrupted first publish cannot reserve the next attempt's name or authorize cleanup of old bytes", () => {
+  const f = fixture();
+  const record = f.record();
+  const files = f.files.files;
+  files.directory(f.files.directory, true);
+  const old = join(f.files.directory, `pending-${record.instance}.json`);
+  writeFileSync(old, "{torn", { mode: 0o600 });
+  vi.spyOn(files, "assert").mockImplementationOnce(() => {
+    throw new Error("transient assertion failure");
+  });
+  expect(() => f.files.publish(record)).toThrow("transient assertion failure");
+  expect(readdirSync(f.files.directory)).toEqual([
+    `pending-${record.instance}.json`,
+  ]);
+  const saved = f.files.publish(record);
+  expect(f.files.scan()).toEqual({ records: [record], unavailable: 1 });
+  f.files.withdraw(record.instance, saved);
+  expect(readFileSync(old, "utf8")).toBe("{torn");
+});
+it("a replaced staging file is neither published nor removed, even with identical bytes", () => {
+  const f = fixture();
+  const record = f.record();
+  const files = f.files.files;
+  const create = files.create.bind(files);
+  let replaced = "";
+  vi.spyOn(files, "create").mockImplementationOnce((path, bytes) => {
+    const pending = create(path, bytes);
+    replaced = path;
+    const other = `${path}.other`;
+    writeFileSync(other, bytes, { mode: 0o600 });
+    renameSync(other, path);
+    return pending;
+  });
+  expect(() => f.files.publish(record)).toThrow();
+  expect(f.files.scan()).toEqual({ records: [], unavailable: 1 });
+  const saved = f.files.publish(record);
+  f.files.withdraw(record.instance, saved);
+  expect(readFileSync(replaced)).toEqual(saved.bytes);
+});
+it("a lost first-publish receipt cannot adopt or remove an identical replacement", () => {
+  const f = fixture();
+  const record = f.record();
+  const files = f.files.files;
+  const path = join(f.files.directory, `${record.instance}.json`);
+  const read = files.read.bind(files);
+  const other = `${path}.other`;
+  let replaced = false;
+  vi.spyOn(files, "read").mockImplementation((at, maximum, walks) => {
+    if (!replaced && at === path && existsSync(at)) {
+      writeFileSync(other, readFileSync(at), { mode: 0o600 });
+      renameSync(other, at);
+      replaced = true;
+    }
+    return read(at, maximum, walks);
+  });
+  expect(() => f.files.publish(record)).toThrow();
+  expect(replaced).toBe(true);
+  expect(() => f.files.publish(record)).toThrow();
+  expect(f.files.scan()).toEqual({ records: [record], unavailable: 0 });
 });
 it("corrupt, partial, linked and foreign-host records are preserved and make observation partial", async () => {
   const f = fixture(),
@@ -510,6 +571,60 @@ it("owner transport concurrency is bounded and excess candidates are explicit pa
   const all = readOwner.mock.calls.map((args: any[]) => args[0].store.root);
   expect(new Set(first).size).toBe(16);
   expect(new Set(all).size).toBe(20);
+});
+it("parallel owner completion order cannot change which activities fit the reply", async () => {
+  const f = fixture();
+  const roots = ["a", "b"].map((name) => join(f.root, name));
+  for (const root of roots) mkdirSync(root);
+  const candidates = roots.map((root) => ({
+    root,
+    epoch: f.epoch,
+    host: hostname(),
+  }));
+  vi.spyOn(ServiceCoordination.prototype, "localAccess").mockReturnValue({
+    endpoint: "http://127.0.0.1:12345",
+    epoch: f.epoch,
+    capability: "fabricated",
+  });
+  const rosters = new Map(
+    roots.map((root) => [
+      root,
+      Array.from({ length: 129 }, () =>
+        managedActivity({
+          id: randomUUID(),
+          root,
+          epoch: f.epoch,
+          source: "turn",
+          phase: "running",
+          now: 1000,
+        }),
+      ),
+    ]),
+  );
+  let delayed = roots[0];
+  const reader = new ActivityDiscoveryReader({
+    ...f.options,
+    candidates: () => candidates,
+    readOwner: async (owner) => {
+      const root = owner.store.root;
+      if (root === delayed) await Promise.resolve();
+      return {
+        kind: "owner-activity",
+        complete: true,
+        readerScope: hash("reader"),
+        epoch: f.epoch,
+        build,
+        activities: rosters.get(root),
+      };
+    },
+  });
+  const first = await reader.read();
+  expect(first.completeness).toBe("partial");
+  expect(first.projects.map((p) => p.path)).toEqual(roots);
+  expect(first.projects.flatMap((p) => p.activities)).toHaveLength(256);
+  delayed = roots[1];
+  for (const activities of rosters.values()) activities.reverse();
+  expect(await reader.refresh()).toEqual(first);
 });
 it("native scan failure cannot produce a complete empty discovery", async () => {
   const f = fixture();

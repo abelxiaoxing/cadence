@@ -9,28 +9,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-const missingSync = (name) => () => {
-  throw new Error(`${name} is not implemented`);
-};
-const missingAsync = (name) => async () => {
-  throw new Error(`${name} is not implemented`);
-};
-
-const configModule = await import("../skills/_shared/load-config.mjs").catch(
-  () => ({}),
-);
-const httpModule = await import("../skills/_shared/http-client.mjs").catch(
-  () => ({}),
-);
-const context7Module = await import(
-  "../skills/context7-auto-research/context7.mjs"
-).catch(() => ({}));
-const loadConfig = configModule.loadConfig ?? missingSync("loadConfig");
-const parseEnvFile = configModule.parseEnvFile ?? missingSync("parseEnvFile");
-const requestJson = httpModule.requestJson ?? missingAsync("requestJson");
-const loadContext7Config =
-  context7Module.loadContext7Config ?? missingSync("loadContext7Config");
-const runContext7 = context7Module.runContext7 ?? missingAsync("runContext7");
+import { requestJson } from "../skills/_shared/http-client.mjs";
+import { loadConfig, parseEnvFile } from "../skills/_shared/load-config.mjs";
+import {
+  loadContext7Config,
+  runContext7,
+} from "../skills/context7-auto-research/context7.mjs";
 
 const tempRoots = [];
 const makeRoot = () => {
@@ -163,6 +147,16 @@ describe("whole-file configuration", () => {
       values: { CONTEXT7_API_KEY: "user-secret" },
     });
   });
+
+  it.each(["'", '"'])(
+    "distinguishes an unmatched %s from a quoted empty value",
+    (quote) => {
+      expect(() => parseEnvFile(`ONE=x\nTWO=${quote}`)).toThrow(
+        "Unterminated quoted configuration value at line 2",
+      );
+      expect(parseEnvFile(`TWO=${quote}${quote}`)).toEqual({ TWO: "" });
+    },
+  );
 
   it("parses literal values without interpolation or execution", () => {
     const literalVariable = ["$", "{HOME}"].join("");
@@ -337,6 +331,38 @@ describe("Context7 client", () => {
     );
     return { cwd, home };
   };
+
+  it.each([
+    "not-an-endpoint",
+    "file:///docs",
+    "https://docs.test/api?x=1",
+    "https://docs.test/api#secret",
+    "https://user:secret@docs.test/",
+  ])("rejects invalid Context7 bases locally: %s", (base) => {
+    const options = makeConfig();
+    writeEnv(
+      path.join(options.cwd, ".pi", "cadence", ".env"),
+      `CONTEXT7_API_URL=${base}`,
+    );
+    expect(() => loadContext7Config(options)).toThrow(
+      /^CONTEXT7_API_URL must be an HTTP or HTTPS base URL without credentials, query or fragment$/,
+    );
+  });
+
+  it.each([
+    ["search", { results: [] }],
+    ["context", []],
+    ["context", { codeSnippets: [], infoSnippets: [] }],
+    ["context", [null, "  ", {}]],
+  ])("rejects %s without any useful results", async (command, payload) => {
+    await expect(
+      runContext7({
+        ...makeConfig(),
+        argv: [command, "react", "query"],
+        fetchImpl: async () => Response.json(payload),
+      }),
+    ).rejects.toThrow(/no useful results/);
+  });
 
   it("builds a search request and validates the results shape", async () => {
     const { cwd, home } = makeConfig();

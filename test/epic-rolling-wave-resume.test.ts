@@ -14,13 +14,23 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import { canonicalJson } from "../src/service/contracts/core.ts";
-import { epicCheckpointRef } from "../src/service/contracts/epic.ts";
+import {
+  type EpicLedgerV2,
+  epicCheckpointRef,
+  isEpicLedgerV2,
+} from "../src/service/contracts/epic.ts";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowPlan } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { parseWorktrees } from "../src/service/workflow-landing.ts";
 import { decodeAssignmentReport } from "../src/service/workflow-report.ts";
-import { readEpicLedger } from "../src/service/workflows/epic-store.ts";
+import {
+  ensureWaveDetail,
+  mutateEpic,
+  readEpicLedger,
+  readWaveDetail,
+  saveWaveDetail,
+} from "../src/service/workflows/epic-store.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type {
   CaptureFrame,
@@ -55,6 +65,17 @@ const GIT_IDENTITY = [
   "-c",
   "core.hooksPath=/dev/null",
 ];
+
+function readV2Ledger(
+  store: Parameters<typeof readEpicLedger>[0],
+  runId: string,
+): EpicLedgerV2 {
+  const ledger = readEpicLedger(store, runId);
+  if (!ledger || !isEpicLedgerV2(ledger)) {
+    throw new Error(`Expected cadence-epic/2 ledger for ${runId}`);
+  }
+  return ledger;
+}
 
 const OK_RESULT = {
   outcome: "completed" as const,
@@ -594,7 +615,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(() =>
         f.workflows.command(randomUUID(), f.epoch, request),
       ).toThrow();
-      expect(readEpicLedger(f.workflows.store, runId)?.activeBreaker?.id).toBe(
+      expect(readV2Ledger(f.workflows.store, runId).activePause?.id).toBe(
         request.breakerId,
       );
       f.git("update-ref", ref, candidate!, "HEAD");
@@ -675,10 +696,15 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         if (ro && kind === "planning") {
           plannedWaves.push(waveIndex);
           observedWaveDesigns[waveIndex] = live.proposal?.plan.design ?? "";
+          const activeWave = live.epic!.waves[waveIndex];
+          const activeMid =
+            "milestoneId" in activeWave
+              ? activeWave.milestoneId
+              : activeWave.milestoneIds[0];
           const route = {
             action: "plan" as const,
             waveIndex,
-            milestones: [live.epic!.waves[waveIndex].milestoneIds[0]],
+            milestones: [activeMid],
             tasks: [
               {
                 id: `wave-${waveIndex}-task`,
@@ -773,8 +799,8 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(pausedRun.phase).toBe("finished");
       expect(f.workflows.activeRuns().runs).toHaveLength(0);
 
-      const pausedLedger = readEpicLedger(f.workflows.store, runId)!;
-      expect(pausedLedger.status).toBe("blocked");
+      const pausedLedger = readV2Ledger(f.workflows.store, runId);
+      expect(pausedLedger.status).toBe("paused");
       expect(pausedLedger.currentWave).toBe(1);
       expect(pausedLedger.waves[0].status).toBe("done");
       expect(pausedLedger.waves[0].checkpointCommit).toBeTruthy();
@@ -783,14 +809,14 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(f.git("rev-parse", pausedLedger.waves[0].checkpointRef!)).toBe(
         wave0Commit,
       );
-      expect(pausedLedger.waves[1].status).toBe("blocked");
+      expect(pausedLedger.waves[1].status).toBe("paused");
       expect(pausedLedger.waves[1].retries).toBe(2); // exceeded maxWaveRetries=1
       expect(pausedLedger.waves[2].status).toBe("pending");
-      expect(pausedLedger.activeBreaker).not.toBeNull();
-      expect(pausedLedger.activeBreaker?.reason).toBe("retry-limit");
-      expect(pausedLedger.activeBreaker?.waveIndex).toBe(1);
-      expect(pausedLedger.activeBreaker?.completedWaves).toEqual([0]);
-      expect(pausedLedger.activeBreaker?.options).toEqual([
+      expect(pausedLedger.activePause).not.toBeNull();
+      expect(pausedLedger.activePause?.reason).toBe("retry-limit");
+      expect(pausedLedger.activePause?.waveIndex).toBe(1);
+      expect(pausedLedger.activePause?.completedWaves).toEqual([0]);
+      expect(pausedLedger.activePause?.options).toEqual([
         "resume",
         "retry-wave",
         "rollback-wave",
@@ -812,9 +838,9 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         }),
       ).toThrow();
 
-      // Now fix Wave 1 behavior and resume in-place with the active breakerId!
+      // Now fix Wave 1 behavior and resume in-place with the active pause id!
       allowWave1Success = true;
-      const breakerId = pausedLedger.activeBreaker!.id;
+      const breakerId = pausedLedger.activePause!.id;
       const resumedAck = f.workflows.command(randomUUID(), f.epoch, {
         action: "resume",
         runId,
@@ -838,9 +864,9 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(plannedWaves).toContain(1);
       expect(plannedWaves).toContain(2);
 
-      const finalLedger = readEpicLedger(f.workflows.store, runId)!;
+      const finalLedger = readV2Ledger(f.workflows.store, runId);
       expect(finalLedger.status).toBe("completed");
-      expect(finalLedger.activeBreaker).toBeNull();
+      expect(finalLedger.activePause).toBeNull();
       expect(finalLedger.currentWave).toBe(3);
       expect(finalLedger.waves.map((w) => w.status)).toEqual([
         "done",
@@ -851,9 +877,9 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(finalLedger.waves[2].baseCommit).toBe(
         finalLedger.waves[1].checkpointCommit,
       );
-      expect(finalLedger.waves[1].breaker?.resolution?.action).toBe(
-        "retry-wave",
-      );
+      expect(
+        finalLedger.recentCommands.some((c) => c.action === "resume"),
+      ).toBe(true);
       for (const idx of [0, 1, 2]) {
         const ref = epicCheckpointRef(finalLedger.epicId, idx);
         expect(finalLedger.waves[idx].checkpointRef).toBe(ref);
@@ -944,16 +970,16 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       });
       await f.workflows.join(runId);
 
-      const paused = readEpicLedger(f.workflows.store, runId)!;
-      expect(paused.status).toBe("blocked");
-      expect(paused.activeBreaker?.reason).toBe("budget-or-wave-cap");
-      expect(paused.activeBreaker?.completedWaves).toEqual([0]);
+      const paused = readV2Ledger(f.workflows.store, runId);
+      expect(paused.status).toBe("paused");
+      expect(paused.activePause?.reason).toBe("budget-or-wave-cap");
+      expect(paused.activePause?.completedWaves).toEqual([0]);
       const wave0Commit = paused.waves[0].checkpointCommit!;
 
       const aborted = f.workflows.command(randomUUID(), f.epoch, {
         action: "resume",
         runId,
-        breakerId: paused.activeBreaker!.id,
+        breakerId: paused.activePause!.id,
         decision: "abort",
         note: "Stop after wave 0",
       });
@@ -992,15 +1018,28 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
             );
           }
           await origAssignments(live, cwd, proposal);
-          // Simulate Phase B attaching an approved verifierVerdict onto live.epic.
-          if (live.epic?.waves[0]) {
-            live.epic.waves[0].verifierVerdict = {
+          // Simulate Phase B attaching an approved verifierVerdict onto Wave 0 detail + summary.
+          if (live.epic && isEpicLedgerV2(live.epic)) {
+            const detail = ensureWaveDetail(
+              f.workflows.store,
+              live.run.id,
+              live.epic.waves[0].milestoneId,
+              live.waveDetail,
+            );
+            detail.verifierVerdict = {
               verdict: "approved",
               summary: "Wave 0 diff satisfies m1 acceptance",
               findings: [],
               reviewedAt: Date.now(),
               attempt: 1,
             };
+            saveWaveDetail(f.workflows.store, live.run.id, detail, live);
+            mutateEpic(f.workflows.store, live.run.id, { live }, (draft) => {
+              draft.waves[0].verdictSummary = {
+                verdict: "approved",
+                attempt: 1,
+              };
+            });
           }
         },
       );
@@ -1068,28 +1107,28 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       });
       await f.workflows.join(runId);
 
-      const paused = readEpicLedger(f.workflows.store, runId)!;
-      expect(paused.status).toBe("blocked");
-      expect(paused.waves[0].verifierVerdict?.verdict).toBe("approved");
-      expect(paused.activeBreaker?.reason).toBe("conflict-or-scope");
-      expect(paused.activeBreaker?.taskId).toBe("w1");
-      expect(paused.activeBreaker?.completedWaves).toEqual([0]);
+      const paused = readV2Ledger(f.workflows.store, runId);
+      expect(paused.status).toBe("paused");
+      expect(paused.waves[0].verdictSummary?.verdict).toBe("approved");
+      expect(paused.activePause?.reason).toBe("conflict-or-scope");
+      expect(paused.activePause?.taskId).toBe("w1");
+      expect(paused.activePause?.completedWaves).toEqual([0]);
       const wave0Commit = paused.waves[0].checkpointCommit!;
 
       // Resolve breaker via `decision: "rollback-wave"` -> restores Wave 0 checkpoint cleanly.
       f.workflows.command(randomUUID(), f.epoch, {
         action: "resume",
         runId,
-        breakerId: paused.activeBreaker!.id,
+        breakerId: paused.activePause!.id,
         decision: "rollback-wave",
       });
       await f.workflows.join(runId);
 
       expect(f.git("rev-parse", "refs/heads/main")).toBe(wave0Commit);
-      const afterRollback = readEpicLedger(f.workflows.store, runId)!;
-      expect(afterRollback.activeBreaker).not.toBeNull();
-      expect(afterRollback.activeBreaker?.waveIndex).toBe(1);
-      expect(afterRollback.activeBreaker?.completedWaves).toEqual([0]);
+      const afterRollback = readV2Ledger(f.workflows.store, runId);
+      expect(afterRollback.activePause).not.toBeNull();
+      expect(afterRollback.activePause?.waveIndex).toBe(1);
+      expect(afterRollback.activePause?.completedWaves).toEqual([0]);
       expect(afterRollback.waves[0].status).toBe("done");
       expect(afterRollback.waves[1].status).toBe("pending");
       expect(afterRollback.currentWave).toBe(1);
@@ -1115,23 +1154,24 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
           await origAssignments(live, cwd, proposal);
           if (waveIndex === 1 && wave1Attempt === 0) {
             wave1Attempt++;
-            const w1 = live.epic!.waves[1];
-            w1.tasks[0].scopeViolations = 5;
-            w1.tasks[0].specDispute = {
+            const w1Detail = live.waveDetail!;
+            w1Detail.tasks[0].scopeViolations = 5;
+            w1Detail.tasks[0].specDispute = {
               id: "disp-w1",
-              taskId: w1.tasks[0].id,
+              taskId: w1Detail.tasks[0].id,
               kind: "contradiction",
               expected: "A",
               observed: "B",
               proposal: "Clarify",
             };
-            w1.verifierVerdict = {
+            w1Detail.verifierVerdict = {
               verdict: "escalate",
               summary: "Needs user sign-off before proceeding",
               findings: [{ severity: "blocker", detail: "Scope drift" }],
               reviewedAt: Date.now(),
               attempt: 1,
             };
+            saveWaveDetail(f.workflows.store, live.run.id, w1Detail, live);
           }
         },
       );
@@ -1199,27 +1239,32 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       });
       await f.workflows.join(runId);
 
-      const paused = readEpicLedger(f.workflows.store, runId)!;
-      expect(paused.status).toBe("blocked");
+      const paused = readV2Ledger(f.workflows.store, runId);
+      expect(paused.status).toBe("paused");
       expect(paused.currentWave).toBe(1);
-      expect(paused.activeBreaker).not.toBeNull();
-      expect(paused.waves[1].verifierVerdict?.verdict).toBe("escalate");
-      expect(paused.waves[1].tasks[0].scopeViolations).toBe(5);
-      expect(paused.waves[1].tasks[0].specDispute?.id).toBe("disp-w1");
+      expect(paused.activePause).not.toBeNull();
+      const pausedDetail = readWaveDetail(
+        f.workflows.store,
+        runId,
+        paused.waves[1].milestoneId,
+      )!;
+      expect(pausedDetail.verifierVerdict?.verdict).toBe("escalate");
+      expect(pausedDetail.tasks[0].scopeViolations).toBe(5);
+      expect(pausedDetail.tasks[0].specDispute?.id).toBe("disp-w1");
 
       // Resume with decision: "resume" -> clears stale violations/dispute/verdict and completes Wave 1!
       f.workflows.command(randomUUID(), f.epoch, {
         action: "resume",
         runId,
-        breakerId: paused.activeBreaker!.id,
+        breakerId: paused.activePause!.id,
         decision: "resume",
         note: "Clarified requirement; proceed",
       });
       await f.workflows.join(runId);
 
-      const done = readEpicLedger(f.workflows.store, runId)!;
+      const done = readV2Ledger(f.workflows.store, runId);
       expect(done.status).toBe("completed");
-      expect(done.activeBreaker).toBeNull();
+      expect(done.activePause).toBeNull();
       expect(done.waves[1].status).toBe("done");
       expect(existsSync(join(f.root, "wave1.txt"))).toBe(true);
     } finally {
@@ -1805,7 +1850,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(workerCosts, view.response.run.notice).toEqual([0.35, 0.4, 0.25]);
       expect(planCalls).toBe(1);
       expect(view.response.run.status).toBe("paused");
-      const ledger = readEpicLedger(f.workflows.store, runId)!;
+      const ledger = readV2Ledger(f.workflows.store, runId);
       expect(ledger.spentBudgetUsd).toBe(1);
       expect(ledger.waves[0].status).toBe("done");
       expect(ledger.waves[0].checkpointCommit).toBeTruthy();
@@ -1817,10 +1862,10 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       );
       expect(existsSync(join(f.root, "budget-w0.txt"))).toBe(true);
       expect(readFileSync(join(f.root, "budget-w0.txt"), "utf8")).toBe("ok\n");
-      expect(ledger.activeBreaker?.waveIndex).toBe(1);
-      expect(ledger.activeBreaker?.completedWaves).toEqual([0]);
-      expect(ledger.activeBreaker?.reason).toBe("budget-or-wave-cap");
-      expect(ledger.activeBreaker?.summary).toContain("$1.00");
+      expect(ledger.activePause?.waveIndex).toBe(1);
+      expect(ledger.activePause?.completedWaves).toEqual([0]);
+      expect(ledger.activePause?.reason).toBe("budget-or-wave-cap");
+      expect(ledger.activePause?.summary).toContain("$1.00");
       expect(view.response.run.mergedCommit).toBe(
         ledger.waves[0].checkpointCommit,
       );
@@ -1861,7 +1906,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
           const waveIndex = live.epic?.currentWave ?? 0;
           if (waveIndex === 0 && wave0Attempt === 0) {
             wave0Attempt += 1;
-            const keep = live.epic!.waves[0].tasks.find(
+            const keep = live.waveDetail!.tasks.find(
               (t) => t.id === "keep-task",
             )!;
             keep.state = "failed";
@@ -1871,10 +1916,10 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
           }
           if (waveIndex === 0 && wave0Attempt === 1) {
             wave0Attempt += 1;
-            const keep = live.epic!.waves[0].tasks.find(
+            const keep = live.waveDetail!.tasks.find(
               (t) => t.id === "keep-task",
             )!;
-            const fresh = live.epic!.waves[0].tasks.find(
+            const fresh = live.waveDetail!.tasks.find(
               (t) => t.id === "fresh-task",
             )!;
             observedKeepTaskOnRetry = {
@@ -2035,9 +2080,12 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
         ledger.waves[0].checkpointCommit,
       );
 
-      const settledKeep = ledger.waves[0].tasks.find(
-        (t) => t.id === "keep-task",
+      const w0Detail = readWaveDetail(
+        f.workflows.store,
+        runId,
+        readV2Ledger(f.workflows.store, runId).waves[0].milestoneId,
       )!;
+      const settledKeep = w0Detail.tasks.find((t) => t.id === "keep-task")!;
       expect(settledKeep.retries).toBe(1);
       expect(settledKeep.scopeViolations).toBe(1);
       expect(settledKeep.evidence).toEqual(["attempt-0-violation"]);

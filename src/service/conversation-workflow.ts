@@ -19,7 +19,10 @@ import {
   statusToolInput,
   stepToolInput,
 } from "../coordinator-status.ts";
-import { knowledgeToolInput } from "../coordinator-tools.ts";
+import {
+  knowledgeToolInput,
+  prepareAmendEpicArguments,
+} from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
@@ -32,6 +35,7 @@ import {
   reviseDesign,
   submittedChoices,
 } from "./contracts/design.ts";
+import { EPIC_SCHEMA_V2, isEpicLedgerV2 } from "./contracts/epic.ts";
 import type { ChoiceVersion } from "./contracts/models.ts";
 import {
   type CadenceConversation,
@@ -70,8 +74,9 @@ import {
 } from "./private-files.ts";
 import type { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
-import { projectChecks } from "./workflow-derived.ts";
+import { projectChecks, projectConfig } from "./workflow-derived.ts";
 import { WorkflowRefusal } from "./workflow-git.ts";
+import { readEpicLedger } from "./workflows/epic-store.ts";
 import type { AdmittedWorkflowEvent } from "./workflows/queries.ts";
 import { UnacceptedWorkflowCommand } from "./workflows/types.ts";
 import type { Workflows } from "./workflows.ts";
@@ -122,7 +127,7 @@ const STEP_REFRESH_HEADER =
   "[Note: underlying step output changed since an earlier read in this turn.]\n";
 
 function clipTranscript(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}\n… (truncated)` : text;
+  return text.length > max ? `${clipUnits(text, max)}\n… (truncated)` : text;
 }
 
 function formatStepTranscript(turn: ChatTurn | null): string {
@@ -292,9 +297,9 @@ export class ConversationWorkflow {
   }
   /** Synchronously link a newly admitted workflow into its conversation state
    * before worker execution begins (for both WebUI and Pi CLI).
-   * - research: appends runId only; NEVER clears state.design.
-   * - delivery: appends runId and clears design ONLY when consumedDesign
-   *   matches the exact designId + revision. */
+   * - research: appends runId only; NEVER clears state.design or activeDeliveryRunId.
+   * - delivery: appends runId, binds `activeDeliveryRunId`, and clears design
+   *   ONLY when consumedDesign matches the exact designId + revision. */
   linkAdmittedRun(event: AdmittedWorkflowEvent): void {
     const { conversationId, runId, kind, consumedDesign, dismissedDesign } =
       event;
@@ -302,6 +307,8 @@ export class ConversationWorkflow {
     try {
       const current = this.records.usable(conversationId);
       const alreadyLinked = current.state.runs.includes(runId);
+      const alreadyActiveLane =
+        kind !== "delivery" || current.state.activeDeliveryRunId === runId;
       const shouldConsumeDesign =
         kind === "delivery" &&
         consumedDesign !== undefined &&
@@ -317,7 +324,7 @@ export class ConversationWorkflow {
         current.state.design.id === dismissedDesign.id &&
         current.state.design.revision === dismissedDesign.revision;
       const shouldClearDesign = shouldConsumeDesign || shouldDismissDesign;
-      if (alreadyLinked && !shouldClearDesign) return;
+      if (alreadyLinked && alreadyActiveLane && !shouldClearDesign) return;
       const base = shouldClearDesign
         ? (() => {
             const { design: _consumed, ...rest } = current.state;
@@ -328,6 +335,7 @@ export class ConversationWorkflow {
       this.save(
         {
           ...base,
+          ...(kind === "delivery" ? { activeDeliveryRunId: runId } : {}),
           revision: current.state.revision + 1,
           runs: alreadyLinked
             ? current.state.runs
@@ -337,6 +345,92 @@ export class ConversationWorkflow {
       );
     } catch {
       /* Unusable conversation control never fails an admitted workflow. */
+    }
+  }
+  /** Authoritative conversation main-line check (T22, T31). Fails closed if the
+   * conversation's control record is corrupt or another delivery still owns it. */
+  assertDeliveryLaneAvailable(
+    conversationId: string,
+    allowedRunId?: string,
+  ): void {
+    const { state } = this.records.usable(conversationId);
+    const holder = state.activeDeliveryRunId;
+    if (!holder || holder === allowedRunId) return;
+    if (this.o.workflows.store.isDeliveryStillNonTerminal(holder)) {
+      throw new WorkflowRefusal(
+        "conflict",
+        `Conversation already has an active or paused delivery (${holder}). Resume, amend, or abort it, or start a new conversation for an independent task.`,
+      );
+    }
+  }
+  /** Bind `activeDeliveryRunId` on this conversation (used by resume and
+   * historical rollback before touching Git). */
+  acquireDeliveryLane(conversationId: string, runId: string): void {
+    try {
+      const current = this.records.usable(conversationId);
+      const alreadyLinked = current.state.runs.includes(runId);
+      if (alreadyLinked && current.state.activeDeliveryRunId === runId) return;
+      this.o.conversations.bindControl(conversationId);
+      this.save(
+        {
+          ...current.state,
+          activeDeliveryRunId: runId,
+          revision: current.state.revision + 1,
+          runs: alreadyLinked
+            ? current.state.runs
+            : [...current.state.runs, runId],
+        },
+        current.file,
+      );
+    } catch {
+      /* Never crash a live workflow if conversation control became unavailable. */
+    }
+  }
+  /** Exact-runId release of `activeDeliveryRunId` on terminal settlement only.
+   * Never clears a newer run's ownership or fires on `paused`. */
+  releaseDeliveryLane(conversationId: string | undefined, runId: string): void {
+    if (!conversationId) return;
+    try {
+      const current = this.records.usable(conversationId);
+      if (!current.file || current.state.activeDeliveryRunId !== runId) return;
+      const { activeDeliveryRunId: _cleared, ...rest } = current.state;
+      this.save(
+        {
+          ...rest,
+          revision: current.state.revision + 1,
+        },
+        current.file,
+      );
+    } catch {
+      /* Never fail terminal settlement on unusable conversation control. */
+    }
+  }
+  /** Startup reconciliation for non-terminal deliveries discovered in
+   * `workflows-v1` whose `activeDeliveryRunId` link was missed by an abrupt crash. */
+  reconcileRecoveredLaneDeliveries(
+    lanes: readonly { runId: string; conversationId: string }[],
+  ): void {
+    for (const { runId, conversationId } of lanes) {
+      try {
+        const current = this.records.usable(conversationId);
+        if (!current.file) continue;
+        const alreadyLinked = current.state.runs.includes(runId);
+        if (alreadyLinked && current.state.activeDeliveryRunId === runId)
+          continue;
+        this.save(
+          {
+            ...current.state,
+            activeDeliveryRunId: current.state.activeDeliveryRunId ?? runId,
+            revision: current.state.revision + 1,
+            runs: alreadyLinked
+              ? current.state.runs
+              : [...current.state.runs, runId],
+          },
+          current.file,
+        );
+      } catch {
+        /* Unusable or unrelated conversation state is never repaired silently. */
+      }
     }
   }
   /** Best-effort repair of conversation run indexes for runs that were settled
@@ -398,36 +492,80 @@ export class ConversationWorkflow {
       diagnosticText(value, maximum, this.o.secrets());
     const continuation = inlineContinuation(run);
     const epicSummary = run.epic
-      ? {
-          epicId: run.epic.epicId,
-          status: run.epic.status,
-          currentWave: Math.min(
-            run.epic.currentWave + 1,
-            Math.max(1, run.epic.totalWaves),
-          ),
-          totalWaves: Math.max(1, run.epic.totalWaves),
-          milestones: run.epic.milestones.map((m) => ({
-            id: m.id,
-            title: m.title,
-            status: m.status,
-          })),
-          waves: run.epic.waves.map((w) => ({
-            wave: w.index + 1,
-            status: w.status,
-            milestones: w.milestoneIds,
-            tasks: w.tasks.map((t) => ({
-              id: t.id,
-              stage: t.stage,
-              state: t.state,
+      ? (() => {
+          const focus = Math.min(
+            run.epic.currentWave,
+            Math.max(0, run.epic.milestones.length - 1),
+          );
+          const windowMilestones =
+            run.epic.milestones.length <= 16
+              ? run.epic.milestones
+              : run.epic.milestones.slice(
+                  Math.max(0, focus - 4),
+                  Math.min(run.epic.milestones.length, focus + 12),
+                );
+          const windowWaves =
+            run.epic.waves.length <= 16
+              ? run.epic.waves
+              : run.epic.waves.slice(
+                  Math.max(0, focus - 2),
+                  Math.min(run.epic.waves.length, focus + 6),
+                );
+          return {
+            ...(run.epic.schema ? { schema: run.epic.schema } : {}),
+            epicId: run.epic.epicId,
+            status: run.epic.status,
+            currentWave: Math.min(
+              run.epic.currentWave + 1,
+              Math.max(1, run.epic.totalWaves),
+            ),
+            totalWaves: Math.max(1, run.epic.totalWaves),
+            ...(run.epic.contractRevision !== undefined
+              ? { contractRevision: run.epic.contractRevision }
+              : {}),
+            ...(run.epic.controlRevision !== undefined
+              ? { controlRevision: run.epic.controlRevision }
+              : {}),
+            contractDigest: run.epic.contractDigest,
+            milestones: windowMilestones.map((m) => ({
+              id: m.id,
+              title: m.title,
+              status: m.status,
             })),
-          })),
-          ...(run.epic.activeBreaker
-            ? { activeBreaker: run.epic.activeBreaker }
-            : {}),
-        }
+            ...(run.epic.milestones.length > windowMilestones.length
+              ? { milestonesTotal: run.epic.milestones.length }
+              : {}),
+            waves: windowWaves.map((w) => ({
+              wave: w.index + 1,
+              status: w.status,
+              milestones: w.milestoneIds,
+              tasks: w.tasks.map((t) => ({
+                id: t.id,
+                stage: t.stage,
+                state: t.state,
+              })),
+            })),
+            ...(run.epic.activeBreaker
+              ? { activeBreaker: run.epic.activeBreaker }
+              : {}),
+            ...(run.epic.activePause
+              ? { activePause: run.epic.activePause }
+              : {}),
+            ...(run.epic.pauseRequest
+              ? { pauseRequest: run.epic.pauseRequest }
+              : {}),
+            ...(run.epic.breakpoints?.length
+              ? { breakpoints: run.epic.breakpoints }
+              : {}),
+            ...(run.epic.pendingDraft
+              ? { pendingDraft: run.epic.pendingDraft }
+              : {}),
+          };
+        })()
       : undefined;
+    const { epic: _rawEpic, ...runWithoutRawEpic } = run;
     return {
-      ...run,
+      ...runWithoutRawEpic,
       goal: clip(run.goal, 320),
       notice: clip(run.notice, 512),
       ...(continuation ? { continuation } : {}),
@@ -639,6 +777,9 @@ export class ConversationWorkflow {
       enabled: false,
       head: c.commandId,
       runs: state.runs,
+      ...(state.activeDeliveryRunId
+        ? { activeDeliveryRunId: state.activeDeliveryRunId }
+        : {}),
     };
     return this.o.conversations.send(
       c,
@@ -752,13 +893,18 @@ export class ConversationWorkflow {
       head: c.commandId,
       ...(enabled && persistedDesign ? { design: persistedDesign } : {}),
       runs: state.runs,
+      ...(state.activeDeliveryRunId
+        ? { activeDeliveryRunId: state.activeDeliveryRunId }
+        : {}),
     };
     let message:
       | (DeliveredMessage & {
           batches: Map<string, string[]>;
           deliveryClaimed?: boolean;
+          amendmentClaimed?: boolean;
           rejectedDeliver?: string;
           rejectedDesign?: string;
+          rejectedAmend?: string;
         })
       | undefined;
     const scope = (origin: DeliveredMessage | undefined) => {
@@ -787,7 +933,14 @@ export class ConversationWorkflow {
       ...(enabled
         ? {
             context: (execution) => {
-              const recent = state.runs.slice(-4).map((id) => {
+              const recentIds = [...state.runs.slice(-4)];
+              if (
+                state.activeDeliveryRunId &&
+                !recentIds.includes(state.activeDeliveryRunId)
+              ) {
+                recentIds.push(state.activeDeliveryRunId);
+              }
+              const recent = recentIds.map((id) => {
                 try {
                   return this.run(id);
                 } catch {
@@ -798,6 +951,9 @@ export class ConversationWorkflow {
                 execution,
                 runs: state.runs,
                 recent,
+                ...(state.activeDeliveryRunId
+                  ? { activeDeliveryRunId: state.activeDeliveryRunId }
+                  : {}),
                 continuable: hasContinuableRun(recent),
                 proposal: state.archivedProposal ?? null,
                 design,
@@ -987,6 +1143,141 @@ export class ConversationWorkflow {
               "stale",
               "The model selection changed after this message was sent. Nothing was started; ask the user to send again.",
             );
+          if (name === "cadence_amend_epic") {
+            if (!origin)
+              return refusal(
+                "unavailable",
+                "Could not confirm the delivered user message for this turn. Nothing was staged.",
+              );
+            if (discussOnlySubmission && origin.commandId === c.commandId)
+              return refusal(
+                "discuss-only",
+                'This design batch was submitted for discussion (next: "discuss"). Continue discussing without staging a plan amendment.',
+              );
+            if (origin.deliveryClaimed)
+              return refusal(
+                "conflict",
+                "A delivery was already started or attempted for this message; cannot also stage an amendment in the same turn.",
+              );
+            let prepared: ReturnType<typeof prepareAmendEpicArguments>;
+            try {
+              prepared = prepareAmendEpicArguments(args);
+            } catch (error) {
+              const notice = diagnosticText(
+                error instanceof Error
+                  ? error.message
+                  : "cadence_amend_epic: invalid arguments",
+                512,
+                this.o.secrets(),
+              );
+              const key = coordinatorArgumentKey(args);
+              const repeated = key && origin.rejectedAmend === key;
+              origin.rejectedAmend = key;
+              return refusal(
+                "invalid",
+                repeated
+                  ? `Unchanged invalid cadence_amend_epic arguments. ${notice}`
+                  : notice,
+              );
+            }
+            const targetRunId = this.resolvePausedEpicRunId(
+              current.state,
+              prepared.runId,
+            );
+            if (!targetRunId.ok) {
+              return refusal(targetRunId.code, targetRunId.notice);
+            }
+            const ledger = readEpicLedger(
+              this.o.workflows.store,
+              targetRunId.runId,
+            );
+            if (!ledger) {
+              return refusal(
+                "invalid",
+                `runId: ${targetRunId.runId} is not a rolling-wave Epic run.`,
+              );
+            }
+            if (!isEpicLedgerV2(ledger)) {
+              return refusal(
+                "invalid",
+                `runId: ${targetRunId.runId} uses legacy schema ${ledger.schema} (read-only); cadence_amend_epic requires ${EPIC_SCHEMA_V2}.`,
+              );
+            }
+            if (ledger.status !== "paused") {
+              return refusal(
+                "conflict",
+                `Run ${targetRunId.runId} must be paused before staging an amendment (current status: ${ledger.status}).`,
+              );
+            }
+            try {
+              this.o.workflows.command(randomUUID(), epoch, {
+                action: "amend-draft",
+                runId: targetRunId.runId,
+                baseRevision: ledger.contractRevision,
+                baseContractDigest: ledger.contractDigest,
+                summary: prepared.summary,
+                ...(prepared.operations
+                  ? { operations: prepared.operations }
+                  : {}),
+                ...(prepared.goal !== undefined ? { goal: prepared.goal } : {}),
+                ...(prepared.globalSpec !== undefined
+                  ? { globalSpec: prepared.globalSpec }
+                  : {}),
+                ...(prepared.nonGoals !== undefined
+                  ? { nonGoals: prepared.nonGoals }
+                  : {}),
+                ...(prepared.checks !== undefined
+                  ? { checks: prepared.checks }
+                  : {}),
+                ...(prepared.installs !== undefined
+                  ? { installs: prepared.installs }
+                  : {}),
+                ...(prepared.limits !== undefined
+                  ? { limits: prepared.limits }
+                  : {}),
+                conversationId: c.conversationId,
+              });
+            } catch (error) {
+              const code =
+                error instanceof WorkflowRefusal
+                  ? error.code
+                  : error instanceof ContractError
+                    ? error.code
+                    : "invalid";
+              const detail =
+                error instanceof WorkflowRefusal
+                  ? error.detail
+                  : error instanceof Error
+                    ? error.message
+                    : "Amendment draft rejected";
+              const key = coordinatorArgumentKey(args);
+              const repeated = key && origin.rejectedAmend === key;
+              origin.rejectedAmend = key;
+              return refusal(
+                code,
+                repeated
+                  ? `Unchanged invalid cadence_amend_epic arguments. ${diagnosticText(detail, 512, this.o.secrets())}`
+                  : diagnosticText(detail, 512, this.o.secrets()),
+              );
+            }
+            origin.rejectedAmend = undefined;
+            origin.amendmentClaimed = true;
+            const staged = this.o.workflows.amendment(targetRunId.runId);
+            const amendView =
+              staged.kind === "workflow-amendment"
+                ? staged.amendment
+                : undefined;
+            return {
+              runId: targetRunId.runId,
+              draftDigest: amendView?.pending?.draftDigest ?? null,
+              baseRevision: ledger.contractRevision,
+              targetRevision: ledger.contractRevision + 1,
+              summary: prepared.summary,
+              diff: amendView?.diff ?? null,
+              notice:
+                "Amendment draft staged for single-click user confirmation on the AmendmentCard. Summarize the owner-computed diff, permission/command impacts, and any wave seal invalidation clearly, then end this turn without applying or starting work.",
+            };
+          }
           if (name === "cadence_deliver") {
             if (!origin)
               return refusal(
@@ -997,6 +1288,11 @@ export class ConversationWorkflow {
               return refusal(
                 "discuss-only",
                 'This design batch was submitted for discussion (next: "discuss"). Continue discussing without starting implementation.',
+              );
+            if (origin.amendmentClaimed)
+              return refusal(
+                "conflict",
+                "An amendment draft was already staged in this turn. Wait for the user to confirm or dismiss it instead of starting a new delivery.",
               );
             if (origin.deliveryClaimed)
               return refusal(
@@ -1063,6 +1359,44 @@ export class ConversationWorkflow {
     };
     return control;
   }
+  private resolvePausedEpicRunId(
+    state: CadenceConversation,
+    explicitRunId?: string,
+  ): { ok: true; runId: string } | { ok: false; code: string; notice: string } {
+    if (explicitRunId) {
+      if (
+        !state.runs.includes(explicitRunId) &&
+        state.activeDeliveryRunId !== explicitRunId
+      ) {
+        return {
+          ok: false,
+          code: "invalid",
+          notice: "runId: must reference a workflow run in this conversation.",
+        };
+      }
+      return { ok: true, runId: explicitRunId };
+    }
+    if (state.activeDeliveryRunId) {
+      return { ok: true, runId: state.activeDeliveryRunId };
+    }
+    for (const id of [...state.runs].reverse()) {
+      try {
+        const r = this.run(id);
+        if (r.status === "paused" && r.epic) {
+          return { ok: true, runId: id };
+        }
+      } catch {
+        /* Skip unavailable runs. */
+      }
+    }
+    return {
+      ok: false,
+      code: "conflict",
+      notice:
+        "No paused Epic run was found in this conversation. Pause a running cadence-epic/2 workflow before drafting an amendment.",
+    };
+  }
+
   private deliver(
     current: Usable,
     args: unknown,
@@ -1102,7 +1436,9 @@ export class ConversationWorkflow {
         boundDesign ? boundDesign.args : normalized,
         {
           projectChecks: (extra) =>
-            this.o.cwd ? projectChecks(this.o.cwd, extra) : extra,
+            this.o.cwd
+              ? projectChecks(projectConfig(this.o.cwd), extra)
+              : extra,
           current: investigations,
           design: inherited,
           ...(boundDesign
@@ -1344,6 +1680,9 @@ export class ConversationWorkflow {
             enabled: false,
             head: state.head,
             runs: state.runs,
+            ...(state.activeDeliveryRunId
+              ? { activeDeliveryRunId: state.activeDeliveryRunId }
+              : {}),
           };
       effects = true;
       this.o.conversations.bindControl(c.conversationId);

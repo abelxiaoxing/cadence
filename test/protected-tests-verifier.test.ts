@@ -13,7 +13,7 @@ import {
   type AcceptanceSpec,
   buildGoalContract,
   EPIC_SCHEMA,
-  type EpicLedger,
+  type EpicLedgerV1,
 } from "../src/service/contracts/epic.ts";
 import type { WorkflowTask } from "../src/service/contracts/workflow.ts";
 import { VerifierEscalation } from "../src/service/workflows/independent-verifier.ts";
@@ -45,7 +45,7 @@ function makeEpicLedger(
   runId: string,
   baseCommit: string,
   maxVerifierRepairs = 2,
-): EpicLedger {
+): EpicLedgerV1 {
   const contract = buildGoalContract({
     goal: "Implement safe sum helper with protected tests and independent verification",
     spec: [
@@ -787,7 +787,9 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
         // Assert ZERO Builder transcript leakage!
         expect(prompt).not.toContain(BUILDER_SECRET_CANARY);
         // Assert verifier receives Goal Contract, wave git diff, and executed check logs!
-        expect(prompt).toContain(d.live.epic!.contract.contractDigest);
+        expect(prompt).toContain(
+          (d.live.epic as EpicLedgerV1).contract.contractDigest,
+        );
         expect(prompt).toContain("src/calc.mjs");
         expect(prompt).toContain("Executed Host Check & Test Logs");
 
@@ -879,8 +881,12 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     expect(reviewSteps).toHaveLength(2);
     expect(reviewSteps[0].status).toBe("rejected");
     expect(reviewSteps[1].status).toBe("completed");
-    expect(d.live.epic.waves[0].verifierVerdict?.verdict).toBe("approved");
-    expect(d.live.epic.waves[0].verifierVerdict?.attempt).toBe(2);
+    expect(
+      (d.live.epic as EpicLedgerV1).waves[0].verifierVerdict?.verdict,
+    ).toBe("approved");
+    expect(
+      (d.live.epic as EpicLedgerV1).waves[0].verifierVerdict?.attempt,
+    ).toBe(2);
     expect(d.live.run.epic?.waves[0].verifierVerdict?.verdict).toBe("approved");
 
     // Verify escalation when maxVerifierRepairs is exhausted!

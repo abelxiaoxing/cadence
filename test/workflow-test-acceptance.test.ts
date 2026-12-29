@@ -130,6 +130,34 @@ it("this repository's own test command stays valid in an isolated worktree whose
       );
 });
 
+it("pins installed runner files under a literal ..name but refuses a resolved parent escape", () => {
+  const root = mkdtempSync(join(tmpdir(), "runner-boundary-"));
+  const inside = "node_modules/..tools/runner.js";
+  mkdirSync(dirname(join(root, inside)), { recursive: true });
+  writeFileSync(join(root, inside), "original");
+  const p = { ...plan(), runnerInputs: [inside] };
+  const before = runnerInputs(root, "", p);
+  expect(before.files[inside]).toMatch(/^[a-f0-9]{64}$/);
+  writeFileSync(join(root, inside), "changed");
+  expect(runnerInputs(root, "", p).files[inside]).not.toBe(
+    before.files[inside],
+  );
+  const outside = join(root, "..tools");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "runner.js"), "outside");
+  symlinkSync(
+    outside,
+    join(root, "node_modules", "redirect"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  expect(() =>
+    runnerInputs(root, "", {
+      ...p,
+      runnerInputs: ["node_modules/redirect/runner.js"],
+    }),
+  ).toThrow("Invalid installed runner entry");
+});
+
 it("binds the project batch entry, never a model override or a shell", () => {
   const cwd = mkdtempSync(join(tmpdir(), "batch-"));
   mkdirSync(join(cwd, ".cadence"));

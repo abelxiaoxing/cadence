@@ -18,6 +18,7 @@ import {
   decodeCircuitBreakerRecord,
   decodeVerifierVerdict as decodeDurableVerifierVerdict,
   decodeEpicLedger,
+  decodeEpicLedgerV1,
   decodeEpicLimits,
   decodeEpicProjection,
   decodeGoalContract,
@@ -405,9 +406,9 @@ it("decodes .cadence/config.json concurrency.maxWorkers and check metadata confl
   );
   const cfg = projectConfig(root);
   expect(cfg.concurrency).toEqual({ maxWorkers: 6 });
-  expect(projectChecks(root, cfg.checks)).toEqual(cfg.checks);
+  expect(projectChecks(cfg, cfg.checks)).toEqual(cfg.checks);
   expect(() =>
-    projectChecks(root, [{ ...cfg.checks[0], resourceLock: "port-5433" }]),
+    projectChecks(cfg, [{ ...cfg.checks[0], resourceLock: "port-5433" }]),
   ).toThrow(
     expect.objectContaining({
       code: "invalid",
@@ -1011,6 +1012,83 @@ it("parseSpecMarkdown keeps milestone ### subheadings mentioning verification/ac
   expect(emDash.milestones.map((m) => m.id)).toEqual(["m1"]);
 });
 
+it("keeps fenced Markdown examples in the owning wave's acceptance, never as executable milestones", () => {
+  const example = [
+    "    ~~~md",
+    "    - [demo] Example — Only data",
+    "    ~~~",
+  ].join("\n");
+  const plan = workflowPlanInput({
+    goal: "Parse and check Markdown",
+    checks: [{ name: "parser", command: "node --test" }],
+    spec: [
+      "## Milestones",
+      "- [m1] First — Add parser",
+      example,
+      "Keep the indentation.",
+      "- [m2] Second — Check result",
+      "## Acceptance",
+      "Both checks pass.",
+    ].join("\n"),
+  });
+  expect(plan.contract?.milestones).toEqual([
+    {
+      id: "m1",
+      title: "First",
+      acceptance: `Add parser\n${example}\nKeep the indentation.`,
+    },
+    { id: "m2", title: "Second", acceptance: "Check result" },
+  ]);
+  expect(plan.contract?.spec).toBe("## Acceptance\nBoth checks pass.");
+  expect(plan.acceptance).toBe("Both checks pass.");
+});
+
+it("treats headings and lists as literal until a matching standalone fence closes", () => {
+  const example = [
+    "  ````markdown",
+    "```",
+    "### [m1] Duplicate ID",
+    "~~~~",
+    "## Non-Goals",
+    "1. Numbered example",
+    "```` not a closer",
+    "## Acceptance",
+    "",
+    "* [x] Example task",
+    "  `````  ",
+  ].join("\n");
+  const parsed = parseSpecMarkdown(
+    [
+      "## Milestones",
+      "### [m1] First — Parse this:",
+      example,
+      "2. [m2] Second — Verify output",
+      "## Acceptance",
+      "Only real requirements apply.",
+    ].join("\n"),
+    { strict: true, maxMilestones: 2 },
+  );
+  expect(parsed.milestones).toEqual([
+    { id: "m1", title: "First", acceptance: `Parse this:\n${example}` },
+    { id: "m2", title: "Second", acceptance: "Verify output" },
+  ]);
+  expect(parsed.nonGoals).toEqual([]);
+  expect(parsed.acceptance).toBe("Only real requirements apply.");
+});
+
+it("counts the complete fenced example against strict acceptance bytes, even through EOF", () => {
+  const prefix = "Parse\n```md\n- [demo] ";
+  const spec = `## Milestones\n- [m1] First — ${prefix}`;
+  const room = 2048 - Buffer.byteLength(prefix);
+  const data = "界".repeat(Math.floor(room / 3)) + "x".repeat(room % 3);
+  expect(parseSpecMarkdown(spec + data, { strict: true }).milestones).toEqual([
+    { id: "m1", title: "First", acceptance: prefix + data },
+  ]);
+  expect(() => parseSpecMarkdown(`${spec}${data}x`, { strict: true })).toThrow(
+    /acceptance exceeds 2048 UTF-8 bytes/,
+  );
+});
+
 it("clips multi-byte CJK milestones, acceptance, and non-goals by UTF-8 bytes so buildGoalContract never throws contract: is too long", () => {
   const longChineseMilestone =
     "击退中切图与三条互斥写轨：涵盖网络控制交接、世界蓝图碰撞与战斗终结互斥、完整无头联机回归脚本、断线重连恢复、慢端隔离补齐以及首样本自由移动验证，每波合并前执行受影响网络回归和视觉截图核验并保留完整证据记录。".repeat(
@@ -1220,7 +1298,7 @@ it("splits Chinese prose milestones cleanly and syncs durable per-wave agent poi
     spec: "## Milestones\n- [m1] Wave one — done\n- [m2] Wave two — done",
     delivery: "local-merge",
   });
-  const ledger = decodeEpicLedger({
+  const ledger = decodeEpicLedgerV1({
     schema: "cadence-epic/1",
     epicId: "epic-sync",
     runId: randomUUID(),

@@ -13,7 +13,6 @@ import {
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
-  truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { labeledRule } from "./labeled-rule.ts";
 import type {
@@ -24,7 +23,10 @@ import type {
 import { TranscriptContent } from "./transcript-content.ts";
 
 const CHROME_LINES = 2;
-export const VIEWPORT_HEIGHT_PCT = 70;
+/** Match the host's 70% overlay, with a one-row minimum on a live terminal. */
+export function viewportRows(rows: number): number {
+  return rows <= 0 ? 0 : Math.max(1, Math.floor((rows * 70) / 100));
+}
 interface ScrollOptions {
   follow?: boolean;
 }
@@ -69,8 +71,9 @@ export class TranscriptPane implements Component {
   private readonly heading: EntryHeading;
   private readonly done: (result: undefined) => void;
   private readonly content: TranscriptContent;
-  /** Width the host last rendered at; input must use the same layout. */
+  /** Input must use the same layout as the last paint, including any tab bar. */
   private renderedWidth: number | undefined;
+  private renderedRows: number | undefined;
 
   constructor({
     tui,
@@ -149,29 +152,25 @@ export class TranscriptPane implements Component {
     return { handled: true };
   }
 
-  render(width: number): string[] {
-    if (width < 6) return [];
-    const th = this.theme;
+  render(width: number, rows = viewportRows(this.tui.terminal.rows)): string[] {
+    if (width < 6 || rows <= 0) return [];
     this.renderedWidth = width;
-    const lines: string[] = [];
-
-    // Rows span at most the width the host supplied: pi-tui rejects a wider one.
-    const fitLine = (content: string): string =>
-      truncateToWidth(content, width);
-    const { model, thinkingLevel } = this.source.sessionModel();
-    const paint = th.getThinkingBorderColor(thinkingLevel ?? "off");
-
-    lines.push(
-      labeledRule(width, paint, this.headerLabels(model, thinkingLevel)),
-    );
-
+    this.renderedRows = rows;
     const { totalLines, viewportHeight, maxScroll } = this.scrollBounds(width);
     if (this.autoScroll) this.scrollOffset = maxScroll;
     const visibleStart = Math.min(this.scrollOffset, maxScroll);
     this.scrollOffset = visibleStart;
-    const visible = this.content.slice(width, visibleStart, viewportHeight);
-    for (let i = 0; i < viewportHeight; i++)
-      lines.push(fitLine(visible[i] ?? ""));
+    const lines = this.content.slice(width, visibleStart, viewportHeight);
+    if (!lines.length) lines.push("");
+    if (rows === 1) return lines;
+
+    const th = this.theme;
+    const { model, thinkingLevel } = this.source.sessionModel();
+    const paint = th.getThinkingBorderColor(thinkingLevel ?? "off");
+    lines.unshift(
+      labeledRule(width, paint, this.headerLabels(model, thinkingLevel)),
+    );
+    if (rows === 2) return lines;
 
     const scrollPct =
       totalLines <= viewportHeight
@@ -271,7 +270,12 @@ export class TranscriptPane implements Component {
     maxScroll: number;
   } {
     const totalLines = this.content.lineCount(width);
-    const viewportHeight = this.viewportHeight(totalLines);
+    const rows = this.renderedRows ?? viewportRows(this.tui.terminal.rows);
+    // Give up the footer, then the header, before the final content row.
+    const viewportHeight = Math.max(
+      1,
+      Math.min(totalLines, rows - CHROME_LINES),
+    );
     return {
       totalLines,
       viewportHeight,
@@ -286,18 +290,6 @@ export class TranscriptPane implements Component {
    */
   private inputWidth(): number {
     return this.renderedWidth ?? this.tui.terminal.columns;
-  }
-
-  /**
-   * Rows the transcript gets: what it needs, capped at the pane's share of the
-   * terminal so a long or live transcript cannot crowd out the conversation, and
-   * floored so a short one still reads as a pane.
-   */
-  private viewportHeight(totalLines: number): number {
-    const cap =
-      Math.floor((this.tui.terminal.rows * VIEWPORT_HEIGHT_PCT) / 100) -
-      CHROME_LINES;
-    return Math.max(0, Math.min(Math.max(1, totalLines), cap));
   }
 }
 

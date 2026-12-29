@@ -176,9 +176,13 @@ export function planLanding(
 }
 
 /** Where a run's backup of uncommitted changes is kept: a private reference
- * holding a commit in stash format, so Git's own `stash apply` restores it. */
-export function wipBackupRef(run: string): string {
-  return `refs/cadence/wip-backup/${run}`;
+ * holding a commit in stash format, so Git's own `stash apply` restores it.
+ * v2 Epics pass a per-backup `backupId` using a flat `<runId>--<backupId>`
+ * sibling name so Git never suffers parent/child ref-directory collisions. */
+export function wipBackupRef(run: string, backupId?: string): string {
+  return backupId
+    ? `refs/cadence/wip-backup/${run}--${backupId}`
+    : `refs/cadence/wip-backup/${run}`;
 }
 /** The index flags that hide a tracked file's real bytes from Git. */
 export type HiddenFlag = "assume-unchanged" | "skip-worktree";

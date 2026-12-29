@@ -190,6 +190,17 @@ const line = (r: WorkflowRun, locale: "en" | "zh" = "en") =>
       <WorkflowLine client={new ServiceClient(transport())} run={r} />
     </LocaleProvider>,
   );
+it("Stop binds the active execution, not just the persistent Epic ID", async () => {
+  const { api, commands } = client(state());
+  const executionId = randomUUID();
+  const live = run({
+    epic: { ...epicFixture(), activeExecutionId: executionId },
+  });
+  await cancelWorkflow(api, live, () => true);
+  expect(commands).toMatchObject([
+    { kind: "workflow-cancel", runId: live.id, executionId },
+  ]);
+});
 it("workflow-cancel rechecks the supplied attachment gate at dispatch, not just when drawing Stop", async () => {
   const live = run();
   const { api, commands } = client(state());
@@ -2970,6 +2981,45 @@ it("allows post-restart Epic resume and per-wave rollback while keeping Stop epo
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("counts the other finished members when only the last agent of the current wave is shown", () => {
+  const epic: EpicProjection = {
+    ...epicFixture(),
+    status: "active",
+    activeBreaker: null,
+  };
+  epic.waves[1].status = "integrating";
+  const prior = {
+    ...step("prior-error", "implementation", "failed"),
+    waveIndex: 0,
+  };
+  const settled = ["first", "second", "last"].map((id) => ({
+    ...step(id, "implementation", "completed"),
+    waveIndex: 1,
+  }));
+  const html = line(run({ epic, steps: [...settled, prior] }));
+  expect(html).toContain('title="W2 · last ·');
+  expect(html).toContain('class="deck-shortcuts-more">+2</span>');
+  expect(html).not.toContain('class="deck-issues"');
+  expect(html).not.toContain('title="W2 · prior-error');
+
+  const focused = line(
+    run({
+      epic,
+      steps: [
+        prior,
+        { ...step("active", "implementation", "running"), waveIndex: 1 },
+        { ...step("problem", "implementation", "failed"), waveIndex: 1 },
+        ...settled,
+      ],
+    }),
+  );
+  expect(focused).toContain('title="W2 · active ·');
+  expect(focused).toContain('title="W2 · problem ·');
+  expect(focused).toContain('title="1 need attention"');
+  expect(focused).not.toContain('class="deck-shortcuts-more"');
+  expect(focused).not.toContain('title="W2 · last ·');
 });
 
 it("scopes multi-wave Epic header focus, wave-local subagent chips, retry folding, deduplicated titles, archived agents and wave sibling tabs", async () => {

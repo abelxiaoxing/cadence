@@ -27,6 +27,7 @@ import {
   checkLabel,
   Deviations,
 } from "../WorkflowEvidence";
+import { AmendmentCard } from "./AmendmentCard";
 import { CadencePulse } from "./CadencePulse";
 import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
 import { EpicWavePanel } from "./EpicWavePanel";
@@ -782,6 +783,13 @@ export function WorkflowLineProgress({
       {live && run.notice && !run.epic?.activeBreaker && !isMultiWaveEpic && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
+      <AmendmentCard
+        run={run}
+        reader={reader}
+        client={client}
+        canAct={canRecoverWorkflow}
+        onChanged={onChanged}
+      />
       <CircuitBreakerPanel
         run={run}
         client={client}

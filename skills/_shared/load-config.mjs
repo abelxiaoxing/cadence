@@ -31,7 +31,7 @@ export function parseEnvFile(content) {
     let value = line.slice(separator + 1).trim();
     const quote = value[0];
     if (quote === '"' || quote === "'") {
-      if (value.at(-1) !== quote) {
+      if (value.length < 2 || value.at(-1) !== quote) {
         throw new Error(
           `Unterminated quoted configuration value at line ${index + 1}`,
         );
@@ -42,6 +42,14 @@ export function parseEnvFile(content) {
   }
 
   return values;
+}
+
+/** Service paths are appended to a base, not to a complete request URL. */
+export function validApiBase(value) {
+  if (!/^https?:\/\/[^/]/iu.test(value) || /[\s\\?#]/u.test(value))
+    return false;
+  const url = URL.parse(value);
+  return Boolean(url && !url.username && !url.password);
 }
 
 function pathEntryExists(filePath) {

@@ -3,8 +3,16 @@
  * model, Cadence-local favorite models and workflow role model bindings
  * cleanly separated from Pi's settings.json and from service .env secrets. */
 import { randomUUID } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
-import { open, rename } from "node:fs/promises";
+import {
+  constants,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+} from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { closed, list, nullable, text } from "./service/contracts/core.ts";
 import {
@@ -100,26 +108,35 @@ export function preferencesStore(
   return null;
 }
 
-const pathWriteChains = new Map<string, Promise<void>>();
+// The chain itself is the generation. A synchronous choice retires every
+// older remember, even one still queued or one whose disk bytes match again.
+interface WriteChain {
+  tail?: Promise<void>;
+}
+const pathWriteChains = new Map<string, WriteChain>();
 
-async function serializePathWrite<T>(
-  filePath: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const prior = pathWriteChains.get(filePath);
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = (prior ?? Promise.resolve()).then(() => gate);
-  pathWriteChains.set(filePath, tail);
-  if (prior) await prior.catch(() => {});
+async function serializePathWrite(
+  path: string,
+  write: (assertCurrent: () => void) => Promise<void>,
+): Promise<void> {
+  const chain: WriteChain = pathWriteChains.get(path) ?? {};
+  pathWriteChains.set(path, chain);
+  const assertCurrent = () => {
+    if (pathWriteChains.get(path) !== chain)
+      throw new ContractError("conflict");
+  };
+  const run = async () => {
+    if (chain.tail) await chain.tail.catch(() => {});
+    assertCurrent();
+    await write(assertCurrent);
+  };
+  const pending = run();
+  chain.tail = pending;
   try {
-    return await fn();
+    await pending;
   } finally {
-    release();
-    if (pathWriteChains.get(filePath) === tail)
-      pathWriteChains.delete(filePath);
+    if (chain.tail === pending && pathWriteChains.get(path) === chain)
+      pathWriteChains.delete(path);
   }
 }
 
@@ -233,9 +250,19 @@ export class CadencePreferences {
       ...(Object.keys(roles).length ? { roles } : {}),
     });
   }
+  private commit(
+    previous: FileSnapshot | undefined,
+    bytes: string | undefined,
+  ): void {
+    if (bytes !== undefined && previous?.bytes.toString("utf8") !== bytes) {
+      if (previous) this.files.replace(this.path, previous, bytes);
+      else this.files.create(this.path, bytes);
+    }
+    pathWriteChains.delete(this.path);
+  }
   /** Implicit remembering: validate an existing user file, including its
    * schema, before replacing it; never silently replace an unreadable one. */
-  save(model: ModelSelector): void {
+  private remember(model: ModelSelector) {
     const selected = decodeModelSelector(model);
     const previous = this.files.read(this.path);
     const current = previous ? this.decode(previous) : null;
@@ -243,56 +270,68 @@ export class CadencePreferences {
       current?.model &&
       canonicalJson(current.model) === canonicalJson(selected)
     )
-      return;
+      return { previous, bytes: undefined };
     const bytes = this.encode({
       model: selected,
       favoriteModels: current?.favoriteModels ?? [],
       roles: current?.roles ?? {},
       forceV2: current?.hasUnifiedRoles,
     });
-    if (previous) this.files.replace(this.path, previous, bytes);
-    else this.files.create(this.path, bytes);
+    return { previous, bytes };
+  }
+  save(model: ModelSelector): void {
+    const { previous, bytes } = this.remember(model);
+    this.commit(previous, bytes);
   }
   /** Non-blocking best-effort remembering for live service model switches:
    * keeps the exact same safety/schema guards while offloading fsync off the
    * event loop so chooseModel replies return immediately. Serialized per path. */
   async saveAsync(model: ModelSelector): Promise<void> {
-    return serializePathWrite(this.path, async () => {
-      if (process.platform === "win32") {
-        this.save(model);
-        return;
-      }
-      const selected = decodeModelSelector(model);
-      const previous = this.files.read(this.path);
-      const current = previous ? this.decode(previous) : null;
-      if (
-        current?.model &&
-        canonicalJson(current.model) === canonicalJson(selected)
-      )
-        return;
-      const bytes = this.encode({
-        model: selected,
-        favoriteModels: current?.favoriteModels ?? [],
-        roles: current?.roles ?? {},
-        forceV2: current?.hasUnifiedRoles,
-      });
+    if (process.platform === "win32") return this.save(model);
+    return serializePathWrite(this.path, async (assertCurrent) => {
+      const { previous, bytes } = this.remember(model);
+      if (bytes === undefined) return;
       if (Buffer.byteLength(bytes) > METADATA_BYTES)
         throw new ContractError("oversize");
       const dir = dirname(this.path);
       this.files.directory(dir, true);
-      const target = previous
-        ? join(dir, `pending-${randomUUID()}.json`)
-        : this.path;
+      const target = join(dir, `pending-${randomUUID()}.json`);
       const fh = await open(target, "wx", 0o600);
+      const ownsTarget = () => {
+        const opened = fstatSync(fh.fd, { bigint: true });
+        const named = lstatSync(target, {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+        return (
+          named?.dev === opened.dev &&
+          named.ino === opened.ino &&
+          opened.nlink === 1n
+        );
+      };
+      let published = false;
       try {
         await fh.writeFile(bytes);
         await fh.sync();
-      } finally {
-        await fh.close();
-      }
-      if (previous) {
+        // No yield between the final snapshot/generation checks and publication.
+        // A first save must not expose partial JSON or clobber a concurrent create.
         this.files.assert(this.path, previous);
-        await rename(target, this.path);
+        assertCurrent();
+        if (!ownsTarget()) refused();
+        if (previous) renameSync(target, this.path);
+        else {
+          linkSync(target, this.path);
+          unlinkSync(target);
+        }
+        published = true;
+        const result = this.files.read(this.path);
+        if (!result || result.identity !== hash(bytes)) refused();
+      } finally {
+        try {
+          if (!published && ownsTarget()) unlinkSync(target);
+        } finally {
+          await fh.close();
+        }
       }
       const dirHandle = await open(
         dir,
@@ -303,8 +342,6 @@ export class CadencePreferences {
       } finally {
         await dirHandle.close();
       }
-      const result = this.files.read(this.path);
-      if (!result || result.identity !== hash(bytes)) refused();
     });
   }
   /** An explicit user model selection. It atomically replaces a regular file
@@ -326,9 +363,7 @@ export class CadencePreferences {
       roles: existing?.roles ?? {},
       forceV2: existing?.hasUnifiedRoles,
     });
-    if (previous?.bytes.toString("utf8") === bytes) return;
-    if (previous) this.files.replace(this.path, previous, bytes);
-    else this.files.create(this.path, bytes);
+    this.commit(previous, bytes);
   }
   /** Optimistically update one workflow role model in settings.json, optionally
    * seeding legacy `.env` roles on the first migration into v2. */
@@ -360,9 +395,7 @@ export class CadencePreferences {
       roles: baseRoles,
       hasUnifiedRoles: true,
     };
-    const bytes = this.encode({ ...next, forceV2: true });
-    if (previous) this.files.replace(this.path, previous, bytes);
-    else this.files.create(this.path, bytes);
+    this.commit(previous, this.encode({ ...next, forceV2: true }));
     return next;
   }
   /** Atomically update defaultModel and/or favoriteModels while keeping roles intact.
@@ -416,10 +449,7 @@ export class CadencePreferences {
       roles: baseRoles,
       hasUnifiedRoles: true,
     };
-    const bytes = this.encode({ ...next, forceV2: true });
-    if (previous?.bytes.toString("utf8") === bytes) return next;
-    if (previous) this.files.replace(this.path, previous, bytes);
-    else this.files.create(this.path, bytes);
+    this.commit(previous, this.encode({ ...next, forceV2: true }));
     return next;
   }
 }

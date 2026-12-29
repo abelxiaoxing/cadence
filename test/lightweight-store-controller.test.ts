@@ -4,18 +4,32 @@ import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { savedRecordIdentity, TaskStore } from "../src/task-store.ts";
 import { TASK_SCHEMA, type TaskRecord } from "../src/task-types.ts";
+
+vi.mock(import("node:fs"), async (original) => {
+  const fs = await original();
+  return {
+    ...fs,
+    fsyncSync: vi.fn(fs.fsyncSync),
+    writeFileSync: vi.fn(fs.writeFileSync),
+    renameSync: vi.fn(fs.renameSync),
+  };
+});
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "cadence-lw-store-"));
@@ -75,6 +89,45 @@ describe("retained task store and shared checkout locks", () => {
     expect(store.inspectLock()).toBeUndefined();
   }, 10000);
 
+  it.each(["empty", "partial", "flush"])(
+    "an unpublished %s lock is removed and the checkout can be acquired again",
+    (failure) => {
+      const { store } = fixture();
+      if (failure === "flush") {
+        vi.mocked(fsyncSync).mockImplementationOnce(() => {
+          throw new Error("lock I/O");
+        });
+      } else {
+        vi.mocked(writeFileSync).mockImplementationOnce((fd, data) => {
+          if (failure === "partial")
+            writeSync(Number(fd), String(data).slice(0, 17));
+          throw new Error("lock I/O");
+        });
+      }
+      expect(() => store.acquire()).toThrow("lock I/O");
+      expect(store.inspectLock()).toBeUndefined();
+      store.release(store.acquire());
+    },
+  );
+  it.each(["other inode", "other token"])(
+    "failed lock publication preserves a replacement with %s",
+    (replacement) => {
+      const { store } = fixture();
+      let kept = "";
+      vi.mocked(fsyncSync).mockImplementationOnce(() => {
+        kept = readFileSync(store.lockPath, "utf8");
+        if (replacement === "other inode")
+          renameSync(store.lockPath, `${store.lockPath}.old`);
+        else
+          kept = JSON.stringify({ ...JSON.parse(kept), token: randomUUID() });
+        writeFileSync(store.lockPath, kept, { mode: 0o600 });
+        throw new Error("lock flush");
+      });
+      expect(() => store.acquire()).toThrow("lock flush");
+      expect(readFileSync(store.lockPath, "utf8")).toBe(kept);
+      expect(() => store.acquire()).toThrow("busy");
+    },
+  );
   it("missing list/load/config/lock stay absent; old consumer bytes untouched", () => {
     const { root, store, dir } = fixture();
     writeFileSync(join(root, "legacy.sqlite"), "legacy bytes");
@@ -105,6 +158,68 @@ describe("retained task store and shared checkout locks", () => {
     );
     store.release(lock);
     expect(store.load(task.id)?.plan).toBe("Changed");
+  });
+  it("failed first save leaves no phantom task, and failed replacement keeps the last snapshot readable", () => {
+    const { root, store } = fixture();
+    const task = record(root);
+    const lock = store.acquire();
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      throw new Error("task flush");
+    });
+    expect(() => store.save(task, 0, lock)).toThrow("task flush");
+    expect(store.list()).toEqual([]);
+    store.save(task, 0, lock);
+    const identity = savedRecordIdentity(task);
+    const next = { ...task, revision: 2 };
+    vi.mocked(renameSync).mockImplementationOnce(() => {
+      throw new Error("rename failed");
+    });
+    expect(() => store.save(next, 1, lock, identity)).toThrow("rename failed");
+    expect(store.loadSnapshot(task.id)).toEqual({ record: task, identity });
+    store.save(next, 1, lock, identity);
+    store.release(lock);
+    expect(store.list()).toEqual([next]);
+  });
+  it("a late task edit wins without leaving a temporary that blocks load", () => {
+    const { root, store } = fixture();
+    const task = record(root);
+    store.save(task, 0);
+    const lock = store.acquire();
+    const external = { ...task, plan: "External edit" };
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      writeFileSync(
+        join(store.tasks, task.id, "task.json"),
+        JSON.stringify(external),
+      );
+    });
+    expect(() =>
+      store.save({ ...task, revision: 2 }, 1, lock, savedRecordIdentity(task)),
+    ).toThrow("content changed");
+    store.release(lock);
+    expect(store.load(task.id)).toEqual(external);
+  });
+  it("preserves unknown files even at the failed task temporary's exact name", () => {
+    const { root, store } = fixture();
+    const task = record(root);
+    store.save(task, 0);
+    const dir = join(store.tasks, task.id);
+    vi.mocked(renameSync).mockImplementationOnce((temporary) => {
+      writeFileSync(temporary, "someone else's bytes");
+      throw new Error("rename interrupted");
+    });
+    expect(() =>
+      store.save(
+        { ...task, revision: 2 },
+        1,
+        undefined,
+        savedRecordIdentity(task),
+      ),
+    ).toThrow("rename interrupted");
+    const preserved = readdirSync(dir).find((name) => name.endsWith(".tmp"));
+    expect(readFileSync(join(dir, preserved!), "utf8")).toBe(
+      "someone else's bytes",
+    );
+    expect(() => store.load(task.id)).toThrow("Unknown task directory content");
   });
   it("linked/oversized/corrupt/unknown records refuse without reset", () => {
     for (const content of [

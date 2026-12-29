@@ -251,6 +251,25 @@ Unreported edits remain in the paused worktree for inspection and are not merged
 The optional decision note goes to this wave's planner and Engineers.
 It does not amend the agreement, waive checks or unlock tests.
 
+#### Pause, breakpoints and plan amendments (rolling Epics)
+
+Multi-wave `cadence-epic/2` deliveries run automatically up to 64 waves and can be paused in place without forking a new run:
+
+- **Pause after wave** pauses cleanly after the current wave merges and writes its checkpoint (and can be canceled before the wave finishes).
+- **Pause now** stops dispatching new work immediately, joins active workers cleanly, preserves any already-sealed candidate, and waits for any uninterruptible branch move or post-move checkpoint to settle before pausing.
+- **Wave breakpoints** can be toggled on future pending milestones without creating a new contract revision.
+- **Paused amendments**: discuss changes naturally in the same conversation while paused.
+  The coordinator calls `cadence_amend_epic` to stage a draft only; the owner computes the real diff and permission impact (checks, installs, limits, seal invalidation) and presents a single confirmation card (**Apply & Resume**, **Apply (stay paused)**, or **Dismiss**).
+  Completed waves, delivery mode, target branch and repository-protected checks remain immutable; while an Epic is paused in a conversation, competing deliveries and conflicting historical rollbacks are blocked (start a new conversation for an independent task).
+  Review the actual new requirements, dependencies, commands and check settings before applying.
+  If the draft changes, review the replacement; you cannot apply it from the previous details.
+  A single-wave delivery cannot be expanded into a multi-wave Epic.
+  Repository checks and runner inputs must still match admission when drafting and applying.
+- **Rollback** only removes the Epic's own later commits.
+  A user commit or another delivery between waves blocks rollback, even when the last wave is still at the branch tip.
+  If a later checkpoint cannot be locked for removal, Git refuses the rollback before moving the checkout.
+  Resolve the contention and explicitly retry.
+
 #### Continue a retained local delivery
 
 Ask Cadence in the original project folder to continue a failed or canceled local delivery.

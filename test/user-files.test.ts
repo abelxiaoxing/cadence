@@ -8,16 +8,18 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  promises as realFs,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { copyFile, link, rename, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   copyUserEntry,
   createUserEntry,
@@ -37,6 +39,17 @@ import {
 } from "../src/service/user-files-http.ts";
 import { ContractError } from "../src/service-contract.ts";
 
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof realFs>();
+  return {
+    ...fs,
+    copyFile: vi.fn(fs.copyFile),
+    link: vi.fn(fs.link),
+    rename: vi.fn(fs.rename),
+    unlink: vi.fn(fs.unlink),
+  };
+});
+
 const temps: string[] = [];
 function makeRoot(prefix = "cadence-user-files-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -45,6 +58,7 @@ function makeRoot(prefix = "cadence-user-files-"): string {
 }
 
 afterEach(() => {
+  vi.resetAllMocks();
   while (temps.length) {
     rmSync(temps.pop()!, { recursive: true, force: true });
   }
@@ -252,6 +266,209 @@ it("creates nested files and folders, refuses silent overwrites, renames, copies
   await expect(renameUserEntry(project, "/", "oops")).rejects.toMatchObject({
     code: "protected",
   });
+});
+
+it.each(["file", "directory"])(
+  "gives concurrent rename and move requests one exclusive %s destination",
+  async (kind) => {
+    const project = makeRoot();
+    mkdirSync(join(project, "incoming"));
+    const sources = ["first", "second", "incoming/shared"];
+    const ids = sources.map((src) => {
+      const path = join(project, src);
+      if (kind === "directory") mkdirSync(path);
+      else writeFileSync(path, src);
+      return lstatSync(path).ino;
+    });
+    const results = await Promise.allSettled([
+      renameUserEntry(project, "first", "shared"),
+      renameUserEntry(project, "second", "shared"),
+      copyUserEntry(project, "incoming/shared", "", true),
+    ]);
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    results.forEach((result, index) => {
+      const src = join(project, sources[index]);
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({ code: "exists", status: 409 });
+        expect(lstatSync(src).ino).toBe(ids[index]);
+      } else {
+        expect(existsSync(src)).toBe(false);
+        expect(lstatSync(join(project, "shared")).ino).toBe(ids[index]);
+      }
+    });
+  },
+);
+
+it("refuses an external writer at publication without losing either file", async () => {
+  const project = makeRoot();
+  mkdirSync(join(project, "out"));
+  writeFileSync(join(project, "source"), "original");
+  for (const move of [false, true]) {
+    vi.mocked(link).mockImplementationOnce(async (src, dest) => {
+      await realFs.writeFile(dest, "external", { flag: "wx" });
+      await realFs.link(src, dest);
+    });
+    await expect(
+      move
+        ? copyUserEntry(project, "source", "out", true)
+        : renameUserEntry(project, "source", "target"),
+    ).rejects.toMatchObject({ code: "exists", status: 409 });
+    expect(
+      readFileSync(join(project, move ? "out/source" : "target"), "utf8"),
+    ).toBe("external");
+    expect(readFileSync(join(project, "source"), "utf8")).toBe("original");
+  }
+});
+
+it("never removes a concurrent writer's child after a directory publication fails", async () => {
+  const project = makeRoot();
+  mkdirSync(join(project, "source"));
+  writeFileSync(join(project, "source/original"), "mine");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    await realFs.mkdir(dest, { recursive: true });
+    await realFs.writeFile(join(String(dest), "foreign"), "theirs");
+    await realFs.rename(src, dest);
+  });
+  await expect(
+    renameUserEntry(project, "source", "target"),
+  ).rejects.toMatchObject({ code: "exists", status: 409 });
+  expect(readFileSync(join(project, "source/original"), "utf8")).toBe("mine");
+  expect(readFileSync(join(project, "target/foreign"), "utf8")).toBe("theirs");
+});
+
+it("releases only the empty reservation when a directory move fails before publication", async () => {
+  const project = makeRoot();
+  mkdirSync(join(project, "original"));
+  writeFileSync(join(project, "original/note"), "keep");
+  vi.mocked(rename).mockRejectedValueOnce(
+    Object.assign(new Error("device unavailable"), { code: "EIO" }),
+  );
+  await expect(renameUserEntry(project, "original", "renamed")).rejects.toThrow(
+    "device unavailable",
+  );
+  expect(readdirSync(project)).toEqual(["original"]);
+  expect(readFileSync(join(project, "original/note"), "utf8")).toBe("keep");
+});
+
+it("preserves case changes, hardlinks, dangling links and protected destination policy", async () => {
+  const project = makeRoot();
+  writeFileSync(join(project, "Note"), "value");
+  linkSync(join(project, "Note"), join(project, "alias"));
+  await renameUserEntry(project, "Note", "note");
+  expect(readdirSync(project).sort()).toEqual(["alias", "note"]);
+  expect(lstatSync(join(project, "note")).ino).toBe(
+    lstatSync(join(project, "alias")).ino,
+  );
+  if (!existsSync(join(project, "Note"))) {
+    linkSync(join(project, "note"), join(project, "Note"));
+    await expect(
+      renameUserEntry(project, "note", "Note"),
+    ).rejects.toMatchObject({ code: "exists", status: 409 });
+  }
+  mkdirSync(join(project, "out"));
+  symlinkSync("missing", join(project, "dangling"));
+  await copyUserEntry(project, "dangling", "out", true);
+  expect(readlinkSync(join(project, "out/dangling"))).toBe("missing");
+  const options = {
+    policy: {
+      blockedFiles: [join(project, "denied"), join(project, "out/note")],
+    },
+  };
+  await expect(
+    renameUserEntry(project, "note", "denied", options),
+  ).rejects.toMatchObject({ code: "protected" });
+  await expect(
+    copyUserEntry(project, "note", "out", true, options),
+  ).rejects.toMatchObject({ code: "protected" });
+  expect(readFileSync(join(project, "note"), "utf8")).toBe("value");
+});
+
+it("reports a committed destination and retains the cause when EXDEV source cleanup fails halfway", async () => {
+  const project = makeRoot();
+  const src = join(project, "tree");
+  const dest = join(project, "out/tree");
+  mkdirSync(join(src, "child"), { recursive: true });
+  mkdirSync(join(project, "out"));
+  writeFileSync(join(src, "first"), "alpha");
+  writeFileSync(join(src, "child/second"), "beta");
+  vi.mocked(rename).mockRejectedValueOnce(
+    Object.assign(new Error("cross-device"), { code: "EXDEV" }),
+  );
+  const cause = Object.assign(new Error("storage failure deleting second"), {
+    code: "EIO",
+  });
+  vi.mocked(unlink).mockImplementation(async (path) => {
+    if (path === join(src, "child/second")) throw cause;
+    await realFs.unlink(path);
+  });
+  const move = copyUserEntry(project, "tree", "out", true);
+  await expect(move).rejects.toMatchObject({
+    code: "partial-move",
+    status: 500,
+    cause,
+  });
+  await expect(move).rejects.toThrow(
+    `Destination created: ${dest}. Source cleanup failed; ${src} may still exist or be partially removed. ${cause.message}`,
+  );
+  expect(existsSync(join(src, "first"))).toBe(false);
+  expect(readFileSync(join(src, "child/second"), "utf8")).toBe("beta");
+  expect(readFileSync(join(dest, "first"), "utf8")).toBe("alpha");
+  expect(readFileSync(join(dest, "child/second"), "utf8")).toBe("beta");
+});
+
+it("finishes EXDEV source cleanup despite client departure but reports shutdown after publication", async () => {
+  const project = makeRoot();
+  mkdirSync(join(project, "out"));
+  for (const shutdown of [false, true]) {
+    const name = shutdown ? "shutdown" : "departed";
+    writeFileSync(join(project, name), name);
+    const client = new AbortController();
+    const cleanup = new AbortController();
+    vi.mocked(link).mockRejectedValueOnce(
+      Object.assign(new Error("cross-device"), { code: "EXDEV" }),
+    );
+    vi.mocked(copyFile).mockImplementationOnce(async (src, dest, mode) => {
+      await realFs.copyFile(src, dest, mode);
+      (shutdown ? cleanup : client).abort();
+    });
+    const move = copyUserEntry(project, name, "out", true, {
+      signal: client.signal,
+      cleanupSignal: cleanup.signal,
+    });
+    if (shutdown) {
+      await expect(move).rejects.toMatchObject({
+        code: "partial-move",
+        cause: { code: "aborted" },
+      });
+      expect(readFileSync(join(project, name), "utf8")).toBe(name);
+    } else {
+      await expect(move).resolves.toMatchObject({ name });
+      expect(existsSync(join(project, name))).toBe(false);
+    }
+    expect(readFileSync(join(project, "out", name), "utf8")).toBe(name);
+  }
+});
+
+it("preserves additions made to the source during a cross-device move", async () => {
+  const project = makeRoot();
+  mkdirSync(join(project, "tree"));
+  mkdirSync(join(project, "out"));
+  writeFileSync(join(project, "tree/first"), "alpha");
+  vi.mocked(rename).mockRejectedValueOnce(
+    Object.assign(new Error("cross-device"), { code: "EXDEV" }),
+  );
+  const late = join(project, "tree/new");
+  await expect(
+    copyUserEntry(project, "tree", "out", true, {
+      onProgress: () => {
+        if (!existsSync(late)) writeFileSync(late, "late", { flag: "wx" });
+      },
+    }),
+  ).rejects.toMatchObject({ code: "partial-move" });
+  expect(readFileSync(late, "utf8")).toBe("late");
+  expect(readFileSync(join(project, "out/tree/first"), "utf8")).toBe("alpha");
 });
 
 it("saves files atomically while preserving mode, symlinks, and hardlinks with no stray temp files", async () => {
@@ -529,6 +746,35 @@ it("serves list, create, write, streaming upload, raw download (including empty 
       kind: "ok",
       value: { path: "docs/hello.md" },
     });
+
+    // A published move must not look like a retryable copy failure to the client.
+    writeFileSync(join(project, "report"), "complete");
+    vi.mocked(link).mockRejectedValueOnce(
+      Object.assign(new Error("cross-device"), { code: "EXDEV" }),
+    );
+    vi.mocked(unlink).mockRejectedValueOnce(new Error("source removal denied"));
+    const partial = await fetch(`${base}/workbench/v1/files/copy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cwd: project,
+        src: "report",
+        destDir: "docs",
+        move: true,
+      }),
+    });
+    expect(partial.status).toBe(500);
+    expect(await partial.json()).toMatchObject({
+      kind: "error",
+      error: {
+        code: "partial-move",
+        message: expect.stringMatching(
+          /Destination created: .*report.*partially removed.*source removal denied/,
+        ),
+      },
+    });
+    expect(readFileSync(join(project, "docs/report"), "utf8")).toBe("complete");
+    expect(readFileSync(join(project, "report"), "utf8")).toBe("complete");
 
     // Empty raw file streams cleanly with Content-Length: 0
     const emptyDl = await fetch(

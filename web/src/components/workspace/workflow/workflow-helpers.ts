@@ -1,6 +1,11 @@
 /** Shared workflow run helpers, placement, windowing, and stop-request hook. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CircuitBreakerDecision } from "../../../../../src/service/contracts/epic.ts";
+import type {
+  AmendmentDecision,
+  CircuitBreakerDecision,
+  CommandReceipt,
+  PauseMode,
+} from "../../../../../src/service/contracts/epic.ts";
 import type {
   DeliveryObservation,
   WorkflowRun,
@@ -21,10 +26,12 @@ export const workflowPaused = (run: WorkflowRun) => run.status === "paused";
  * runs remain recoverable after an owner/service restart. */
 export function workflowRecoverable(run: WorkflowRun): boolean {
   if (!run.epic) return false;
-  if (run.status === "queued" || run.status === "running") return false;
+  if (run.status === "queued" || run.status === "running") {
+    return run.epic.schema === "cadence-epic/2";
+  }
   if (
     (run.status === "paused" || run.epic.status === "blocked") &&
-    run.epic.activeBreaker
+    (run.epic.activeBreaker || run.epic.activePause || run.epic.pendingDraft)
   )
     return true;
   return run.epic.waves.some((wave) =>
@@ -185,6 +192,9 @@ export async function cancelWorkflow(
     commandId: crypto.randomUUID(),
     epoch: run.epoch,
     runId: run.id,
+    ...(run.epic?.activeExecutionId
+      ? { executionId: run.epic.activeExecutionId }
+      : {}),
   });
   return reply.kind === "error" ? reply.error.code : "";
 }
@@ -211,6 +221,9 @@ export async function resumeWorkflow(
     breakerId: params.breakerId,
     decision: params.decision,
     ...(trimmedNote ? { note: trimmedNote } : {}),
+    ...(run.epic?.controlRevision !== undefined
+      ? { controlRevision: run.epic.controlRevision }
+      : {}),
   });
   return reply.kind === "error" ? reply.error.code : "";
 }
@@ -230,8 +243,85 @@ export async function rollbackWave(
     commandId: crypto.randomUUID(),
     runId: run.id,
     waveIndex,
+    ...(run.epic?.controlRevision !== undefined
+      ? { controlRevision: run.epic.controlRevision }
+      : {}),
   });
   return reply.kind === "error" ? reply.error.code : "";
+}
+
+/** Request or cancel a graceful `after-wave` pause on a running v2 Epic. */
+export async function pauseWorkflow(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  run: WorkflowRun,
+  mode: PauseMode,
+  canAct?: CanRecoverWorkflow,
+): Promise<string> {
+  if (canAct && !canAct(run)) return "stale";
+  const reply = await client.workbenchCommand({
+    kind: "workflow-pause",
+    commandId: crypto.randomUUID(),
+    runId: run.id,
+    mode,
+    ...(run.epic?.activeExecutionId
+      ? { executionId: run.epic.activeExecutionId }
+      : {}),
+    ...(run.epic?.controlRevision !== undefined
+      ? { controlRevision: run.epic.controlRevision }
+      : {}),
+  });
+  return reply.kind === "error" ? reply.error.code : "";
+}
+
+/** Update `milestoneId`-bound wave breakpoints without creating a contract revision. */
+export async function setWorkflowBreakpoints(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  run: WorkflowRun,
+  breakpoints: string[],
+  canAct?: CanRecoverWorkflow,
+): Promise<string> {
+  if (canAct && !canAct(run)) return "stale";
+  const reply = await client.workbenchCommand({
+    kind: "workflow-breakpoints",
+    commandId: crypto.randomUUID(),
+    runId: run.id,
+    breakpoints,
+    ...(run.epic?.controlRevision !== undefined
+      ? { controlRevision: run.epic.controlRevision }
+      : {}),
+  });
+  return reply.kind === "error" ? reply.error.code : "";
+}
+
+/** Dispatch a single-click confirmed decision (`apply`, `apply-and-resume`, or
+ * `dismiss`) for a staged `cadence-epic/2` amendment draft. */
+export async function decideAmendment(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  run: WorkflowRun,
+  params: {
+    draftDigest: string;
+    decision: AmendmentDecision;
+    note?: string;
+  },
+  canAct?: CanRecoverWorkflow,
+): Promise<{ error: string; receipt?: CommandReceipt }> {
+  if (canAct && !canAct(run)) return { error: "stale" };
+  const trimmedNote = params.note?.trim();
+  const reply = await client.workbenchCommand({
+    kind: "workflow-amend-decision",
+    commandId: crypto.randomUUID(),
+    runId: run.id,
+    draftDigest: params.draftDigest,
+    decision: params.decision,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    ...(run.epic?.controlRevision !== undefined
+      ? { controlRevision: run.epic.controlRevision }
+      : {}),
+  });
+  if (reply.kind === "error") return { error: reply.error.code };
+  const receipt =
+    reply.value.kind === "workflow" ? reply.value.receipt : undefined;
+  return { error: "", receipt };
 }
 
 /** An accepted Stop is not settlement. A retained button must still pass
@@ -244,10 +334,11 @@ export function useWorkflowStop(
 ) {
   const id = run?.id,
     epoch = run?.epoch,
+    executionId = run?.epic?.activeExecutionId,
     live = !!run && workflowLive(run);
   const target = useMemo(
-    () => ({ client, id, epoch, live }),
-    [client, id, epoch, live],
+    () => ({ client, id, epoch, executionId, live }),
+    [client, id, epoch, executionId, live],
   );
   const current = useRef<typeof target | null>(target);
   current.current = target;

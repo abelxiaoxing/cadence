@@ -518,10 +518,22 @@ export function decodeDetailPage(v: unknown): DetailPage {
     "next",
     "coverage",
   ]);
+  const cursor = decodeCursor(o.cursor),
+    content = decodeContentRef(o.content),
+    eof = cursor.offset === content.bytes;
   const r: DetailPage = {
-    cursor: decodeCursor(o.cursor),
-    content: decodeContentRef(o.content),
-    range: nullable(o.range, range),
+    cursor,
+    content,
+    range: nullable(o.range, (v) => {
+      // Only a terminal detail read can name a zero-width interval. Empty
+      // content still has no range, and other byte ranges remain nonempty.
+      if (!eof || !content.bytes) return range(v);
+      const point = closed(v, ["start", "end"]);
+      return {
+        start: literal(point.start, content.bytes),
+        end: literal(point.end, content.bytes),
+      };
+    }),
     text: text(o.text, LIMITS.detailPageBytes),
     next: nullable(o.next, decodeCursor),
     coverage: decodeCoverage(o.coverage),
@@ -530,6 +542,7 @@ export function decodeDetailPage(v: unknown): DetailPage {
     r.cursor.recordId !== r.content.recordId ||
     r.cursor.recordVersion !== r.content.version ||
     r.cursor.field !== r.content.field ||
+    (eof && r.next !== null) ||
     (r.range
       ? r.range.start !== r.cursor.offset ||
         r.range.end > r.content.bytes ||

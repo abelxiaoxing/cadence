@@ -11,6 +11,7 @@ import {
   type NativeActivity,
 } from "./service/activity-files.ts";
 import { normalizeActivityTitle } from "./service/contracts/activity.ts";
+import { ContractError } from "./service/contracts/core.ts";
 import { selfMark } from "./service/liveness.ts";
 import { type FileSnapshot, hash } from "./service/private-files.ts";
 import {
@@ -36,7 +37,7 @@ export function registerActivity(
   options: ActivityPublisherOptions = {},
 ): ActivityPublisherHandle {
   if (process.env.CADENCE_SUBAGENT_CHILD === "1") return { notifyTitle() {} };
-  const instance = randomUUID();
+  let instance = randomUUID();
   const now = options.now ?? Date.now;
   let active:
     | {
@@ -52,18 +53,23 @@ export function registerActivity(
     | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retired = false;
-  const stop = () => {
+  const stop = (withdraw = true) => {
     clearTimeout(timer);
     timer = undefined;
     const previous = active;
     active = undefined; // Fence callbacks before any filesystem operation.
     previous?.abort.abort();
-    try {
-      if (previous?.store && previous.saved)
-        previous.store.withdraw(instance, previous.saved);
-    } catch {
-      /* Retain uncertain bytes; discovery reports stale/unknown, not success. */
+    if (!previous?.record) return;
+    if (withdraw && previous.store && previous.saved) {
+      try {
+        previous.store.withdraw(previous.record.instance, previous.saved);
+        return;
+      } catch {
+        /* Preserve the unconfirmed report for stale/unknown discovery. */
+      }
     }
+    // Never let an uncertain commit or withdrawal reserve the next turn's path.
+    instance = randomUUID();
   };
   pi.on("agent_start", (_event, ctx) => {
     if (retired || ctx.mode !== "tui" || !ctx.hasUI) return;
@@ -72,7 +78,6 @@ export function registerActivity(
       if (active?.sessionId === sessionId) return; // retries/compaction/queued continuation
       stop();
       const cwdAtStart = ctx.cwd,
-        sessionScope = hash(ctx.sessionManager.getSessionDir()),
         startedAt = now();
       const current = {
         id: randomUUID(),
@@ -82,22 +87,24 @@ export function registerActivity(
       active = current;
       // Lifecycle hooks never await publication. One callback at a time; timers
       // neither keep Pi alive nor run after settlement/session replacement.
-      let publishing = false;
-      let publishAgain = false;
+      const schedule = (delay: number) => {
+        clearTimeout(timer);
+        timer = setTimeout(publish, delay);
+        timer.unref?.();
+      };
+      const publishNow = () => schedule(0);
       const publish = async () => {
         if (active !== current || retired) return;
-        if (publishing) {
-          publishAgain = true;
-          return;
-        }
-        publishing = true;
-        clearTimeout(timer);
         timer = undefined;
-        let published = false;
+        // While resolving or recovering, title updates are folded into the next
+        // report. Only a healthy renewal timer may be brought forward.
+        current.publishNow = undefined;
         try {
-          if (!current.store) {
-            current.store =
-              options.store?.() ?? new ActivityFiles(getAgentDir());
+          current.store ??=
+            options.store?.() ?? new ActivityFiles(getAgentDir());
+          const store = current.store;
+          if (!current.record) {
+            const sessionScope = hash(ctx.sessionManager.getSessionDir());
             const resolving = options.canonical
               ? options.canonical(cwdAtStart, current.abort.signal)
               : resolveWorkspaceAsync(cwdAtStart, current.abort.signal).then(
@@ -110,12 +117,12 @@ export function registerActivity(
             const cwd =
               typeof resolving === "string" ? resolving : await resolving;
             if (active !== current || retired) return;
-            current.store.retireDead(now());
+            store.retireDead(now());
             current.record = {
               schema: "cadence-pi-activity/1",
               instance,
               activity: current.id,
-              scope: current.store.scope,
+              scope: store.scope,
               sessionScope,
               process: selfMark(),
               cwd,
@@ -125,8 +132,8 @@ export function registerActivity(
               renewedAt: now(),
             };
           }
+          if (ctx.sessionManager.getSessionId() !== sessionId) return stop();
           const record = current.record;
-          if (!record) return;
           record.leaf = ctx.sessionManager.getLeafId();
           const title = normalizeActivityTitle(
             ctx.sessionManager.getSessionName?.() ?? current.title,
@@ -134,35 +141,24 @@ export function registerActivity(
           if (title) record.title = title;
           else delete record.title;
           record.renewedAt = now();
-          current.saved = current.store.publish(record, current.saved);
-          published = true;
-        } catch {
-          /* Observation failures do not fail, cancel or retry Pi work. */
-        } finally {
-          publishing = false;
-          if (!published) {
-            publishAgain = false;
-            current.publishNow = undefined;
-          } else if (active === current && !retired) {
-            const delay = publishAgain ? 0 : ACTIVITY_RENEW_MS;
-            publishAgain = false;
-            timer = setTimeout(publish, delay);
-            timer.unref?.();
+          current.saved = store.publish(record, current.saved);
+          current.publishNow = publishNow;
+        } catch (error) {
+          if (
+            current.record &&
+            error instanceof ContractError &&
+            error.code === "conflict"
+          ) {
+            // Never adopt a changed destination, even after a lost write receipt.
+            // Keep the turn fenced against duplicate starts until settlement.
+            current.saved = undefined;
+            return;
           }
+          // Retry observation at the renewal cadence, never the Pi work.
         }
+        if (active === current && !retired) schedule(ACTIVITY_RENEW_MS);
       };
-      current.publishNow = () => {
-        if (active !== current || retired) return;
-        if (publishing) {
-          publishAgain = true;
-          return;
-        }
-        clearTimeout(timer);
-        timer = setTimeout(publish, 0);
-        timer.unref?.();
-      };
-      timer = setTimeout(publish, 0);
-      timer.unref?.();
+      publishNow();
     } catch {
       /* Metadata is optional; no error escapes into Pi. */
     }
@@ -175,11 +171,7 @@ export function registerActivity(
     } catch {
       // An invalidated public context cannot fail Pi's final notification.
       // Preserve uncertain metadata but never keep renewing an idle report.
-      clearTimeout(timer);
-      timer = undefined;
-      const previous = active;
-      active = undefined;
-      previous?.abort.abort();
+      stop(false);
     }
   });
   pi.on("session_shutdown", () => {

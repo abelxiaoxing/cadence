@@ -17,7 +17,7 @@ export function useWorkbench(
   request: WorkbenchRead | null,
   interval = 0,
   access?: ObservationAccess,
-  attachmentVersion = 0,
+  attachmentVersion: number | string = 0,
   allocation?: AbortSignal,
 ) {
   const key = JSON.stringify(request);

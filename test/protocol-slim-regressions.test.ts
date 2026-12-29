@@ -915,6 +915,22 @@ describe("Scenario 1: thin status, 1-based step pagination, hardened guard, auto
             args: "",
             error: false,
           },
+          {
+            id: "t2",
+            role: "tool",
+            name: "read",
+            args: `${"a".repeat(511)}\u{20000}`,
+            text: `${"b".repeat(4095)}\u{20000}`,
+            error: false,
+          },
+          {
+            id: "t3",
+            role: "assistant",
+            name: "",
+            args: "",
+            text: `${"c".repeat(8191)}\u{20000}`,
+            error: false,
+          },
         ],
         notice: "",
         omitted: { thinking: false, media: false, other: false },
@@ -975,6 +991,12 @@ describe("Scenario 1: thin status, 1-based step pagination, hardened guard, auto
     });
     expect(tr).toMatchObject({ runId, stepId, transcript: true });
     expect(String(tr.text)).toContain("worker checked tests");
+    expect(String(tr.text)).toContain(
+      `tool read ${"a".repeat(511)}\n… (truncated)\n→ ${"b".repeat(4095)}\n… (truncated)`,
+    );
+    expect(String(tr.text)).toContain(
+      `assistant: ${"c".repeat(8191)}\n… (truncated)`,
+    );
 
     // Manual offset/digest cursors are rejected cleanly.
     expect(() => stepToolInput({ runId, stepId, offset: 0 })).toThrow(/offset/);
@@ -1292,7 +1314,7 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
       spec: "## Milestones\n- [m1] Slim deliver — minimal args work\n## Non-Goals\n- No remote push\n## Acceptance\nTests pass.",
     });
     const derivedPlan = workflowPlanInput(normalized, {
-      projectChecks: (extra) => projectChecks(repo, extra),
+      projectChecks: (extra) => projectChecks(projectConfig(repo), extra),
       targetBranch: checkout.branchRef ?? undefined,
     });
     expect(derivedPlan.delivery).toBe("local-merge");
@@ -1895,8 +1917,8 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
       ),
     );
     expect(() =>
-      workflowPlanInput({ ...overBudget, limits: { maxWaves: 64 } }),
-    ).toThrow(/limits\.maxWaves:.*1 and 32/);
+      workflowPlanInput({ ...overBudget, limits: { maxWaves: 65 } }),
+    ).toThrow(/limits\.maxWaves:.*1 and 64/);
     expect(() =>
       workflowPlanInput({ ...overBudget, limits: { maxParallel: 32 } }),
     ).toThrow(/limits\.maxParallel:.*1 and 16/);
@@ -1977,7 +1999,7 @@ describe("Scenario 2: minimal { goal, spec } derivation, tolerant normalization,
           "bash scripts/extra.sh",
         ],
       }),
-      { projectChecks: (extra) => projectChecks(repo, extra) },
+      { projectChecks: (extra) => projectChecks(projectConfig(repo), extra) },
     );
     expect(merged.checks.map((c) => [c.name, c.scope ?? "worktree"])).toEqual([
       ["godot-rules", "worktree"],

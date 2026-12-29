@@ -20,6 +20,7 @@ import {
   list,
   parseWireJson,
 } from "./contracts/core.ts";
+import { decodeEpicLedger, isEpicLedgerV2 } from "./contracts/epic.ts";
 import {
   currentAgreementTerms,
   type DeliveryPlacement,
@@ -108,6 +109,24 @@ export function sourceAgreement(store: WorkflowStore, id: string) {
     refuse("requires a current single-Engineer local delivery agreement");
   if (isHistoricalTestFirst(p.plan))
     refuse("historical test-first agreements are read-only");
+  const epicRaw = read(store, id, "epic.json");
+  if (epicRaw) {
+    try {
+      const ledger = decodeEpicLedger(epicRaw);
+      if (
+        (isEpicLedgerV2(ledger) &&
+          (ledger.orchestrationMode === "rolling-epic" ||
+            ledger.contractRevision > 1)) ||
+        ledger.waves.length > 1
+      ) {
+        refuse(
+          "rolling-wave or amended Epics must resume in-place instead of using continueFrom",
+        );
+      }
+    } catch {
+      refuse("source epic ledger is unreadable");
+    }
+  }
   return p;
 }
 

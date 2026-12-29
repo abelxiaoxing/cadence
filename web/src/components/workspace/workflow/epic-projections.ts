@@ -19,7 +19,6 @@ import {
   type SubagentMember,
   subagentMembers,
   type TimelineIssue,
-  timelineIssues,
 } from "./workflow-telemetry";
 
 export interface MilestoneCopy {
@@ -98,7 +97,12 @@ function explicitWaveFromStep(
   step: WorkflowStep,
   waveCount: number,
   stepIdToWave: ReadonlyMap<string, number>,
+  milestoneIdToWave: ReadonlyMap<string, number>,
 ): number | undefined {
+  if (step.milestoneId !== undefined) {
+    const byMilestone = milestoneIdToWave.get(step.milestoneId);
+    if (byMilestone !== undefined) return byMilestone;
+  }
   if (
     step.waveIndex !== undefined &&
     step.waveIndex >= 0 &&
@@ -120,9 +124,9 @@ function explicitWaveFromStep(
   return undefined;
 }
 
-/** Map every loaded step to its zero-based Epic wave index. Uses explicit
- * `step.waveIndex` / durable `wave.agents` / `task.stepId` first, and falls
- * back to `epic-wave-<n>-done` checkpoint boundaries for historical runs. */
+/** Map every loaded step to its zero-based Epic wave index. Uses stable
+ * `step.milestoneId` first (v2), then `step.waveIndex` / durable `wave.agents`
+ * / `task.stepId`, falling back to `epic-wave-<n>-done` checkpoint boundaries. */
 export function assignStepsToWaves(
   run: WorkflowRun,
   steps: readonly WorkflowStep[] = run.steps,
@@ -132,7 +136,11 @@ export function assignStepsToWaves(
   if (!epic || !epic.waves.length) return result;
   const waveCount = epic.waves.length;
   const stepIdToWave = new Map<string, number>();
+  const milestoneIdToWave = new Map<string, number>();
   for (const wave of epic.waves) {
+    for (const mid of wave.milestoneIds) {
+      milestoneIdToWave.set(mid, wave.index);
+    }
     for (const agent of wave.agents ?? [])
       stepIdToWave.set(agent.stepId, wave.index);
     for (const task of wave.tasks) {
@@ -146,7 +154,12 @@ export function assignStepsToWaves(
     // explicit wave signal present on the loaded page, else currentWave.
     let inferred: number | undefined;
     for (const step of steps) {
-      const explicit = explicitWaveFromStep(step, waveCount, stepIdToWave);
+      const explicit = explicitWaveFromStep(
+        step,
+        waveCount,
+        stepIdToWave,
+        milestoneIdToWave,
+      );
       if (explicit !== undefined) {
         inferred = explicit;
         break;
@@ -156,7 +169,12 @@ export function assignStepsToWaves(
   }
 
   for (const step of steps) {
-    const explicit = explicitWaveFromStep(step, waveCount, stepIdToWave);
+    const explicit = explicitWaveFromStep(
+      step,
+      waveCount,
+      stepIdToWave,
+      milestoneIdToWave,
+    );
     const waveIdx = explicit ?? cursor;
     result.set(step.id, Math.max(0, Math.min(waveIdx, waveCount - 1)));
     const label = workflowAgentLabel(step.id);
@@ -475,9 +493,8 @@ export interface EpicHeaderFocus {
   currentIssues: number;
 }
 
-/** Header focus telemetry for multi-wave Epics: shows ONLY the current wave's
- * active / current-issue subagents (never Wave 0's historical 1..4) and counts
- * ONLY unrecovered `current` subagent issues. */
+/** Focus on active/issue members of the current wave. Between assignments,
+ * keep its last member visible and count the rest of that wave as hidden. */
 export function epicHeaderFocusMembers(
   run: WorkflowRun,
   steps: readonly WorkflowStep[],
@@ -493,27 +510,21 @@ export function epicHeaderFocusMembers(
   const effectiveRun =
     steps === run.steps ? run : { ...run, steps: [...steps] };
   const stepWaves = assignStepsToWaves(effectiveRun, steps);
-  const { byId } = timelineIssues(effectiveRun, steps);
-  const allMembers = subagentMembers([effectiveRun], translator);
-  const waveMembers = allMembers.filter(
-    (member) => stepWaves.get(member.step.id) === waveIndex,
-  );
-
-  // Number stably within the current wave.
-  const numbered = waveMembers.map((member, index) => ({
-    ...member,
-    number: index + 1,
-  }));
-
-  const currentIssues = allMembers.filter(
-    (member) => member.currentIssue && byId.get(member.step.id) === "current",
-  ).length;
-
-  const active = numbered.filter(
-    (member) => member.step.status === "running" || member.currentIssue,
-  );
-  const chosen = active.length ? active : numbered.slice(-1);
-  const visible = chosen.slice(0, 4);
+  const visible: SubagentMember[] = [];
+  let last: SubagentMember | undefined;
+  let waveCount = 0;
+  let activeCount = 0;
+  let currentIssues = 0;
+  for (const member of subagentMembers([effectiveRun], translator)) {
+    if (stepWaves.get(member.step.id) !== waveIndex) continue;
+    last = member;
+    waveCount++;
+    if (member.currentIssue) currentIssues++;
+    else if (member.step.status !== "running") continue;
+    activeCount++;
+    if (visible.length < 4) visible.push({ ...member, number: waveCount });
+  }
+  if (!activeCount && last) visible.push({ ...last, number: waveCount });
 
   return {
     waveIndex,
@@ -521,7 +532,7 @@ export function epicHeaderFocusMembers(
     waveStatus: wave?.status,
     waveStartedAt: wave?.startedAt,
     members: visible,
-    hiddenCount: Math.max(0, active.length - visible.length),
+    hiddenCount: (activeCount || waveCount) - visible.length,
     currentIssues,
   };
 }

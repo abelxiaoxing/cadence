@@ -859,7 +859,7 @@ export class HistoryReader {
     if (cursor.offset > item.content.bytes)
       throw new ContractError("corrupt-selected");
     const bytes = Buffer.from(item.text);
-    if ((bytes[cursor.offset] & 0xc0) === 0x80)
+    if (cursor.offset < bytes.length && (bytes[cursor.offset] & 0xc0) === 0x80)
       throw new ContractError("invalid");
     return this.boundedDetail({
       cursor,
@@ -961,7 +961,11 @@ export class HistoryReader {
       pageFull = false;
     try {
       for (const part of this.parts(detail, cursor.snapshotSeq, budget, {
-        start: cursor.offset,
+        // At EOF the final artifact still witnesses the selected boundary.
+        start:
+          cursor.offset && cursor.offset === detail.content.bytes
+            ? cursor.offset - 1
+            : cursor.offset,
         end: Math.min(
           detail.content.bytes,
           cursor.offset + LIMITS.detailPageBytes,
@@ -1038,7 +1042,10 @@ export class HistoryReader {
         if (!c) throw new ContractError("receipt-inconclusive");
         return c;
       };
-      let lo = 0,
+      // EOF selects the last byte for evidence, but returns no bytes. Do not
+      // accept a stale part count or skip the original artifact hash check.
+      const eof = cursor.offset === detail.content.bytes;
+      let lo = eof ? count - 1 : 0,
         hi = count - 1;
       while (lo < hi) {
         const mid = Math.floor((lo + hi) / 2),
@@ -1055,11 +1062,12 @@ export class HistoryReader {
         let chunks: Extract<SavedEvent, { kind: "chunk" }>[], bytes: Buffer;
         try {
           chunks = load(part);
-          const last = chunks.at(-1);
+          const last = chunks.at(-1),
+            selected = eof ? end - 1 : end;
           if (
             !last ||
-            chunks[0].offset > end ||
-            last.offset + last.length <= end ||
+            chunks[0].offset > selected ||
+            last.offset + last.length <= selected ||
             last.offset + last.length > detail.content.bytes
           )
             throw new ContractError("corrupt-selected");

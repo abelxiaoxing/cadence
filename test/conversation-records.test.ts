@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1245,6 +1246,26 @@ it("a turn names the entry its user message continues; a live one its admitted h
     id: "0000000b",
     parent: "0000000a",
   });
+});
+it("pages sub-millisecond writes in cursor ID order across a cold reopen", () => {
+  const f = fixture(),
+    newer = seedPiSessions(sessionDirectory(f.cwd, f.agentDir), f.cwd, 49),
+    tied = Array.from({ length: 3 }, () => writeSession(f, [])).sort((a, b) =>
+      a.id < b.id ? -1 : 1,
+    );
+  // Newest fractional mtime has the largest ID, the opposite of the tie order.
+  for (const [i, session] of tied.entries())
+    utimesSync(session.path, 1000, 1000 + (i + 1) * 0.0002);
+  const first = decodeWorkbenchResult(f.records.list());
+  if (first.kind !== "conversations" || !first.next) throw Error("first page");
+  expect(first.next).toEqual({ id: tied[0].id, updatedAt: 1_000_000 });
+  const second = decodeWorkbenchResult(f.reconnect().list(first.next));
+  if (second.kind !== "conversations") throw Error("next page");
+  expect(second.next).toBeNull();
+  expect([...first.entries, ...second.entries].map((s) => s.id)).toEqual([
+    ...newer.ids.reverse(),
+    ...tied.map((s) => s.id),
+  ]);
 });
 it("archived sessions leave the history and its pages, and are listed alone on request", () => {
   const f = fixture(),

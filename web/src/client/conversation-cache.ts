@@ -137,13 +137,13 @@ export class ConversationViewCache {
     input: Omit<CachedConversationEntry, "approxBytes">,
   ): void {
     const key = cacheKey(id, leaf);
+    const approxBytes = estimateBytes(key, input);
+    if (approxBytes > this.maxBytes) return;
     const prev = this.entries.get(key);
     if (prev) {
       this.totalBytes -= prev.approxBytes;
       this.entries.delete(key);
     }
-    const approxBytes = estimateBytes(key, input);
-    if (approxBytes > this.maxBytes) return;
     const entry: CachedConversationEntry = { ...input, approxBytes };
     this.entries.set(key, entry);
     this.totalBytes += approxBytes;

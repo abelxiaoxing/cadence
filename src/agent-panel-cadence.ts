@@ -18,7 +18,7 @@ export interface FeedConnection {
   attach(cwd: string): Promise<FeedClient>;
   refresh(): Promise<unknown>;
   detach(): Promise<void>;
-  forgetSuperseded?(cwd: string): boolean;
+  forgetSuperseded?(): boolean;
 }
 /** No command, preflight, Cancel or project-wide legacy task reads. */
 export type FeedClient = Pick<ServiceClient, "workbenchRead">;
@@ -259,7 +259,6 @@ class Feed {
       if (!this.client) {
         const client = await this.connection.attach(this.cwd);
         if (this.stopped) {
-          // stop() may have detached before this allocation existed.
           await this.connection.detach().catch(() => {});
           return;
         }
@@ -269,7 +268,7 @@ class Feed {
       next = this.workflows.size ? this.timing.activeMs : this.timing.idleMs;
     } catch {
       this.client = undefined;
-      if (!this.connection.forgetSuperseded?.(this.cwd))
+      if (!this.connection.forgetSuperseded?.())
         await this.connection.detach().catch(() => {});
       // One lost look is not an outcome. After a whole failed retry we can
       // no longer observe the work, without claiming it actually failed.

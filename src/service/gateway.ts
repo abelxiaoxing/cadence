@@ -121,7 +121,6 @@ import {
 import {
   installedVersion,
   jobRunningAsync,
-  launchJob,
   MaintenanceRecord,
   releaseForInstallation,
   sameServicePath,
@@ -564,11 +563,7 @@ export async function createGateway(
         at: Date.now(),
         endedAt: null,
       };
-      record.write(job);
-      if (!launchJob(managed, job, work, store)) {
-        record.finish(job.id, "failed", "refused", version);
-        throw new ContractError("unavailable");
-      }
+      record.launch(managed, job, work);
       return job;
     } finally {
       requesting = false;

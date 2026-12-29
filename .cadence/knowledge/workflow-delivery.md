@@ -2,23 +2,39 @@
 
 ## Admission
 
-### One immutable agreement per direct delivery
+### One immutable agreement per direct delivery (versioned in cadence-epic/2)
 
-`workflowPlanInput` accepts both slim `{ goal, spec, checks?, delivery?, installs?, limits?, continueFrom? }` (auto-binding submitted `cadence_design` snapshots via `buildGoalContract` and repository checks/builds/links/concurrency) and legacy payloads; `decodeWorkflowPlan` is the sole executable schema.
-`readStoredPlan` keeps historical 18-field and strict test-first records read-only without upgrading execution authority.
-`WorkflowQueries.admit` seals the agreement once under deterministic `deliveryRunId` idempotency.
+`workflowPlanInput` accepts slim `{ goal, spec, checks?, delivery?, installs?, limits?, continueFrom? }` (strict `buildGoalContract`, 192 KiB raw `spec`, 32 KiB stripped `globalSpec`, up to 64 milestones, `maxWaves` defaulting to `max(8, milestones.length)`) and legacy payloads; `decodeWorkflowPlan` (320 KiB) is the executable schema.
+`readStoredPlan` keeps historical records read-only.
+`WorkflowQueries.admit` preflights all records against `RECORD_BYTES` and writes compact `cadence-accepted/2` receipts (`requestDigest`, `proposalId`, `digest`) under `deliveryRunId` idempotency.
 
-Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/contracts/epic.ts#buildGoalContract`, `src/service/workflows/queries.ts#admit`, `test/workflow-contract.test.ts`, `test/epic-contracts.test.ts`
+Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/contracts/epic.ts#buildGoalContract`, `src/service/workflows/queries.ts#admit`, `test/epic-v2-capacity-recovery.test.ts`
 
 ### Rolling-wave Epic orchestration, PolicyEvaluator and Circuit Breaker
 
-Multi-milestone `local-merge` plans each wave from target HEAD, records `runs/<runId>/epic.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>` on merge.
-`WorkflowRunner` adds `usage.costUsd` to `spentBudgetUsd`; `PolicyEvaluator` gates plans and transitions.
-Resume restores a private seal, route, scope and test obligations, not old receipts or the paused directory.
-Retry replans; neither repeats merged waves.
-After restart, rebind the run's exact model and role selectors before resolving the breaker; selection IDs are owner-local.
+Multi-milestone `local-merge` plans each wave from target HEAD, stores authoritative `runs/<runId>/epic.json` (`cadence-epic/2`, mutated solely via CAS `mutateEpic`), keeps wave details in `waves/<hash>.json` and immutable seals in `waves/seal-*.json`, and pins `refs/cadence/epics/<epicId>/wave-<n>`.
+`WorkflowRunner` adds `usage.costUsd` to unbounded `spentBudgetUsd` without bumping `controlRevision`; `PolicyEvaluator` gates using the wave's `ActiveWaveAgreement`.
+Resume verifies the revision chain and seal without `run.scope` and refuses `continueFrom`.
+Rollback blocks on external commits and reopens WIP backups; crash recovery enforces a contiguous prefix, reconciles post-move `landing.json`, and settles all-done runs `completed`.
 
-Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/policy-evaluator.ts#PolicyEvaluator`, `src/service/workflows/runner.ts#spentBudgetUsd`, `src/service/workflows/epic-store.ts#rollbackWave`, `test/epic-rolling-wave-resume.test.ts`
+Anchors: `src/service/workflows/rolling-wave.ts#RollingWaveOrchestrator`, `src/service/workflows/epic-store.ts#mutateEpic`, `test/epic-v2-capacity-recovery.test.ts`
+
+### Pause, breakpoints, versioned amendments and main-line mutex
+
+`pause-after-wave` is revocable; `pause-now` protects post-move settlement; `milestoneId` breakpoints do not amend contracts.
+Cancel binds the admission UUID or exact resumed slice; rollback retains the original command digest.
+`activeDeliveryRunId` permits one delivery per conversation, excluding research.
+
+Anchors: `src/service/workflows/amendment.ts#requestEpicPause`, `src/service/workflows/rolling-wave.ts#pauseMidWave`, `test/epic-pause-now-fault-injection.test.ts`
+
+### Immutable amendment records
+
+Draft and Apply verify the `repositoryCheckCount` leading gates and runner inputs against admission.
+Completed waves, delivery and target stay fixed; `usedMilestoneIds` blocks ID reuse.
+Future-only edits keep the current seal; invalidated seals never resurrect.
+Stage the immutable draft or revision before pointer CAS; retries must match all bytes except the original timestamp, including the confirmation request digest.
+
+Anchors: `src/service/workflows/amendment.ts#commitAmendmentDecision`, `src/service/workflows/epic-records.ts#computeDraftDigest`, `test/epic-pause-amend.test.ts`
 
 ### Omission differs from an explicit empty list
 

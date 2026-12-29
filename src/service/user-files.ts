@@ -12,6 +12,7 @@ import {
   chmod,
   copyFile,
   type FileHandle,
+  link,
   lstat,
   mkdir,
   open,
@@ -92,6 +93,7 @@ export type UserFileErrorCode =
   | "oversize"
   | "aborted"
   | "capacity"
+  | "partial-move"
   | "io";
 
 export class UserFileError extends Error {
@@ -99,8 +101,9 @@ export class UserFileError extends Error {
     readonly code: UserFileErrorCode,
     message: string,
     readonly status = 400,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "UserFileError";
   }
 }
@@ -1405,16 +1408,22 @@ export async function renameUserEntry(
     await assertPathPermitted(destAbs, "write", options?.policy);
     if (destAbs === srcAbs)
       return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name };
-    const existing = await lstatOptional(destAbs);
-    const isCaseOnlyRename =
-      existing !== undefined &&
-      existing.dev === srcStat.dev &&
-      existing.ino === srcStat.ino &&
-      destAbs.toLowerCase() === srcAbs.toLowerCase();
-    if (existing && !isCaseOnlyRename)
-      throw new UserFileError("exists", `Already exists: ${name}`, 409);
-    throwIfAborted(options?.signal);
-    await retryWindowsAsync(() => rename(srcAbs, destAbs), options?.signal);
+    if (destAbs.toLowerCase() === srcAbs.toLowerCase()) {
+      const existing = await lstatOptional(destAbs);
+      if (existing) {
+        // Two case-distinct hardlinks are not a case-insensitive alias.
+        const names = await readdir(dirname(srcAbs));
+        if (
+          !sameEntry(existing, srcStat) ||
+          (names.includes(basename(srcAbs)) && names.includes(name))
+        )
+          throw new UserFileError("exists", `Already exists: ${name}`, 409);
+        throwIfAborted(options?.signal);
+        await retryWindowsAsync(() => rename(srcAbs, destAbs), options?.signal);
+        return { path: toWirePath(cwd, destAbs), absPath: destAbs, name };
+      }
+    }
+    await moveExclusive(srcAbs, destAbs, srcStat, options);
     return { path: toWirePath(cwd, destAbs), absPath: destAbs, name };
   } catch (error) {
     throw mapErrno(error, "Failed to rename entry");
@@ -1439,9 +1448,11 @@ async function copySymlinkVerbatim(src: string, dest: string): Promise<void> {
 async function removeTreeAsync(
   targetAbs: string,
   options?: UserFileOpOptions,
+  verify?: (path: string) => Promise<void>,
 ): Promise<void> {
   throwIfAborted(options?.signal);
   const rootStat = await lstat(targetAbs);
+  if (verify) await verify(targetAbs);
   if (!rootStat.isDirectory()) {
     if (IS_WIN32 && rootStat.isSymbolicLink()) {
       try {
@@ -1470,11 +1481,13 @@ async function removeTreeAsync(
     const frame = stack[stack.length - 1];
     if (frame.expanded) {
       stack.pop();
+      if (verify) await verify(frame.dir);
       await retryWindowsAsync(() => rmdir(frame.dir), options?.signal);
       options?.onProgress?.();
       continue;
     }
     frame.expanded = true;
+    if (verify && frame.dir !== targetAbs) await verify(frame.dir);
     const dirents = await readdir(frame.dir, { withFileTypes: true });
     options?.onProgress?.();
 
@@ -1499,6 +1512,7 @@ async function removeTreeAsync(
         TREE_IO_CONCURRENCY,
         async (filePath) => {
           options?.onProgress?.();
+          if (verify) await verify(filePath);
           if (IS_WIN32) {
             try {
               await retryWindowsAsync(() => unlink(filePath), options?.signal);
@@ -1524,6 +1538,38 @@ async function removeTreeAsync(
   }
 }
 
+function sameEntry(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function unchanged(before: Stats, after: Stats): boolean {
+  return (
+    sameEntry(before, after) &&
+    (before.isDirectory() ||
+      (before.size === after.size && before.mtimeMs === after.mtimeMs))
+  );
+}
+
+/** A move may remove only the entries it copied, not a save, replacement or
+ * new child that arrived while the other filesystem was being populated. */
+type MoveCopies = Map<string, { source: Stats; destination: Stats }>;
+
+async function checkCopy(
+  copies: MoveCopies,
+  src: string,
+  dest: string,
+  rollback = false,
+): Promise<void> {
+  const entry = copies.get(src);
+  if (
+    !entry ||
+    !unchanged(entry.destination, await lstat(dest)) ||
+    (!rollback && !unchanged(entry.source, await lstat(src)))
+  ) {
+    throw new Error(`Entry changed during move: ${src} -> ${dest}`);
+  }
+}
+
 class RootCollisionError extends Error {
   readonly code = "EEXIST";
   constructor(message: string) {
@@ -1540,6 +1586,7 @@ async function copyTreeAsync(
   srcAbs: string,
   destAbs: string,
   options?: UserFileOpOptions,
+  copies?: MoveCopies,
 ): Promise<void> {
   throwIfAborted(options?.signal);
   const rootStat = await lstat(srcAbs);
@@ -1547,6 +1594,10 @@ async function copyTreeAsync(
   if (rootStat.isSymbolicLink()) {
     try {
       await copySymlinkVerbatim(srcAbs, destAbs);
+      copies?.set(srcAbs, {
+        source: rootStat,
+        destination: await lstat(destAbs),
+      });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
         throw new RootCollisionError(`Already exists: ${destAbs}`);
@@ -1559,6 +1610,10 @@ async function copyTreeAsync(
   if (rootStat.isFile()) {
     try {
       await copyFile(srcAbs, destAbs, constants.COPYFILE_EXCL);
+      copies?.set(srcAbs, {
+        source: rootStat,
+        destination: await lstat(destAbs),
+      });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
         throw new RootCollisionError(`Already exists: ${destAbs}`);
@@ -1580,6 +1635,10 @@ async function copyTreeAsync(
   const writableRootMode = rootMode | 0o700;
   try {
     await mkdir(destAbs, IS_WIN32 ? undefined : { mode: writableRootMode });
+    copies?.set(srcAbs, {
+      source: rootStat,
+      destination: await lstat(destAbs),
+    });
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
       throw new RootCollisionError(`Already exists: ${destAbs}`);
@@ -1615,9 +1674,7 @@ async function copyTreeAsync(
           const childStat = await lstat(childSrc);
           if (childStat.isSymbolicLink()) {
             await copySymlinkVerbatim(childSrc, childDest);
-            return;
-          }
-          if (childStat.isDirectory()) {
+          } else if (childStat.isDirectory()) {
             const mode = childStat.mode & 0o777;
             const writableMode = mode | 0o700;
             await mkdir(
@@ -1628,17 +1685,19 @@ async function copyTreeAsync(
             if (!IS_WIN32 && mode !== writableMode) {
               postChmod.push({ dir: childDest, mode });
             }
-            return;
-          }
-          if (childStat.isFile()) {
+          } else if (childStat.isFile()) {
             await copyFile(childSrc, childDest, constants.COPYFILE_EXCL);
-            return;
+          } else {
+            throw new UserFileError(
+              "io",
+              `Cannot copy special file: ${name}`,
+              400,
+            );
           }
-          throw new UserFileError(
-            "io",
-            `Cannot copy special file: ${name}`,
-            400,
-          );
+          copies?.set(childSrc, {
+            source: childStat,
+            destination: await lstat(childDest),
+          });
         },
         options?.signal,
       );
@@ -1655,8 +1714,117 @@ async function copyTreeAsync(
     for (const item of postChmod) {
       await chmod(item.dir, item.mode | 0o700).catch(() => {});
     }
-    await removeTreeAsync(destAbs).catch(() => {});
+    await removeTreeAsync(
+      destAbs,
+      undefined,
+      copies &&
+        ((dest) =>
+          checkCopy(copies, join(srcAbs, relative(destAbs, dest)), dest, true)),
+    ).catch(() => {});
     throw error;
+  }
+}
+
+/** POSIX rename can replace an existing empty directory. Claim the name with
+ * mkdir first; rename cannot replace a non-empty directory, file or symlink.
+ * Windows already refuses to rename directories onto existing entries. */
+async function moveDirectory(
+  src: string,
+  dest: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (IS_WIN32) {
+    await retryWindowsAsync(async () => {
+      try {
+        await rename(src, dest);
+      } catch (error) {
+        if (await lstatOptional(dest))
+          throw new RootCollisionError(`Already exists: ${dest}`);
+        throw error;
+      }
+    }, signal);
+    return;
+  }
+  await mkdir(dest, { mode: 0o700 });
+  const reservation = await lstat(dest);
+  try {
+    throwIfAborted(signal);
+    await rename(src, dest);
+  } catch (error) {
+    // Never recursively clean a reservation: another writer may have used it.
+    const current = await lstatOptional(dest);
+    if (current && sameEntry(reservation, current)) {
+      try {
+        await rmdir(dest);
+      } catch (cleanup) {
+        if ((cleanup as NodeJS.ErrnoException).code === "ENOTEMPTY")
+          throw new RootCollisionError(`Already exists: ${dest}`);
+        throw cleanup;
+      }
+    }
+    throw error;
+  }
+}
+
+async function moveExclusive(
+  src: string,
+  dest: string,
+  source: Stats,
+  options?: CopyUserEntryOptions,
+): Promise<void> {
+  throwIfAborted(options?.signal);
+  let copies: MoveCopies | undefined;
+  try {
+    if (source.isDirectory()) {
+      await moveDirectory(src, dest, options?.signal);
+      return;
+    }
+    // link creates the name exclusively and preserves the inode (including
+    // symlinks on POSIX); a competing create or move wins with EEXIST.
+    await retryWindowsAsync(() => link(src, dest), options?.signal);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      code !== "EXDEV" &&
+      (source.isDirectory() ||
+        (code !== "EPERM" &&
+          code !== "ENOTSUP" &&
+          code !== "ENOSYS" &&
+          code !== "EMLINK"))
+    )
+      throw error;
+    copies = new Map();
+    await copyTreeAsync(src, dest, options, copies);
+  }
+
+  // Publication is irreversible: rollback here could destroy the only copy.
+  try {
+    if (copies) {
+      await removeTreeAsync(
+        src,
+        {
+          signal: options?.cleanupSignal,
+          onProgress: options?.onProgress,
+        },
+        (path) => checkCopy(copies, path, join(dest, relative(src, path))),
+      );
+    } else {
+      const [original, published] = await Promise.all([
+        lstat(src),
+        lstat(dest),
+      ]);
+      if (!sameEntry(source, original) || !sameEntry(source, published))
+        throw new Error("Entry changed during move");
+      await retryWindowsAsync(() => unlink(src), options?.cleanupSignal);
+    }
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new UserFileError(
+      "partial-move",
+      `Destination created: ${dest}. Source cleanup failed; ${src} may still exist or be partially removed. ${detail}`,
+      500,
+      { cause },
+    );
   }
 }
 
@@ -1739,18 +1907,7 @@ export async function copyUserEntry(
     if (move) {
       if (destAbs === srcAbs)
         return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name: base };
-      if (await lstatOptional(destAbs))
-        throw new UserFileError("exists", `Already exists: ${base}`, 409);
-      try {
-        await retryWindowsAsync(() => rename(srcAbs, destAbs), options?.signal);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-        await copyTreeAsync(srcAbs, destAbs, options);
-        await removeTreeAsync(srcAbs, {
-          signal: options?.cleanupSignal,
-          onProgress: options?.onProgress,
-        });
-      }
+      await moveExclusive(srcAbs, destAbs, srcStat, options);
     } else {
       for (let attempt = 0; attempt < COPY_DEDUPE_RETRIES; attempt++) {
         destAbs = await dedupeCopyDest(join(destDirAbs, base), options?.signal);

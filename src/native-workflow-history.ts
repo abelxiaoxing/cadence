@@ -2,10 +2,15 @@
 import { randomUUID } from "node:crypto";
 import { type NativeViews, pretty, value } from "./native-history.ts";
 import {
+  formatAmendmentCliSummary,
   formatBreakerCliPrompt,
   formatEpicCliReport,
 } from "./native-workflow-summary.ts";
-import type { CircuitBreakerDecision } from "./service/contracts/epic.ts";
+import {
+  type AmendmentDecision,
+  type CircuitBreakerDecision,
+  currentAmendment,
+} from "./service/contracts/epic.ts";
 import { modelLabel, readableRoleModels } from "./service/contracts/models.ts";
 import type { WorkbenchResult } from "./service/contracts/workbench.ts";
 import {
@@ -16,24 +21,29 @@ import {
 } from "./service/contracts/workflow.ts";
 import type { ServiceClient } from "./service-client.ts";
 import { ContractError } from "./service-contract.ts";
+import { diagnosticText } from "./verification-diagnostics.ts";
 
 async function resolveBreakerAction(
   client: ServiceClient,
   ui: NativeViews,
   run: WorkflowRun,
 ): Promise<void> {
-  const breaker = run.epic?.activeBreaker;
-  if (!breaker) return;
+  const active = run.epic?.activeBreaker ?? run.epic?.activePause;
+  if (!active) return;
+  const hasPendingDraft = Boolean(run.epic?.pendingDraft);
   const prompt = formatBreakerCliPrompt(run);
   if (prompt) await ui.show(prompt);
+  const allowedOptions = hasPendingDraft
+    ? active.options.filter((opt) => opt === "abort")
+    : active.options;
   const decision = await ui.select(
-    `Circuit breaker • wave ${breaker.waveIndex + 1} (${breaker.reason})`,
-    [...breaker.options, "Return"],
+    `Paused workflow • wave ${active.waveIndex + 1} (${active.reason})`,
+    [...allowedOptions, "Return"],
   );
   if (
     !decision ||
     decision === "Return" ||
-    !breaker.options.includes(decision as CircuitBreakerDecision)
+    !allowedOptions.includes(decision as CircuitBreakerDecision)
   )
     return;
   const note = await ui.input(
@@ -41,8 +51,8 @@ async function resolveBreakerAction(
   );
   ui.current();
   const confirmed = await ui.confirm(
-    `Confirm circuit breaker decision: ${decision}?`,
-    `Run ${run.id}\nWave ${breaker.waveIndex + 1} (${breaker.reason})\nDecision: ${decision}${note?.trim() ? `\nNote: ${note.trim()}` : ""}`,
+    `Confirm decision: ${decision}?`,
+    `Run ${run.id}\nWave ${active.waveIndex + 1} (${active.reason})\nDecision: ${decision}${note?.trim() ? `\nNote: ${note.trim()}` : ""}`,
   );
   if (!confirmed) return;
   const reply = await client.workbenchCommand(
@@ -50,17 +60,186 @@ async function resolveBreakerAction(
       kind: "workflow-resume",
       commandId: randomUUID(),
       runId: run.id,
-      breakerId: breaker.id,
+      breakerId: active.id,
       decision: decision as CircuitBreakerDecision,
       ...(note?.trim() ? { note: note.trim() } : {}),
+      ...(run.epic?.controlRevision !== undefined
+        ? { controlRevision: run.epic.controlRevision }
+        : {}),
+    },
+    ui.signal,
+  );
+  ui.current();
+  const isBreaker = Boolean(run.epic?.activeBreaker);
+  if (reply.kind === "error") {
+    ui.notify(
+      `${isBreaker ? "Circuit breaker" : "Pause"} decision refused: ${reply.error.code}`,
+    );
+  } else {
+    ui.notify(
+      `${isBreaker ? "Circuit breaker" : "Pause"} decision "${decision}" accepted.`,
+    );
+  }
+}
+
+async function resolveAmendmentAction(
+  client: ServiceClient,
+  ui: NativeViews,
+  run: WorkflowRun,
+): Promise<void> {
+  if (!run.epic?.pendingDraft) return;
+  const replyRead = await client.workbenchRead(
+    { kind: "workflow-amendment", id: run.id },
+    ui.signal,
+  );
+  ui.current();
+  const read = replyRead.kind === "ok" ? replyRead.value : undefined;
+  const view =
+    read?.kind === "workflow-amendment" && read.runId === run.id
+      ? read.amendment
+      : undefined;
+  const review = currentAmendment(run.epic, view);
+  if (!review) {
+    ui.notify(
+      `Amendment draft unavailable: ${view?.diagnostic ?? "Draft changed or details incomplete. Refresh and review again."}`,
+    );
+    return;
+  }
+  const pointer = review.pending;
+  const summaryText = formatAmendmentCliSummary(run, review);
+  if (diagnosticText(summaryText, Number.MAX_SAFE_INTEGER) !== summaryText) {
+    ui.notify("Amendment details require redaction; confirmation is disabled.");
+    return;
+  }
+  await ui.show(summaryText);
+  const choice = await ui.select(
+    `Plan amendment R${pointer.baseRevision} -> R${pointer.baseRevision + 1}`,
+    ["Apply & Resume", "Apply (stay paused)", "Dismiss", "Return"],
+  );
+  if (!choice || choice === "Return") return;
+  const decision: AmendmentDecision =
+    choice === "Apply & Resume"
+      ? "apply-and-resume"
+      : choice === "Apply (stay paused)"
+        ? "apply"
+        : "dismiss";
+  const confirmed = await ui.confirm(
+    `Confirm "${choice}" for R${pointer.baseRevision} -> R${pointer.baseRevision + 1}?`,
+    summaryText,
+  );
+  if (!confirmed) return;
+  const reply = await client.workbenchCommand(
+    {
+      kind: "workflow-amend-decision",
+      commandId: randomUUID(),
+      runId: run.id,
+      draftDigest: pointer.draftDigest,
+      decision,
+      ...(run.epic?.controlRevision !== undefined
+        ? { controlRevision: run.epic.controlRevision }
+        : {}),
     },
     ui.signal,
   );
   ui.current();
   if (reply.kind === "error") {
-    ui.notify(`Circuit breaker decision refused: ${reply.error.code}`);
+    ui.notify(`Amendment decision refused: ${reply.error.code}`);
+    return;
+  }
+  const receipt =
+    reply.value.kind === "workflow" ? reply.value.receipt : undefined;
+  if (
+    decision === "apply-and-resume" &&
+    receipt?.resumeStatus === "not-started"
+  ) {
+    ui.notify(
+      `Revision R${receipt.appliedContractRevision} applied, but resume did not start: ${receipt.resumeError ?? "unknown reason"}`,
+    );
   } else {
-    ui.notify(`Circuit breaker decision "${decision}" accepted.`);
+    ui.notify(`Amendment "${choice}" accepted.`);
+  }
+}
+
+async function pauseWorkflowAction(
+  client: ServiceClient,
+  ui: NativeViews,
+  run: WorkflowRun,
+  mode: "after-wave" | "now" | "cancel-pending",
+): Promise<void> {
+  const reply = await client.workbenchCommand(
+    {
+      kind: "workflow-pause",
+      commandId: randomUUID(),
+      runId: run.id,
+      mode,
+      ...(run.epic?.activeExecutionId
+        ? { executionId: run.epic.activeExecutionId }
+        : {}),
+      ...(run.epic?.controlRevision !== undefined
+        ? { controlRevision: run.epic.controlRevision }
+        : {}),
+    },
+    ui.signal,
+  );
+  ui.current();
+  if (reply.kind === "error") {
+    ui.notify(`Pause request refused: ${reply.error.code}`);
+  } else {
+    ui.notify(
+      mode === "after-wave"
+        ? "Will pause after current wave finishes."
+        : mode === "now"
+          ? "Immediate pause requested; settling at nearest safe point."
+          : "Pending pause canceled.",
+    );
+  }
+}
+
+async function toggleBreakpointAction(
+  client: ServiceClient,
+  ui: NativeViews,
+  run: WorkflowRun,
+): Promise<void> {
+  const epic = run.epic;
+  if (!epic || epic.schema !== "cadence-epic/2") return;
+  const pendingWaves = epic.waves.filter(
+    (w) => w.status === "pending" && w.milestoneIds[0],
+  );
+  if (!pendingWaves.length) return;
+  const current = new Set(epic.breakpoints ?? []);
+  const labels = pendingWaves.map((w) => {
+    const mid = w.milestoneIds[0];
+    return `${current.has(mid) ? "[BP] " : "[  ] "}Wave ${w.index + 1} • ${mid}`;
+  });
+  const selected = await ui.select("Toggle wave breakpoint", [
+    ...labels,
+    "Return",
+  ]);
+  if (!selected || !labels.includes(selected)) return;
+  const mid = pendingWaves[labels.indexOf(selected)].milestoneIds[0];
+  if (current.has(mid)) current.delete(mid);
+  else current.add(mid);
+  const reply = await client.workbenchCommand(
+    {
+      kind: "workflow-breakpoints",
+      commandId: randomUUID(),
+      runId: run.id,
+      breakpoints: [...current],
+      ...(epic.controlRevision !== undefined
+        ? { controlRevision: epic.controlRevision }
+        : {}),
+    },
+    ui.signal,
+  );
+  ui.current();
+  if (reply.kind === "error") {
+    ui.notify(`Breakpoint update refused: ${reply.error.code}`);
+  } else {
+    ui.notify(
+      current.has(mid)
+        ? `Breakpoint set before ${mid}.`
+        : `Breakpoint removed from ${mid}.`,
+    );
   }
 }
 
@@ -130,7 +309,22 @@ export async function workflowDetails(
     await ui.show(
       `${run.goal}\n${run.id} • ${run.status} / ${run.stage ? `${run.stage} · ` : ""}${run.phase}\n${run.notice}${epicReport ? `\n\n${epicReport}` : ""}\n${workflowDiagnostics(run)}\n${readableRoleModels(run.roleModels, run.execution?.model ? modelLabel(run.execution.model) : "not recorded", !!run.roleModels?.review)}\nModel changes: ${pretty(run.modelChanges ?? [])}\n${readableDeliveryRun(run)}\nMerged commit: ${run.mergedCommit ?? "none"}\n${hasReviewHistory(run) ? "Automatic Agent review is not human review." : run.quality ? `Quality cleanup: ${pretty(run.quality)}.` : ""} Step summaries are previews; select a step for its retained result.\n${pretty(run.steps)}`,
     );
+    const hasPendingAmendment = Boolean(run.epic?.pendingDraft);
     const hasBreaker = Boolean(run.epic?.activeBreaker);
+    const hasPause = Boolean(run.epic?.activePause);
+    const pauseActionLabel = hasBreaker
+      ? "Resolve circuit breaker"
+      : hasPause
+        ? "Resolve pause / resume"
+        : null;
+    const isRunningV2 =
+      run.status === "running" && run.epic?.schema === "cadence-epic/2";
+    const hasPendingPause = run.epic?.pauseRequest?.mode === "after-wave";
+    const isSettlingPauseNow = run.epic?.pauseRequest?.mode === "now";
+    const canEditBreakpoints =
+      run.epic?.schema === "cadence-epic/2" &&
+      (run.status === "running" || run.status === "paused") &&
+      run.epic.waves.some((w) => w.status === "pending" && w.milestoneIds[0]);
     const hasCheckpoints = Boolean(
       run.epic?.waves.some((w) => w.checkpointRef && w.checkpointCommit),
     );
@@ -138,11 +332,21 @@ export async function workflowDetails(
       (s, i) => `${i + 1}. ${s.kind} • ${s.id} • ${s.status}`,
     );
     const selected = await ui.select(
-      hasBreaker || run.status === "paused"
-        ? "Workflow details • paused (circuit breaker)"
+      hasBreaker || hasPause || run.status === "paused"
+        ? "Workflow details • paused"
         : "Workflow details • readonly",
       [
-        ...(hasBreaker ? ["Resolve circuit breaker"] : []),
+        ...(hasPendingAmendment ? ["Review pending plan amendment"] : []),
+        ...(pauseActionLabel ? [pauseActionLabel] : []),
+        ...(isRunningV2 && !isSettlingPauseNow
+          ? [
+              hasPendingPause
+                ? "Cancel pending pause"
+                : "Pause after current wave",
+              "Pause now",
+            ]
+          : []),
+        ...(canEditBreakpoints ? ["Toggle wave breakpoint"] : []),
         ...(hasCheckpoints ? ["Rollback to wave checkpoint"] : []),
         ...labels,
         ...((run.stepsBefore ?? 0) > 0 ? ["Earlier steps"] : []),
@@ -151,8 +355,28 @@ export async function workflowDetails(
         "Return",
       ],
     );
-    if (selected === "Resolve circuit breaker") {
+    if (selected === "Review pending plan amendment") {
+      await resolveAmendmentAction(client, ui, run);
+      continue;
+    }
+    if (pauseActionLabel && selected === pauseActionLabel) {
       await resolveBreakerAction(client, ui, run);
+      continue;
+    }
+    if (selected === "Pause after current wave") {
+      await pauseWorkflowAction(client, ui, run, "after-wave");
+      continue;
+    }
+    if (selected === "Pause now") {
+      await pauseWorkflowAction(client, ui, run, "now");
+      continue;
+    }
+    if (selected === "Cancel pending pause") {
+      await pauseWorkflowAction(client, ui, run, "cancel-pending");
+      continue;
+    }
+    if (selected === "Toggle wave breakpoint") {
+      await toggleBreakpointAction(client, ui, run);
       continue;
     }
     if (selected === "Rollback to wave checkpoint") {

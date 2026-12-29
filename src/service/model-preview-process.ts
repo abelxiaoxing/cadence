@@ -26,9 +26,8 @@ export type PreviewSource = Omit<ModelPreviewInput, "kind"> & {
   environment: LaunchEnvironment;
 };
 interface Job {
+  /** Settles only on native close or an explicit failure to confirm it. */
   result: Promise<ModelPreview>;
-  /** Native close, or an explicit failure to confirm it; not a slot release. */
-  settlement: Promise<void>;
   stop(): void;
 }
 export class ModelPreviewProcesses {
@@ -81,7 +80,9 @@ export class ModelPreviewProcesses {
   async close(): Promise<void> {
     this.stopping = true;
     this.invalidate();
-    await Promise.all([...this.jobs.values()].map((job) => job.settlement));
+    // Refusals (including an unconfirmed stop) are terminal observations for
+    // one original only. Join every sibling before reporting quarantine.
+    await Promise.allSettled([...this.jobs.values()].map((job) => job.result));
     if (this.poisoned) throw new ContractError("quarantine");
   }
   private launch(
@@ -92,19 +93,12 @@ export class ModelPreviewProcesses {
   ): Job {
     let resolveResult!: (value: ModelPreview) => void,
       rejectResult!: (error: Error) => void;
-    let resolveSettlement!: () => void,
-      rejectSettlement!: (error: Error) => void;
     const result = new Promise<ModelPreview>((resolve, reject) => {
       resolveResult = resolve;
       rejectResult = reject;
     });
-    const settlement = new Promise<void>((resolve, reject) => {
-      resolveSettlement = resolve;
-      rejectSettlement = reject;
-    });
     // A readonly HTTP subscriber may leave before the original closes.
     void result.catch(() => {});
-    void settlement.catch(() => {});
     const child = spawn(
       process.execPath,
       [fileURLToPath(this.options.worker)],
@@ -159,7 +153,6 @@ export class ModelPreviewProcesses {
         this.poisoned = true;
         const error = new ContractError("quarantine");
         rejectResult(error);
-        rejectSettlement(error);
         // Keep this original charged and its ledger identity until actual close.
         this.options.unconfirmed();
       }, LIMITS.unconfirmedStopMs);
@@ -183,7 +176,6 @@ export class ModelPreviewProcesses {
       clearTimeout(unknownTimer);
       this.jobs.delete(key);
       if (pid) this.options.closed(pid);
-      resolveSettlement();
       if (failed || code !== 0 || nativeSignal) {
         rejectResult(failed ?? new ContractError("unavailable"));
         return;
@@ -215,6 +207,6 @@ export class ModelPreviewProcesses {
       stop();
     }
     child.stdin?.end(body);
-    return { result, settlement, stop: () => stop() };
+    return { result, stop: () => stop() };
   }
 }

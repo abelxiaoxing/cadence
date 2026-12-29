@@ -8,6 +8,7 @@ import {
   type AcceptanceSpec,
   type CircuitBreakerReason,
   decodeSpecDispute,
+  isEpicLedgerV2,
   projectEpicLedger,
   type SPEC_DISPUTE_VERDICTS,
   type SpecDispute,
@@ -21,9 +22,16 @@ import {
 } from "../workflow-acceptance.ts";
 import { gitRun } from "../workflow-git.ts";
 import type { AssignmentReportDispute } from "../workflow-report.ts";
+import { projectStoreEpic, saveWaveDetail } from "./epic-store.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, literal, settledExit, WorkflowFailure } from "./types.ts";
+import {
+  isDispatchAborted,
+  type Live,
+  literal,
+  settledExit,
+  WorkflowFailure,
+} from "./types.ts";
 import { normalizeScopePath } from "./write-scope-guard.ts";
 
 export interface OutputAssertionResult {
@@ -137,7 +145,7 @@ export function runnerCommandExecutor(
       },
       Array.isArray(command) ? command : undefined,
     );
-    if (!settledExit(result) || result.signal || live.abort.signal.aborted)
+    if (!settledExit(result) || result.signal || isDispatchAborted(live))
       runner.success(result, step);
     return {
       exitCode: result.exitCode,
@@ -854,18 +862,36 @@ export async function handleSpecDispute(params: {
     });
   }
   if (live?.epic) {
-    const wave = live.epic.waves[live.epic.currentWave];
-    const entry = wave?.tasks.find((t) => t.id === taskId);
-    if (entry) {
-      entry.specDispute = resolved;
-      entry.evidence = [
-        ...entry.evidence,
-        `spec-dispute:${resolved.id}:${resolved.resolution?.verdict}`,
-      ].slice(-64);
+    if (isEpicLedgerV2(live.epic)) {
+      if (live.waveDetail) {
+        const entry = live.waveDetail.tasks.find((t) => t.id === taskId);
+        if (entry) {
+          entry.specDispute = resolved;
+          entry.evidence = [
+            ...entry.evidence,
+            `spec-dispute:${resolved.id}:${resolved.resolution?.verdict}`,
+          ].slice(-64);
+        }
+        if (store) {
+          saveWaveDetail(store, live.run.id, live.waveDetail, live);
+          live.run.epic = projectStoreEpic(store, live.epic, { live });
+        }
+      }
+      store?.save(live);
+    } else {
+      const wave = live.epic.waves[live.epic.currentWave];
+      const entry = wave?.tasks.find((t) => t.id === taskId);
+      if (entry) {
+        entry.specDispute = resolved;
+        entry.evidence = [
+          ...entry.evidence,
+          `spec-dispute:${resolved.id}:${resolved.resolution?.verdict}`,
+        ].slice(-64);
+      }
+      live.epic.updatedAt = Date.now();
+      live.run.epic = projectEpicLedger(live.epic);
+      store?.save(live);
     }
-    live.epic.updatedAt = Date.now();
-    live.run.epic = projectEpicLedger(live.epic);
-    store?.save(live);
   }
   if (runner && live) {
     runner.checkpoint(

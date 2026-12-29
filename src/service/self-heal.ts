@@ -28,8 +28,11 @@ import {
 } from "./contracts/core.ts";
 import {
   decodeEpicLedger,
+  decodeWaveDetailV2,
   type EpicLedger,
   epicCheckpointRef,
+  hashMilestoneKey,
+  isEpicLedgerV2,
 } from "./contracts/epic.ts";
 import { decodeWorkflowRun, type WorkflowRun } from "./contracts/workflow.ts";
 import {
@@ -3349,8 +3352,12 @@ function analyzeWaveWorktrees(
           run?.status === "paused" ||
           (run && run.phase !== "finished") ||
           epic.status === "blocked" ||
+          epic.status === "paused" ||
           epic.waves.some(
-            (w) => ACTIVE_WAVE_STATES.has(w.status) || w.status === "blocked",
+            (w) =>
+              ACTIVE_WAVE_STATES.has(w.status) ||
+              w.status === "blocked" ||
+              w.status === "paused",
           )),
     );
 
@@ -3417,15 +3424,57 @@ function analyzeWaveWorktrees(
       }
     }
     if (epic && !isUserRetained) {
-      for (const wave of epic.waves) {
-        for (const task of wave.tasks) {
-          if (task.worktreePath) {
-            recordRunPath(
-              task.worktreePath,
-              true,
-              false,
-              `abandoned epic wave ${wave.index} task worktree (${task.id})`,
+      const wfRoot = join(p.service, "workflows-v1");
+      if (isEpicLedgerV2(epic)) {
+        for (const wave of epic.waves) {
+          let tasks: { id: string; worktreePath?: string }[] = [];
+          try {
+            const detailSnap = c.files.read(
+              join(
+                wfRoot,
+                "runs",
+                runId,
+                "waves",
+                `${hashMilestoneKey(wave.milestoneId)}.json`,
+              ),
+              WAVE_RECORD_BYTES,
             );
+            if (detailSnap) {
+              const detail = decodeWaveDetailV2(
+                parseWireJson(
+                  detailSnap.bytes.toString("utf8"),
+                  WAVE_RECORD_BYTES,
+                ),
+              );
+              if (detail.milestoneId === wave.milestoneId) {
+                tasks = detail.tasks;
+              }
+            }
+          } catch {
+            tasks = [];
+          }
+          for (const task of tasks) {
+            if (task.worktreePath) {
+              recordRunPath(
+                task.worktreePath,
+                true,
+                false,
+                `abandoned epic wave ${wave.index} task worktree (${task.id})`,
+              );
+            }
+          }
+        }
+      } else {
+        for (const wave of epic.waves) {
+          for (const task of wave.tasks) {
+            if (task.worktreePath) {
+              recordRunPath(
+                task.worktreePath,
+                true,
+                false,
+                `abandoned epic wave ${wave.index} task worktree (${task.id})`,
+              );
+            }
           }
         }
       }

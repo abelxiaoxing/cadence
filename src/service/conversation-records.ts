@@ -956,7 +956,7 @@ export class ConversationRecords {
       ),
       leaf: s.leaf,
       status,
-      updatedAt: Math.max(Math.trunc(listed.mtimeMs), live?.accepted.at ?? 0),
+      updatedAt: Math.max(listed.mtimeMs, live?.accepted.at ?? 0),
       origin: s.webui ? "webui" : "terminal",
       ...(live
         ? {
@@ -985,9 +985,8 @@ export class ConversationRecords {
     if (after) {
       start = listed.findIndex(
         (l) =>
-          Math.trunc(l.mtimeMs) < after.updatedAt ||
-          (Math.trunc(l.mtimeMs) === after.updatedAt &&
-            l.summary.id > after.id),
+          l.mtimeMs < after.updatedAt ||
+          (l.mtimeMs === after.updatedAt && l.summary.id > after.id),
       );
       if (start < 0) start = listed.length;
     }
@@ -1009,7 +1008,7 @@ export class ConversationRecords {
       entries,
       next:
         last && start + PAGE < listed.length
-          ? { id: last.summary.id, updatedAt: Math.trunc(last.mtimeMs) }
+          ? { id: last.summary.id, updatedAt: last.mtimeMs }
           : null,
     };
   }

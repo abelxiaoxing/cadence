@@ -26,6 +26,7 @@ import {
   parseWireJson,
   text,
 } from "../contracts/core.ts";
+import { isEpicLedgerV2 } from "../contracts/epic.ts";
 import type { ChoiceVersion } from "../contracts/models.ts";
 import { modelLabel } from "../contracts/models.ts";
 import { type ChatTurn, toolTarget } from "../contracts/workbench.ts";
@@ -84,11 +85,13 @@ import type { WorkflowStore } from "./store.ts";
 import { TranscriptWriter } from "./transcript.ts";
 import {
   describeError,
+  dispatchSignal,
   EVIDENCE_BYTES,
   type ExecutableCheck,
   FINAL_UNAVAILABLE,
   type GitStepBody,
   IMPLEMENTATION_REPORT,
+  isDispatchAborted,
   type Live,
   literal,
   MAX_STEPS,
@@ -247,9 +250,17 @@ export class WorkflowRunner {
         : live.epic && live.epic.currentWave < live.epic.waves.length
           ? live.epic.currentWave
           : undefined;
+    const v2Wave =
+      waveIndex !== undefined && live.epic && isEpicLedgerV2(live.epic)
+        ? live.epic.waves[waveIndex]
+        : undefined;
     const s: WorkflowStep = {
       id: `${clipUnits(id, STEP_UNITS)}-${randomUUID()}`,
       ...(waveIndex !== undefined ? { waveIndex } : {}),
+      ...(v2Wave ? { milestoneId: v2Wave.milestoneId } : {}),
+      ...(v2Wave && v2Wave.attemptNo > 0
+        ? { attemptNo: v2Wave.attemptNo }
+        : {}),
       ...(childRunId ? { childRunId } : {}),
       ...(model ? { model } : {}),
       kind,
@@ -297,7 +308,7 @@ export class WorkflowRunner {
     s.status =
       this.store.o.owner.state === "quarantined"
         ? "unknown"
-        : live.abort.signal.aborted
+        : isDispatchAborted(live)
           ? "canceled"
           : "failed";
     s.text = diagnosticText(
@@ -459,7 +470,10 @@ export class WorkflowRunner {
       op = randomUUID();
     const plan = live.proposal?.plan;
     const resolution =
-      live.epic?.waves[live.epic.currentWave]?.breaker?.resolution;
+      live.resumeNote ??
+      (live.epic && !isEpicLedgerV2(live.epic)
+        ? live.epic.waves[live.epic.currentWave]?.breaker?.resolution
+        : undefined);
     if (
       resolution?.note &&
       (kind === "planning" || kind === "implementation")
@@ -561,7 +575,7 @@ export class WorkflowRunner {
       operationId: op,
       epoch: live.run.epoch,
 
-      signal: live.abort.signal,
+      signal: dispatchSignal(live),
       current,
       journal: {
         preparation: (v) => {
@@ -679,7 +693,7 @@ export class WorkflowRunner {
         }
       };
       const running = Promise.resolve().then(() =>
-        launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
+        launchWorkflowWorker(prepared.prepared, runCwd, dispatchSignal(live), {
           ownerSecrets: this.store.secrets(),
           initial,
           agentDir: this.store.o.models.agentDirectory,
@@ -808,12 +822,17 @@ export class WorkflowRunner {
                 const delta = event.usage.costUsd;
                 costUsd += delta;
                 if (live.epic) {
-                  live.epic.spentBudgetUsd = Math.min(
-                    100_000,
-                    Number(
+                  if (isEpicLedgerV2(live.epic)) {
+                    // Buffer per-message cost ticks in memory and flush monotonically
+                    // into epic.json via mutateEpic at wave boundaries (zero extra fsyncs).
+                    live.pendingCostUsd = Number(
+                      ((live.pendingCostUsd ?? 0) + delta).toFixed(6),
+                    );
+                  } else {
+                    live.epic.spentBudgetUsd = Number(
                       ((live.epic.spentBudgetUsd ?? 0) + delta).toFixed(6),
-                    ),
-                  );
+                    );
+                  }
                 }
               }
             }
@@ -1021,6 +1040,7 @@ export class WorkflowRunner {
     operation: { check: WorkflowCheck; argv?: string[] } | { git: string[] },
     options: {
       uninterruptible?: boolean;
+      protectedSettlement?: boolean;
       temporary?: TemporaryEnvironment;
       onGroupSettled?: (settled: boolean) => void;
       onLifecycle?: ProcessSpec["onLifecycle"];
@@ -1034,11 +1054,15 @@ export class WorkflowRunner {
       cwdRelative?: string;
     } = {},
   ): Promise<RunResult> {
-    // Once inside an uninterruptible landing/write-back critical section,
-    // cancellation, orderly stopping or transient disk dips must not strand
-    // the user's checkout or leave a started ref move half-finished; only
-    // quarantine or lost ownership gates it.
-    if (options.uninterruptible) this.store.current(true);
+    // Once inside an uninterruptible landing/write-back or protected
+    // post-move settlement section, cancellation, pause-now, orderly stopping
+    // or transient disk dips must not strand the user's checkout or leave a
+    // started ref move/checkpoint half-finished; only quarantine or lost
+    // ownership gates it.
+    const unint = Boolean(
+      options.uninterruptible || options.protectedSettlement,
+    );
+    if (unint) this.store.assertOwnerForSettlement(live);
     else this.store.assertRunning(live);
     const shell = "check" in operation;
     if (cwd !== this.store.cwd && !options.landing) {
@@ -1116,11 +1140,10 @@ export class WorkflowRunner {
             },
         retainOutput: true,
         stopTarget: id,
-        // An uninterruptible operation is never tied to the run's cancellation.
-        signal: options.uninterruptible
-          ? new AbortController().signal
-          : live.abort.signal,
-        uninterruptible: options.uninterruptible,
+        // An uninterruptible or protected-settlement operation is never tied to
+        // pause-now or terminal cancellation.
+        signal: unint ? new AbortController().signal : dispatchSignal(live),
+        uninterruptible: unint,
         timeoutMs: shell ? operation.check.timeoutMs : undefined,
         secrets: [...this.store.secrets()],
         maySignal: () => {
@@ -1147,7 +1170,7 @@ export class WorkflowRunner {
     try {
       this.store.o.owner.trackCheck(
         tracked,
-        options.uninterruptible
+        unint
           ? undefined
           : () =>
               live.abort.abort({
@@ -1155,7 +1178,7 @@ export class WorkflowRunner {
                 reason: "stop",
                 target: live.run.id,
               }),
-        Boolean(options.uninterruptible),
+        unint,
       );
     } catch (error) {
       cancelUnadmitted();
@@ -1225,7 +1248,7 @@ export class WorkflowRunner {
           : undefined;
       const rawResult = await this.hostCapacity.run(
         cost,
-        live.abort.signal,
+        dispatchSignal(live),
         () => {
           if (step.text) {
             step.text = "";
@@ -1298,7 +1321,7 @@ export class WorkflowRunner {
       let invalidBatch: string | undefined;
       if (
         settledExit(result) &&
-        !live.abort.signal.aborted &&
+        !isDispatchAborted(live) &&
         !result.signal &&
         result.exitCode !== null &&
         ![126, 127, 9009].includes(result.exitCode)
@@ -1381,7 +1404,7 @@ export class WorkflowRunner {
       !result.closed ||
       result.outcome === "unknown" ||
       result.outcome === "canceled" ||
-      live.abort.signal.aborted
+      isDispatchAborted(live)
     )
       this.success(result, step);
     if (result.outcome !== "completed" || result.exitCode !== 0)
@@ -1392,12 +1415,19 @@ export class WorkflowRunner {
   }
 
   /** Serialize the predicate and the Git operation it admits together, without inventing a Git step for a declined operation. */
-  withGitLease<T>(live: Live, operation: () => Promise<T>): Promise<T> {
+  withGitLease<T>(
+    live: Live,
+    operation: () => Promise<T>,
+    options?: { protectedSettlement?: boolean },
+  ): Promise<T> {
     const delivery = live.delivery;
+    const signal = options?.protectedSettlement
+      ? new AbortController().signal
+      : dispatchSignal(live);
     return delivery
       ? delivery.resources.mutate(
           delivery.view.binding.target.repository,
-          live.abort.signal,
+          signal,
           operation,
           () =>
             this.store.o.owner.state === "idle" ||
@@ -1409,21 +1439,40 @@ export class WorkflowRunner {
   /** Visible Git step; several commands of one logical operation share it.
    * The repository lease is held across the whole step, or, for an operation
    * that runs build commands of its own in between (`interleaved`), around
-   * each Git command only. */
+   * each Git command only. When `protectedSettlement` is true, post-branch-move
+   * checkpoints and cleanup cannot be aborted by `pause-now` or terminal Cancel. */
   async gitStep<T>(
     live: Live,
     cwd: string,
     title: string,
     body: GitStepBody<T>,
-    interleaved = false,
+    interleavedOrOptions:
+      | boolean
+      | { interleaved?: boolean; protectedSettlement?: boolean } = false,
   ): Promise<T> {
+    const interleaved =
+      typeof interleavedOrOptions === "boolean"
+        ? interleavedOrOptions
+        : Boolean(interleavedOrOptions.interleaved);
+    const protectedSettlement =
+      typeof interleavedOrOptions === "boolean"
+        ? false
+        : Boolean(interleavedOrOptions.protectedSettlement);
     const delivery = live.delivery;
     const leased = <R>(operation: () => Promise<R>): Promise<R> =>
-      this.withGitLease(live, operation);
+      this.withGitLease(live, operation, { protectedSettlement });
     const operation = (each?: typeof leased) => {
-      this.store.assertRunning(live);
+      if (protectedSettlement) this.store.assertOwnerForSettlement(live);
+      else this.store.assertRunning(live);
       if (cwd !== this.store.cwd) delivery?.assertWorkspace(cwd);
-      return this.recordGitStep(live, cwd, title, body, each);
+      return this.recordGitStep(
+        live,
+        cwd,
+        title,
+        body,
+        each,
+        protectedSettlement,
+      );
     };
     return interleaved ? operation(leased) : leased(() => operation());
   }
@@ -1435,6 +1484,7 @@ export class WorkflowRunner {
     body: GitStepBody<T>,
     each: <R>(operation: () => Promise<R>) => Promise<R> = (operation) =>
       operation(),
+    protectedSettlement = false,
   ): Promise<T> {
     const step = this.step(live, title, "git");
     const lines: string[] = [];
@@ -1446,7 +1496,15 @@ export class WorkflowRunner {
         index?: string,
       ) => {
         const result = await each(() =>
-          this.run(live, cwd, { git: args }, { index }),
+          this.run(
+            live,
+            cwd,
+            { git: args },
+            {
+              index,
+              ...(protectedSettlement ? { protectedSettlement: true } : {}),
+            },
+          ),
         );
         last = result;
         lines.push(
@@ -1936,7 +1994,7 @@ export class WorkflowRunner {
     const permit = await this.store.o.gate.acquire(
       this.store.cwd,
       live.run.id,
-      live.abort.signal,
+      dispatchSignal(live),
     );
     live.barrier = permit;
     permit.assertHeld();

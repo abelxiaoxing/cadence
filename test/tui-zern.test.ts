@@ -15,6 +15,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadThemeFromPath } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import { validateThemeJson } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme-schema.js";
+import { labeledRule } from "../src/agent-browser/labeled-rule.ts";
 import { SessionNavigator } from "../src/agent-browser/session-navigator.ts";
 import { cadenceBrowserSource } from "../src/agent-browser/source.ts";
 import {
@@ -292,7 +293,82 @@ describe("aboveEditor multi-column command deck", () => {
   });
 });
 
+it("fits a painted rule even when the lead and trailer cannot fit", () => {
+  const paint = (text: string) => `\x1b[34m${text}\x1b[0m`;
+  for (const width of [-1, 0, 1, 2, 3, 4, 5, 6, 8, 12]) {
+    const rule = labeledRule(width, paint, ["任务"], ["状态"]);
+    if (width <= 0) expect(rule).toBe("");
+    else expect(visibleWidth(rule)).toBe(width);
+  }
+});
+
 describe("cadence-mode SessionNavigator", () => {
+  it("keeps a middle active tab clickable as controls and wide labels stop fitting", () => {
+    const store = new SubagentStore(() => 1000);
+    store.apply(E.start, { id: "a", label: "First" });
+    store.apply(E.start, { id: "main", label: "界面分析器" });
+    store.apply(E.stats, { id: "main", toolCount: 12345 });
+    store.apply(E.start, { id: "c", label: "Last" });
+    const tui = {
+      terminal: { rows: 24, columns: 100 },
+      requestRender: vi.fn(),
+    };
+    const viewed = vi.fn();
+    const done = vi.fn();
+    const nav = new SessionNavigator(
+      tui as unknown as TUI,
+      mockCadenceTheme as never,
+      new KeybindingsManager(TUI_KEYBINDINGS),
+      cadenceBrowserSource(store, viewed, () => 12_000),
+      "/work",
+      new Map(),
+      done,
+    );
+    try {
+      nav.handleInput("\t");
+      const exact = visibleWidth("[ ◀ Main ] 👁 界面分析器");
+      for (const width of [100, exact, 18, 12, 10, 6, 5, 3, 2, 1]) {
+        const lines = nav.render(width);
+        for (const line of lines)
+          expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+        const y = width < 6 ? 0 : lines.length - 2;
+        const bar = stripTerminalSequences(lines[y]);
+        if (width >= 2) expect(bar).toContain("界");
+        if (width === exact) expect(bar).toContain("Main");
+        const x =
+          width === 1 ? 0 : visibleWidth(bar.slice(0, bar.indexOf("界"))) + 1;
+        viewed.mockClear();
+        expect(
+          nav.handleMouse({
+            type: "click",
+            button: "left",
+            x,
+            y,
+            width,
+            height: lines.length,
+          } as never),
+        ).toEqual({ handled: true });
+        expect(viewed).toHaveBeenLastCalledWith("main");
+        expect(done).not.toHaveBeenCalled();
+      }
+      expect(nav.render(0)).toEqual([]);
+      expect(
+        nav.handleMouse({ type: "click", button: "left", x: 0, y: 0 } as never),
+      ).toBeUndefined();
+      for (const rows of [1, 2, 3, 4]) {
+        tui.terminal.rows = rows;
+        const lines = nav.render(80);
+        expect(lines.length).toBeLessThanOrEqual(
+          Math.max(1, Math.floor(rows * 0.7)),
+        );
+        expect(plain(lines)).toContain("Working");
+        if (rows >= 3) expect(plain(lines)).toContain("界面分析器");
+      }
+    } finally {
+      nav.dispose();
+    }
+  });
+
   it("opens directly into transcript with bottom tab bar, switches tabs via arrows/Tab/mouse, and exits on Esc or Main click", () => {
     const store = new SubagentStore(() => 1000);
     store.apply(E.start, { id: "a", label: "Worker A", kind: "Research" });
@@ -548,6 +624,30 @@ describe("Zern self-rendered tool renderers", () => {
       .render(100);
     expect(collapsedResult).toEqual([]);
   });
+
+  it.each([
+    [59_499, "59s"],
+    [59_500, "1m0s"],
+    [119_499, "1m59s"],
+    [119_500, "2m0s"],
+  ] as const)(
+    "carries rounded tool durations at %i ms",
+    (durationMs, label) => {
+      const renderer = resolveCadenceToolRenderer(
+        "bash",
+        true,
+        () => undefined,
+      );
+      const lines = renderer
+        ?.renderCall?.(
+          { command: "build" },
+          mockCadenceTheme as never,
+          baseContext({ durationMs }),
+        )
+        .render(80);
+      expect(plain(lines ?? [])).toContain(`│ $ build  ${label}`);
+    },
+  );
 
   it("renders bash with semantic rail, duration and exit code", () => {
     const r = resolveCadenceToolRenderer("bash", true, () => undefined);

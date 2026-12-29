@@ -223,6 +223,13 @@ export function createUserFilesClient(
       postJson("copy", { cwd, src, destDir, move }),
     remove: (cwd, path) => postJson("delete", { cwd, path }),
     async upload(cwd, dir, file, onProgress, signal) {
+      const reportProgress = (percent: number) => {
+        try {
+          onProgress?.(percent);
+        } catch {
+          // A display callback cannot change the server's upload result.
+        }
+      };
       const csrf = await resolveCsrf();
       const qs = new URLSearchParams({ cwd, dir, name: file.name });
       const url = `/workbench/v1/files/upload?${qs.toString()}`;
@@ -239,7 +246,7 @@ export function createUserFilesClient(
           signal,
         });
         if (response.status === 403) cachedMeta = null;
-        onProgress?.(100);
+        reportProgress(100);
         return parseReply(response);
       }
       return new Promise((resolveUpload, rejectUpload) => {
@@ -256,7 +263,7 @@ export function createUserFilesClient(
         xhr.setRequestHeader("X-Cadence-CSRF", csrf);
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0)
-            onProgress?.(
+            reportProgress(
               Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
             );
         };
@@ -270,7 +277,7 @@ export function createUserFilesClient(
               parsed?.kind === "ok" &&
               parsed.value
             ) {
-              onProgress?.(100);
+              reportProgress(100);
               resolveUpload(parsed.value);
               return;
             }
@@ -496,8 +503,11 @@ export function buildSearchTree(
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024)
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+  // At one decimal place the last half-tenth rounds into the next unit.
+  const carry = 1024 - 0.05;
+  const kib = bytes / 1024;
+  if (kib < carry) return `${kib.toFixed(1)} KiB`;
+  const mib = kib / 1024;
+  if (mib < carry) return `${mib.toFixed(1)} MiB`;
+  return `${(mib / 1024).toFixed(2)} GiB`;
 }

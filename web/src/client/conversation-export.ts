@@ -379,8 +379,11 @@ export function triggerMarkdownDownload(title: string, markdown: string): void {
     link.href = url;
     link.download = `${safeName}.md`;
     document.body.appendChild(link);
-    link.click();
-    link.remove();
+    try {
+      link.click();
+    } finally {
+      link.remove();
+    }
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }

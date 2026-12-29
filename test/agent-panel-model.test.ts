@@ -54,7 +54,7 @@ describe("subagent store", () => {
     expect(changed).toHaveBeenCalledTimes(5);
   });
 
-  it("ignores malformed, unknown, duplicate and post-end events", () => {
+  it("ignores malformed, unknown, duplicate and post-end activity events", () => {
     const { s } = store();
     const changed = vi.fn();
     s.subscribe(changed);
@@ -75,6 +75,41 @@ describe("subagent store", () => {
     expect(s.apply(E.stats, { id: "a", tokensIn: 7 })).toBe(true);
     expect(s.get("a")).toMatchObject({ label: "first", status: "done" });
     expect(changed).toHaveBeenCalledTimes(3);
+  });
+
+  it("retains late output and usage without reopening a settled agent", () => {
+    const { s, at } = store();
+    s.apply(E.start, { id: "a" });
+    at(2000);
+    s.apply(E.end, { id: "a", status: "error", error: "failed" });
+    at(3000);
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: "final" }],
+    };
+    expect(s.apply(E.message, { id: "a", message })).toBe(true);
+    expect(s.apply(E.stats, { id: "a", tokensIn: 123, tokensOut: 45 })).toBe(
+      true,
+    );
+    expect(s.apply(E.end, { id: "a", status: "done" })).toBe(false);
+    expect(s.get("a")).toMatchObject({
+      messages: [message],
+      revision: 1,
+      tokensIn: 123,
+      tokensOut: 45,
+      status: "error",
+      endedAt: 2000,
+      error: "failed",
+      streaming: false,
+    });
+    s.apply(E.message, {
+      id: "a",
+      message: { role: "toolResult" },
+      streaming: true,
+    });
+    expect(s.get("a")?.streaming).toBe(false);
+    expect(s.settled()).toBe(true);
+    expect(s.running()).toBe(0);
   });
 
   it("strips terminal controls from one-line fields", () => {

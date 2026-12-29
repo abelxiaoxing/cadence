@@ -25,7 +25,7 @@ import {
   sep,
   win32,
 } from "node:path";
-import { ContractError } from "../service-contract.ts";
+import { ContractError, parseWireJson } from "../service-contract.ts";
 import { effectiveWorkspace } from "../workspace.ts";
 
 import type { ServiceMutationRequest } from "./owner-control.ts";
@@ -476,10 +476,10 @@ export function unitEnvironment(text: string): [string, string][] {
   const out: [string, string][] = [];
   for (const line of text.split("\n")) {
     if (!line.startsWith("Environment=")) continue;
-    const value: unknown = JSON.parse(line.slice("Environment=".length));
-    if (typeof value !== "string" || value.indexOf("=") < 1)
-      throw new ContractError("invalid");
-    const at = value.indexOf("=");
+    const value = parseWireJson(line.slice("Environment=".length));
+    if (typeof value !== "string") throw new ContractError("invalid");
+    const at = checked(value).indexOf("=");
+    if (at < 1) throw new ContractError("invalid");
     out.push([value.slice(0, at), value.slice(at + 1).replaceAll("%%", "%")]);
   }
   return out;

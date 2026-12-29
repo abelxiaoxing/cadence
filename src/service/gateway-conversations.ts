@@ -52,6 +52,9 @@ function retainedRead(request: WorkbenchRead): boolean {
     "workflow",
     "workflow-detail",
     "workflow-agreement",
+    "workflow-wave",
+    "workflow-revisions",
+    "workflow-amendment",
     "workflow-transcript",
     "workflow-history",
     "files",
@@ -270,7 +273,24 @@ export class GatewayConversations {
         );
         break;
       case "workflow-agreement":
-        result = view.workflows.agreement(request.id);
+        result = view.workflows.agreement(
+          request.id,
+          request.revision,
+          request.page,
+        );
+        break;
+      case "workflow-wave":
+        result = view.workflows.wave(request.id, request.milestoneId);
+        break;
+      case "workflow-revisions":
+        result = view.workflows.revisions(
+          request.id,
+          request.page,
+          request.pageSize,
+        );
+        break;
+      case "workflow-amendment":
+        result = view.workflows.amendment(request.id);
         break;
       case "workflow-transcript":
         result = view.workflows.transcript(

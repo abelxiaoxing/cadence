@@ -1,7 +1,11 @@
 /** One readonly planning worker lifetime. Only failed submissions spend a correction;
  * source inspection and SDK model-request retries are not planning attempts. */
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import type { EpicLedger, GoalContract } from "./service/contracts/epic.ts";
+import {
+  type EpicLedger,
+  type GoalContract,
+  isEpicLedgerV2,
+} from "./service/contracts/epic.ts";
 import type { WorkflowPlan } from "./service/contracts/workflow.ts";
 import { diagnosticText } from "./verification-diagnostics.ts";
 
@@ -25,9 +29,22 @@ export interface WaveRoutePromptInput {
  * Red-Green / protectedTestPaths instructions. */
 export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
   const { plan, reserved, head, branch, epic } = input;
-  const contract = input.contract ?? epic?.contract ?? plan.contract;
+  const contract =
+    input.contract ??
+    (epic && !isEpicLedgerV2(epic) ? epic.contract : undefined) ??
+    plan.contract;
   const active = epic?.waves[epic.currentWave];
   const previous = epic?.waves[epic.currentWave - 1];
+  const activeMilestones = active
+    ? "milestoneIds" in active
+      ? active.milestoneIds
+      : [active.milestoneId]
+    : undefined;
+  const completedWaves = epic
+    ? epic.waves
+        .filter((w) => w.status === "merged" || w.status === "done")
+        .map((w) => w.index)
+    : [];
   const lines = [
     "Submit only this wave's DAG. Use one task when appropriate. Each task needs id (lowercase, digits and hyphens), title, instructions and writes. Include tests, fixtures and docs. Use after for dependencies.",
     "writes defines the allowed scope. Use checkout-relative files or directories, forward slashes, no trailing slash. Omit .cadence/ and reserved outputs. protectedTestPaths locks existing tests globally or per task (literal paths, max 64). Protect new tests only in downstream tasks.",
@@ -51,7 +68,8 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
       epicId: epic.epicId,
       targetBranch: epic.targetBranch,
       currentWave: epic.currentWave,
-      activeMilestones: active?.milestoneIds,
+      totalWaves: epic.waves.length,
+      activeMilestones,
       previousWave:
         previous?.checkpointCommit &&
         (previous.status === "done" || previous.status === "merged")
@@ -61,13 +79,15 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
               changedFiles: input.previousFiles,
             }
           : undefined,
-      completedWaves: epic.waves
-        .filter((w) => w.status === "merged" || w.status === "done")
-        .map((w) => w.index),
+      completedWaveCount: completedWaves.length,
+      completedWaves:
+        completedWaves.length <= 16
+          ? completedWaves
+          : completedWaves.slice(-16),
     },
     goalContract: contract && {
-      milestones: active
-        ? contract.milestones.filter((m) => active.milestoneIds.includes(m.id))
+      milestones: activeMilestones?.length
+        ? contract.milestones.filter((m) => activeMilestones.includes(m.id))
         : contract.milestones,
       goal: contract.goal,
       contractDigest: contract.contractDigest,

@@ -46,6 +46,7 @@
   "package/src/cadence-mode.ts",
   "package/src/cadence-preferences.ts",
   "package/src/cadence-service.mjs",
+  "package/src/compact-duration.ts",
   "package/src/conversation-identity.ts",
   "package/src/coordinator-context.ts",
   "package/src/coordinator-deliver-normalize.ts",

@@ -37,10 +37,14 @@ import {
   newDesign,
   reviseDesign,
 } from "../src/service/contracts/design.ts";
-import type { CadenceConversation } from "../src/service/contracts/workbench.ts";
+import type {
+  CadenceConversation,
+  WorkbenchRead,
+} from "../src/service/contracts/workbench.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { createControlFixture } from "./helpers/conversation-control.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
+import { deferred } from "./helpers/service-http-fixture.ts";
 import { designPlan, plan } from "./helpers/workflow-plan.ts";
 
 const injected = vi.hoisted(() => ({
@@ -905,10 +909,41 @@ it("cadence_cancel dialog defaults to safe choice and requires settled typed Ent
     "not requested",
   );
   expect(h.effects).toEqual(["deliver"]);
-  // Settled typed Enter cancels cleanly.
+  // Settled typed Enter cancels only the execution that was reviewed.
+  const executionId = randomUUID();
+  Object.assign(h.run, {
+    epic: {
+      schema: "cadence-epic/2",
+      epicId: h.run.id,
+      status: "active",
+      activeExecutionId: executionId,
+      currentWave: 0,
+      totalWaves: 1,
+      milestones: [
+        { id: "m1", title: "First", acceptance: "One file", status: "active" },
+      ],
+      waves: [
+        {
+          index: 0,
+          status: "planning",
+          milestoneIds: ["m1"],
+          tasks: [],
+          retries: 0,
+          baseCommit: "a".repeat(40),
+          checkpointCommit: null,
+          checkpointRef: null,
+        },
+      ],
+    },
+  });
   typedChoice(h, "Request cancellation");
   await h.call("cadence_cancel");
   expect(h.effects).toEqual(["deliver", "cancel"]);
+  expect(injected.client.workbenchCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      request: { action: "cancel", runId: h.run.id, executionId },
+    }),
+  );
   await h.emit("session_shutdown");
 });
 
@@ -1017,6 +1052,160 @@ it("a result finishing while Pi is busy is appended only once Pi settles", async
   await h.emit("session_shutdown");
 });
 
+it.each(["paused", "rejected", "restored", "unavailable", "forbidden"])(
+  "a replaced watch ignores a late %s read and cannot unlock its successor on the same run",
+  async (outcome) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = host();
+    await h.start();
+    await h.call("cadence_research", { goal: "g", questions: ["q"] });
+    h.run.status = "running";
+    h.run.phase = "implementing";
+    h.run.goal = "current execution";
+    await h.call("cadence_status");
+    const read = injected.client.workbenchRead;
+    const stale = deferred(),
+      current = deferred();
+    read.mockImplementationOnce(async () => {
+      await stale.promise;
+      if (outcome === "rejected" || outcome === "restored")
+        throw new Error("old owner lost");
+      if (outcome !== "paused") return refusal(outcome, "none");
+      return ok({
+        kind: "workflow",
+        response: {
+          type: "run",
+          run: { ...h.run, status: "paused", goal: "retired execution" },
+        },
+      });
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    // A branch restore also changes the session generation. The other cases
+    // replace only the watch, preserving both the run and the generation.
+    if (outcome === "restored") await h.emit("session_tree");
+    await h.call("cadence_status");
+    read.mockClear().mockImplementationOnce(async () => {
+      await current.promise;
+      return ok({
+        kind: "workflow",
+        response: { type: "run", run: { ...h.run } },
+      });
+    });
+    h.ctx.ui.setStatus.mockClear();
+    const attaches = injected.attaches;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      kind: "workflow",
+      id: h.run.id,
+    });
+    stale.resolve();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(h.ctx.ui.setStatus).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(
+      h.notices.filter((notice) => notice.startsWith("Cadence workflow")),
+    ).toEqual([]);
+    const [context] = await h.emit("before_agent_start", { systemPrompt: "" });
+    expect(context.message.content).toContain("current execution");
+    expect(context.message.content).not.toContain("retired execution");
+    current.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.ctx.ui.setStatus).toHaveBeenLastCalledWith(
+      "cadence",
+      "Cadence • implementing",
+    );
+    h.run.status = "completed";
+    h.busy(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(injected.attaches).toBe(attaches);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(
+      h.notices.filter((notice) => notice.startsWith("Cadence workflow")),
+    ).toEqual(["Cadence workflow completed: current execution"]);
+    h.busy(false);
+    await h.emit("agent_settled");
+    await h.emit("agent_settled");
+    expect(
+      h.messages.filter(
+        (message) => message.customType === "cadence-workflow-result",
+      ),
+    ).toHaveLength(1);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("an old session restore cannot replace a live watch or duplicate a settlement on another restore", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const h = host();
+  await h.start();
+  await h.call("cadence_research", { goal: "g", questions: ["q"] });
+  vi.spyOn(ServiceCoordination.prototype, "inspect").mockReturnValue({
+    status: "unavailable",
+    epoch: injected.epoch,
+  });
+  const entered = deferred(),
+    release = deferred();
+  const read = injected.client.workbenchRead;
+  const original = read.getMockImplementation();
+  read.mockImplementation(async (request: WorkbenchRead) => {
+    if (request.kind !== "workflow") return original(request);
+    read.mockImplementation(original);
+    entered.resolve();
+    await release.promise;
+    return ok({
+      kind: "workflow",
+      response: { type: "run", run: { ...h.run, status: "paused" } },
+    });
+  });
+  await h.emit("session_tree");
+  await entered.promise;
+  h.run.status = "running";
+  await h.call("cadence_status");
+  release.resolve();
+  h.run.status = "completed";
+  await vi.advanceTimersByTimeAsync(2000);
+  await h.emit("session_tree");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    h.notices.filter((notice) => notice.startsWith("Cadence workflow")),
+  ).toEqual(["Cadence workflow completed: goal"]);
+  expect(
+    h.messages.filter(
+      (message) => message.customType === "cadence-workflow-result",
+    ),
+  ).toHaveLength(1);
+  await h.emit("session_shutdown");
+});
+
+it("announces a pause and the resumed run's completion once each across passive restores", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const h = host();
+  await h.start();
+  await h.call("cadence_research", { goal: "g", questions: ["q"] });
+  vi.spyOn(ServiceCoordination.prototype, "inspect").mockReturnValue({
+    status: "unavailable",
+    epoch: injected.epoch,
+  });
+  for (const status of ["paused", "completed"]) {
+    h.run.status = status;
+    await h.emit("session_tree");
+    await vi.advanceTimersByTimeAsync(0);
+    await h.emit("session_tree");
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(
+    h.notices.filter((notice) => notice.startsWith("Cadence workflow")),
+  ).toEqual([
+    "Cadence workflow paused: goal",
+    "Cadence workflow completed: goal",
+  ]);
+  expect(
+    h.messages.filter(
+      (message) => message.customType === "cadence-workflow-result",
+    ),
+  ).toEqual([]);
+  await h.emit("session_shutdown");
+});
 it("older injected context is filtered; a disabled mode leaves none", async () => {
   const h = host();
   await h.start();

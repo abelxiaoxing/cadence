@@ -44,11 +44,13 @@ import {
   stepToolInput,
 } from "./coordinator-status.ts";
 import {
+  AMEND_EPIC_PARAMETERS,
   DESIGN_PARAMETERS,
   deliverParameters,
   KNOWLEDGE_PARAMETERS,
   knowledgeToolInput,
   PREFER_STRICT,
+  prepareAmendEpicArguments,
   preparePlanArguments,
   prepareResearchArguments,
   RESEARCH_PARAMETERS,
@@ -110,7 +112,7 @@ import {
 import { ServiceCoordination } from "./service/coordination.ts";
 import { deriveDeliveryRunId } from "./service/private-files.ts";
 import { routeTableBrief } from "./service/project-knowledge.ts";
-import { projectChecks } from "./service/workflow-derived.ts";
+import { projectChecks, projectConfig } from "./service/workflow-derived.ts";
 import {
   ContractError,
   decodeId,
@@ -133,6 +135,7 @@ const TOOLS = [
   "cadence_knowledge",
   "cadence_research",
   "cadence_deliver",
+  "cadence_amend_epic",
   "cadence_status",
   "cadence_step",
   "cadence_cancel",
@@ -561,7 +564,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     selecting: Promise<void> | undefined;
   let unsubscribe: (() => void) | undefined,
     poll: ReturnType<typeof setInterval> | undefined;
-  let polling = false,
+  let watchRevision = 0,
     warnedPreferences = false;
   /** Tools to restore while this session shows only Cadence + readonly tools. */
   let applied: string[] | undefined;
@@ -659,6 +662,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     pi.setActiveTools([...activeReadonly, ...TOOLS]);
   };
   const stopPolling = () => {
+    ++watchRevision;
     clearInterval(poll);
     poll = undefined;
   };
@@ -884,6 +888,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     }
     if (remote.revision === 0) return;
     const latestRun = remote.runs.at(-1) ?? state.runId;
+    if (poll && (!remote.enabled || latestRun !== state.runId)) stopPolling();
     const wasEnabled = state.enabled;
     const dismissed =
       pendingDismissDiscuss !== undefined &&
@@ -1146,14 +1151,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     if (attaching) return attaching;
     const expected = generation;
     const check = () => {
-      active(ctx);
       if (generation !== expected) throw new ContractError("stale");
+      active(ctx);
     };
     const operation = (async () => {
       const broken = !!connection.client && (reattach || !connection.session);
       if (connection.client && !broken) return;
       reattach = false;
-      if (broken) connection.forgetSuperseded(ctx.cwd);
+      if (broken) connection.forgetSuperseded();
       const observed = new ServiceCoordination(
         effectiveWorkspace(ctx.cwd).workspace,
       ).inspect();
@@ -1166,16 +1171,18 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       try {
         await connection.attach(ctx.cwd);
       } catch (error) {
+        check();
         if (notRunning || !allowStart || passive) {
           reattach = true;
           throw error;
         }
         await launchOwner(ctx);
         check();
-        connection.forgetSuperseded(ctx.cwd);
+        connection.forgetSuperseded();
         try {
           await connection.attach(ctx.cwd);
         } catch (again) {
+          check();
           reattach = true;
           throw again;
         }
@@ -1397,11 +1404,23 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     id: string,
     passive = true,
+    current?: () => boolean,
   ): Promise<{ run: WorkflowRun } | { absent: true }> => {
+    const expected = generation;
+    const check = () => {
+      if (generation !== expected || (current && !current()))
+        throw new ContractError("stale");
+    };
     await connect(ctx, false, passive);
-    const reply = await client().workbenchRead({ kind: "workflow", id });
+    check();
+    const reader = client();
+    const reply = await reader.workbenchRead({ kind: "workflow", id });
+    // Stale replies must not trigger a roster read, flag the current attachment
+    // for reconnect, or replace the run used for the next Send's tool schema.
+    check();
     if (reply.kind === "error" && reply.error.code === "unavailable") {
-      const roster = await client().workbenchRead({ kind: "workflow-active" });
+      const roster = await reader.workbenchRead({ kind: "workflow-active" });
+      check();
       if (
         roster.kind === "ok" &&
         roster.value.kind === "workflow-active" &&
@@ -1424,6 +1443,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   };
   const forget = (id: string) => {
     if (state.runId !== id) return "";
+    stopPolling();
     state.runId = null;
     persist();
     return `Attempted run ${id} is not known to the owner and is not active, so it was never accepted. Cadence forgot it; nothing was replayed.\n`;
@@ -1446,12 +1466,21 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
     return "";
   };
-  const deliverNotice = (ctx: ExtensionContext, run: WorkflowRun) => {
-    announcedSettledRun = run.id;
+  const deliverNotice = (
+    ctx: ExtensionContext,
+    run: WorkflowRun,
+    append: boolean,
+  ) => {
+    // A resumed Epic can pause again or complete under the same run ID.
+    const pause = run.epic?.activePause ?? run.epic?.activeBreaker;
+    const settlement = `${run.id}:${run.status}:${pause?.id ?? ""}`;
+    if (announcedSettledRun === settlement) return;
+    announcedSettledRun = settlement;
     ctx.ui.notify(
       `Cadence workflow ${run.status}: ${run.goal.slice(0, 160)}`,
       run.status === "completed" ? "info" : "warning",
     );
+    if (!append) return;
     if (ctx.isIdle())
       pi.sendMessage(
         {
@@ -1479,13 +1508,25 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   };
   const watch = (ctx: ExtensionContext, id: string) => {
     stopPolling();
-    const expected = generation;
+    const expected = generation,
+      revision = watchRevision;
+    const current = () =>
+      revision === watchRevision &&
+      generation === expected &&
+      state.runId === id &&
+      engaged(ctx);
+    // Rewatching the same run does not inherit an older read's busy flag.
+    let busy = false;
     poll = setInterval(() => {
-      if (polling || generation !== expected || !state.enabled) return;
-      polling = true;
-      void observe(ctx, id)
+      if (!current()) {
+        if (revision === watchRevision) stopPolling();
+        return;
+      }
+      if (busy) return;
+      busy = true;
+      void observe(ctx, id, true, current)
         .then((seen) => {
-          if (generation !== expected || state.runId !== id) return;
+          if (!current()) return;
           if ("absent" in seen) {
             stopPolling();
             status("ready");
@@ -1501,15 +1542,16 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           );
           if (!["running", "queued"].includes(run.status)) {
             stopPolling();
-            deliverNotice(ctx, run);
+            deliverNotice(ctx, run, true);
           }
         })
         .catch(() => {
+          if (!current()) return;
           stopPolling();
           status("observation unavailable; work may continue");
         })
         .finally(() => {
-          polling = false;
+          busy = false;
         });
     }, 2000);
     poll.unref?.();
@@ -1546,9 +1588,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     allowStart = false;
     entryRevision = undefined;
   };
-  const leave = async () => {
+  const retireGeneration = () => {
     ++generation;
-    ownerControlSupported = false;
+    attaching = selecting = undefined;
     pendingDismissDiscuss = undefined;
     lastObserved = undefined;
     syncDeliverSchema(false);
@@ -1556,6 +1598,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     revokeConsent();
     pending = [];
     stopPolling();
+  };
+  const leave = async () => {
+    retireGeneration();
+    ownerControlSupported = false;
+    reattach = false;
     return connection.detach();
   };
   const exit = (ctx: ExtensionContext) => {
@@ -1573,14 +1620,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     if (state.design) state.design = clearDesignInvestigations(state.design);
     persist();
     status();
-    const expected = ++generation;
-    pendingDismissDiscuss = undefined;
-    lastObserved = undefined;
-    syncDeliverSchema(false);
-    forgetSend();
-    revokeConsent();
-    pending = [];
-    stopPolling();
+    retireGeneration();
+    const expected = generation;
     void disableOwnerMode(ctx, expected)
       .catch(() => {})
       .finally(() => {
@@ -1645,26 +1686,27 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const syncRunningOwner = (ctx: ExtensionContext) => {
     if (!guard(ctx)) return;
     if (!ownerRunning(ctx)) return;
-    const expected = generation;
+    const expected = generation,
+      revision = watchRevision;
+    const restoring = () =>
+      generation === expected && revision === watchRevision;
     void connection
       .attach(ctx.cwd)
       .then(async () => {
-        if (generation !== expected) return;
-        await syncFromOwner(ctx);
-        if (generation !== expected || !state.enabled || !state.runId) return;
-        const seen = await observe(ctx, state.runId);
-        if (generation !== expected || "absent" in seen) return;
+        if (!restoring()) return;
+        const remote = await readOwnerConversation(ctx);
+        if (!restoring()) return;
+        if (remote) applyOwnerState(ctx, remote);
+        const id = state.runId;
+        const current = () => restoring() && state.runId === id && engaged(ctx);
+        if (!id || !current()) return;
+        const seen = await observe(ctx, id, true, current);
+        if (!current() || "absent" in seen) return;
         const run = seen.run;
         if (["queued", "running"].includes(run.status)) {
           status(run.stage ? `${run.stage} · ${run.phase}` : run.phase);
           watch(ctx, run.id);
-        } else if (announcedSettledRun !== run.id && ctx.hasUI) {
-          announcedSettledRun = run.id;
-          ctx.ui.notify(
-            `Cadence workflow ${run.status}: ${run.goal.slice(0, 160)}`,
-            run.status === "completed" ? "info" : "warning",
-          );
-        }
+        } else if (ctx.hasUI) deliverNotice(ctx, run, false);
       })
       .catch(() => {});
   };
@@ -2427,7 +2469,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           return workflowProposalInput(
             boundDesign ? boundDesign.args : normalized,
             {
-              projectChecks: (extra) => projectChecks(workspaceRoot, extra),
+              projectChecks: (extra) =>
+                projectChecks(projectConfig(workspaceRoot), extra),
               ...(boundDesign
                 ? {
                     answers: boundDesign.answers,
@@ -2533,6 +2576,130 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     pi.registerTool(deliverToolDef);
   };
   pi.registerTool(deliverToolDef);
+  pi.registerTool({
+    name: "cadence_amend_epic",
+    label: "Stage Epic amendment draft",
+    prepareArguments: (raw) =>
+      guardCalls.prepare("cadence_amend_epic", raw, prepareAmendEpicArguments),
+    description:
+      "Stage an immutable plan amendment draft for a paused cadence-epic/2 run (never applies or starts execution directly; the user confirms explicitly). Use incremental operations (insert/update/remove/move by milestoneId) and/or top-level changes. Omit runId to target the current paused Epic automatically.",
+    parameters: AMEND_EPIC_PARAMETERS,
+    async execute(callId, raw, signal, _update, ctx) {
+      active(ctx);
+      const prepared = guardCalls.prepare(
+        "cadence_amend_epic",
+        raw,
+        prepareAmendEpicArguments,
+      );
+      guardCalls.observeCall("cadence_amend_epic", prepared, callId);
+      const targetId = prepared.runId ?? state.runId;
+      if (!targetId) {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          "No paused Epic run is active in this conversation. Pause a cadence-epic/2 run first.",
+        );
+      }
+      const seen = await observe(ctx, targetId);
+      if ("absent" in seen) {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          `Run ${targetId} was not found on the owner.`,
+        );
+      }
+      const run = seen.run;
+      if (!run.epic) {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          `Run ${targetId} is not a rolling-wave Epic run.`,
+        );
+      }
+      if (run.epic.schema !== "cadence-epic/2") {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          `Run ${targetId} uses legacy schema ${run.epic.schema ?? "cadence-epic/1"} (read-only); cadence_amend_epic requires cadence-epic/2.`,
+        );
+      }
+      if (run.status !== "paused") {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          `Run ${targetId} must be paused before drafting an amendment (current status: ${run.status}).`,
+        );
+      }
+      await connect(ctx, false, true);
+      if (!connection.client || !connection.session)
+        throw new ContractError("unavailable");
+      const epoch = connection.session.epoch;
+      const reply = await connection.client.workbenchCommand(
+        {
+          kind: "workflow",
+          commandId: randomUUID(),
+          epoch,
+          request: {
+            action: "amend-draft",
+            runId: targetId,
+            baseRevision: run.epic.contractRevision ?? 1,
+            baseContractDigest: run.epic.contractDigest,
+            summary: prepared.summary,
+            ...(prepared.operations ? { operations: prepared.operations } : {}),
+            ...(prepared.goal !== undefined ? { goal: prepared.goal } : {}),
+            ...(prepared.globalSpec !== undefined
+              ? { globalSpec: prepared.globalSpec }
+              : {}),
+            ...(prepared.nonGoals !== undefined
+              ? { nonGoals: prepared.nonGoals }
+              : {}),
+            ...(prepared.checks !== undefined
+              ? { checks: prepared.checks }
+              : {}),
+            ...(prepared.installs !== undefined
+              ? { installs: prepared.installs }
+              : {}),
+            ...(prepared.limits !== undefined
+              ? { limits: prepared.limits }
+              : {}),
+          },
+        },
+        signal,
+      );
+      if (reply.kind === "error") {
+        return guardCalls.reject(
+          "cadence_amend_epic",
+          prepared,
+          reply.error.detail ??
+            `Amendment draft refused (${reply.error.code}).`,
+        );
+      }
+      const amendRead = await connection.client.workbenchRead(
+        { kind: "workflow-amendment", id: targetId },
+        signal,
+      );
+      const amendView =
+        amendRead.kind === "ok" && amendRead.value.kind === "workflow-amendment"
+          ? amendRead.value.amendment
+          : undefined;
+      return result(
+        JSON.stringify(
+          {
+            runId: targetId,
+            draftDigest: amendView?.pending?.draftDigest ?? null,
+            baseRevision: run.epic.contractRevision ?? 1,
+            targetRevision: (run.epic.contractRevision ?? 1) + 1,
+            summary: prepared.summary,
+            diff: amendView?.diff ?? null,
+            notice:
+              "Amendment draft staged for user confirmation. Open workflow details or confirm in WebUI to Apply & Resume, Apply (stay paused), or Dismiss. End this turn without applying or starting work.",
+          },
+          null,
+          2,
+        ),
+      );
+    },
+  });
   pi.registerTool({
     name: "cadence_status",
     label: "Observe workflow",
@@ -2675,6 +2842,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       const runId = state.runId;
       if (!runId) return result("No active workflow.");
       const expected = consentEpoch;
+      const seen = await observe(ctx, runId);
+      if (consentEpoch !== expected || signal?.aborted || runId !== state.runId)
+        throw new ContractError("stale");
+      if ("absent" in seen) return result("No active workflow.");
+      const executionId = seen.run.epic?.activeExecutionId;
       if (
         !(await confirm(
           ctx,
@@ -2692,7 +2864,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       check();
       const r = await request(
         ctx,
-        { action: "cancel", runId },
+        { action: "cancel", runId, ...(executionId ? { executionId } : {}) },
         undefined,
         check,
       );

@@ -14,6 +14,7 @@ import {
   oneOf,
   text,
 } from "./core.ts";
+import type { decodeWorkflowCheck, WorkflowCheck } from "./workflow.ts";
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -101,6 +102,23 @@ function sha256Hex(input: string): string {
 }
 
 export const EPIC_SCHEMA = "cadence-epic/1" as const;
+export const EPIC_SCHEMA_V2 = "cadence-epic/2" as const;
+export const EPIC_MAX_WAVES = 64;
+export const EPIC_RECENT_COMMANDS_MAX = 32;
+export const EPIC_RAW_SPEC_BYTES = 192 * 1024;
+export const EPIC_AMENDMENT_DIFF_BYTES = 32 * 1024;
+
+export class SpecParseError extends ContractError {
+  readonly field: string;
+  readonly detail: string;
+  constructor(field: string, detail: string) {
+    super("invalid");
+    this.name = "SpecParseError";
+    this.field = field;
+    this.detail = detail;
+    this.message = `${field}: ${detail}`;
+  }
+}
 
 export const OUTPUT_ASSERTION_LIMITS = {
   patterns: 16,
@@ -130,7 +148,7 @@ export interface EpicLimits {
 }
 
 export const EPIC_LIMIT_BOUNDS = Object.freeze({
-  maxWaves: Object.freeze({ min: 1, max: 32 }),
+  maxWaves: Object.freeze({ min: 1, max: EPIC_MAX_WAVES }),
   maxParallel: Object.freeze({ min: 1, max: 16 }),
   maxTaskRetries: Object.freeze({ min: 0, max: 10 }),
   maxWaveRetries: Object.freeze({ min: 0, max: 10 }),
@@ -291,9 +309,240 @@ export const WAVE_STATUSES = [
   "verifying",
   "merged",
   "blocked",
+  "paused",
   "done",
 ] as const;
 export type WaveStatus = (typeof WAVE_STATUSES)[number];
+
+export const WAVE_STATUSES_V2 = [
+  "pending",
+  "planning",
+  "executing",
+  "integrating",
+  "verifying",
+  "paused",
+  "done",
+] as const;
+export type WaveStatusV2 = (typeof WAVE_STATUSES_V2)[number];
+
+export const PAUSE_KINDS = [
+  "user-pause",
+  "breakpoint",
+  "breaker",
+  "crash-recovery",
+  "rollback",
+] as const;
+export type PauseKind = (typeof PAUSE_KINDS)[number];
+
+export const PAUSE_REASONS = [
+  "pause-after-wave",
+  "pause-now",
+  "breakpoint-hit",
+  ...CIRCUIT_BREAKER_REASONS,
+  "owner-restarted",
+  "rolled-back",
+] as const;
+export type PauseReason = (typeof PAUSE_REASONS)[number];
+
+export const ORCHESTRATION_MODES = ["rolling-epic", "single-wave"] as const;
+export type OrchestrationMode = (typeof ORCHESTRATION_MODES)[number];
+
+export const COMMAND_RECEIPT_ACTIONS = [
+  "pause",
+  "cancel-pause",
+  "breakpoints",
+  "amend-apply",
+  "amend-dismiss",
+  "resume",
+  "rollback",
+  "abort",
+] as const;
+export type CommandReceiptAction = (typeof COMMAND_RECEIPT_ACTIONS)[number];
+
+export interface PauseState {
+  id: string;
+  kind: PauseKind;
+  reason: PauseReason;
+  waveMilestoneId: string;
+  waveIndex: number;
+  taskId?: string;
+  summary: string;
+  completedWaves: number[];
+  evidence: string[];
+  options: CircuitBreakerDecision[];
+  createdAt: number;
+  resolvedAt?: number;
+  resolution?: {
+    action: CircuitBreakerDecision;
+    note?: string;
+    commandId: string;
+  };
+}
+
+export interface PauseRequestState {
+  mode: "after-wave" | "now";
+  executionId: string;
+  requestedAt: number;
+  commandId: string;
+  settling?: boolean;
+}
+
+export interface RevisionRef {
+  revision: number;
+  parentRevision: number | null;
+  parentAgreementDigest: string | null;
+  file: string | null;
+  commandId: string;
+  agreementDigest: string;
+  contractDigest: string;
+  summary: string;
+  amendedAt: number;
+}
+
+export interface PendingDraftPointer {
+  draftDigest: string;
+  file: string;
+  baseRevision: number;
+  baseAgreementDigest: string;
+  summary: string;
+  riskLevel: "standard" | "elevated";
+  createdAt: number;
+}
+
+export interface SealedCandidatePointer {
+  file: string;
+  milestoneId: string;
+  attemptNo: number;
+  checkpointSeq: number;
+  checkpointRef: string;
+  oid: string;
+  base: string;
+  agreementRevision: number;
+  agreementDigest: string;
+}
+
+export interface WaveSummaryV2 {
+  index: number;
+  milestoneId: string;
+  title: string;
+  status: WaveStatusV2;
+  attemptNo: number;
+  contractRevision: number;
+  agreementDigest: string;
+  baseCommit: string;
+  checkpointCommit: string | null;
+  checkpointRef: string | null;
+  retries: number;
+  taskCount: number;
+  completedTaskCount: number;
+  verdictSummary?: {
+    verdict: (typeof VERIFIER_VERDICTS)[number];
+    attempt: number;
+  };
+  startedAt?: number;
+  settledAt?: number;
+}
+
+export interface WaveAttemptSummary {
+  attemptNo: number;
+  executionId: string;
+  contractRevision: number;
+  agreementDigest: string;
+  outcome: "running" | "completed" | "paused" | "failed" | "canceled";
+  startedAt: number;
+  settledAt?: number;
+  checkpointCommit?: string | null;
+}
+
+export interface WaveDetailV2 {
+  milestoneId: string;
+  latestAttemptNo: number;
+  planDigest?: string;
+  tasks: WaveTaskLedger[];
+  agents: WaveAgentRecord[];
+  verifierVerdict?: VerifierVerdict;
+  attemptHistory: WaveAttemptSummary[];
+  updatedAt: number;
+}
+
+export const PAUSE_MODES = ["after-wave", "now", "cancel-pending"] as const;
+export type PauseMode = (typeof PAUSE_MODES)[number];
+
+export const AMENDMENT_DECISIONS = [
+  "apply",
+  "apply-and-resume",
+  "dismiss",
+] as const;
+export type AmendmentDecision = (typeof AMENDMENT_DECISIONS)[number];
+
+export interface AmendmentMilestoneInput {
+  id: string;
+  title: string;
+  acceptance: string;
+  dependsOn?: string[];
+}
+
+export type AmendmentOperation =
+  | {
+      op: "insert";
+      before?: string;
+      after?: string;
+      milestone: AmendmentMilestoneInput;
+    }
+  | {
+      op: "update";
+      id: string;
+      changes: {
+        title?: string;
+        acceptance?: string;
+        dependsOn?: string[];
+      };
+    }
+  | {
+      op: "remove";
+      id: string;
+    }
+  | {
+      op: "move";
+      id: string;
+      before?: string;
+      after?: string;
+    };
+
+export interface CommandReceipt {
+  commandId: string;
+  requestDigest: string;
+  action: CommandReceiptAction;
+  appliedControlRevision: number;
+  appliedContractRevision: number;
+  executionId?: string;
+  resumeStatus?: "not-started" | "admitted" | "unknown";
+  resumeError?: string;
+  committedAt: number;
+}
+
+export interface AmendmentMilestoneChange {
+  id: string;
+  op: "insert" | "update" | "remove" | "move";
+  title?: string;
+  changedFields?: string[];
+  beforeIndex?: number;
+  afterIndex?: number;
+}
+
+export interface AmendmentDiff {
+  milestoneChanges: AmendmentMilestoneChange[];
+  changedTopFields: string[];
+  checksAdded: { name: string; command: string }[];
+  checksRemoved: string[];
+  checksModified: { name: string; command: string }[];
+  installsChanged?: { from: boolean; to: boolean };
+  limitsDelta: Record<string, { from: number | null; to: number | null }>;
+  invalidatesCurrentSeal: boolean;
+  sealInvalidationReasons: string[];
+  riskLevel: "standard" | "elevated";
+  riskReasons: string[];
+}
 
 export const WAVE_TASK_STATES = [
   "pending",
@@ -374,12 +623,80 @@ export interface WaveRecord {
 export const EPIC_STATUSES = [
   "active",
   "blocked",
+  "paused",
   "completed",
   "failed",
   "canceled",
 ] as const;
 
-export interface EpicLedger {
+export const EPIC_STATUSES_V2 = [
+  "active",
+  "paused",
+  "completed",
+  "failed",
+  "canceled",
+] as const;
+export type EpicStatusV2 = (typeof EPIC_STATUSES_V2)[number];
+
+export const SEAL_SCHEMA = "cadence-seal/1" as const;
+
+export interface SealedCandidateRecord {
+  schema: typeof SEAL_SCHEMA;
+  runId: string;
+  milestoneId: string;
+  attemptNo: number;
+  checkpointSeq: number;
+  checkpointRef: string;
+  oid: string;
+  base: string;
+  agreementRevision: number;
+  agreementDigest: string;
+  contractDigest: string;
+  scope: string[];
+  route?: unknown;
+  baseline?: unknown;
+  createdAt: number;
+}
+
+export interface WorkflowWaveView {
+  milestoneId: string;
+  summary: WaveSummaryV2 | null;
+  detail: WaveDetailV2 | null;
+  milestone: GoalMilestone | null;
+}
+
+export interface WorkflowRevisionsView {
+  currentRevision: number;
+  total: number;
+  page: number;
+  totalPages: number;
+  revisions: RevisionRef[];
+}
+
+/** Only on the review read, never in the ledger, stored diff or run summary. */
+interface AmendmentDetails {
+  goal?: string;
+  globalSpec?: string;
+  nonGoals?: string[];
+  milestones: GoalMilestone[];
+  checks: WorkflowCheck[];
+}
+
+export interface WorkflowAmendmentView {
+  pending: PendingDraftPointer | null;
+  summary?: string;
+  baseRevision?: number;
+  baseAgreementDigest?: string;
+  baseContractDigest?: string;
+  proposedContractDigest?: string;
+  proposedAgreementDigest?: string;
+  diff?: AmendmentDiff;
+  details?: AmendmentDetails;
+  createdAt?: number;
+  diagnostic?: string;
+}
+
+export interface EpicLedgerV1 {
   schema: typeof EPIC_SCHEMA;
   epicId: string;
   runId: string;
@@ -394,11 +711,54 @@ export interface EpicLedger {
   updatedAt: number;
 }
 
+export interface EpicLedgerV2 {
+  schema: typeof EPIC_SCHEMA_V2;
+  epicId: string;
+  runId: string;
+  orchestrationMode: OrchestrationMode;
+  delivery: "local-merge" | "working-copy";
+  targetBranch: string;
+  status: EpicStatusV2;
+  controlRevision: number;
+  contractRevision: number;
+  agreementDigest: string;
+  contractDigest: string;
+  limits: EpicLimits;
+  activeExecutionId: string | null;
+  currentWave: number;
+  revisions: RevisionRef[];
+  waves: WaveSummaryV2[];
+  usedMilestoneIds: string[];
+  breakpoints: string[];
+  pauseRequest: PauseRequestState | null;
+  activePause: PauseState | null;
+  pendingDraft: PendingDraftPointer | null;
+  sealedCandidate: SealedCandidatePointer | null;
+  spentBudgetUsd: number;
+  recentCommands: CommandReceipt[];
+  updatedAt: number;
+}
+
+export type EpicLedger = EpicLedgerV1 | EpicLedgerV2;
+
+export function isEpicLedgerV2(
+  ledger: EpicLedger | undefined | null,
+): ledger is EpicLedgerV2 {
+  return ledger?.schema === EPIC_SCHEMA_V2;
+}
+
+/** Cross-platform safe filename key for a milestoneId (avoids Windows reserved
+ * names, case-insensitive filesystem collisions, and route file overlaps). */
+export function hashMilestoneKey(milestoneId: string): string {
+  return sha256Hex(decodeMilestoneId(milestoneId)).slice(0, 32);
+}
+
 export const MILESTONE_PROJECTION_STATUSES = [
   "pending",
   "active",
   "done",
   "blocked",
+  "paused",
 ] as const;
 
 export interface EpicMilestoneProjection {
@@ -409,13 +769,25 @@ export interface EpicMilestoneProjection {
 }
 
 export interface EpicProjection {
+  schema?: typeof EPIC_SCHEMA | typeof EPIC_SCHEMA_V2;
   epicId: string;
-  status: EpicLedger["status"];
+  orchestrationMode?: OrchestrationMode;
+  status: (typeof EPIC_STATUSES)[number];
   currentWave: number;
   totalWaves: number;
   milestones: EpicMilestoneProjection[];
   waves: WaveRecord[];
+  waveSummaries?: WaveSummaryV2[];
   activeBreaker: CircuitBreakerRecord | null;
+  activePause?: PauseState | null;
+  pauseRequest?: PauseRequestState | null;
+  breakpoints?: string[];
+  pendingDraft?: PendingDraftPointer | null;
+  controlRevision?: number;
+  contractRevision?: number;
+  agreementDigest?: string;
+  activeExecutionId?: string | null;
+  spentBudgetUsd?: number;
   limits: EpicLimits;
   contractDigest: string;
 }
@@ -500,13 +872,19 @@ function decodeEpicTaskId(v: unknown): string {
   return s;
 }
 
-function decodeBudgetUsd(v: unknown, positiveOnly: boolean): number {
+function decodeLimitBudgetUsd(v: unknown): number {
   if (
     typeof v !== "number" ||
     !Number.isFinite(v) ||
-    (positiveOnly ? v <= EPIC_LIMIT_BOUNDS.maxBudgetUsd.minExclusive : v < 0) ||
+    v <= EPIC_LIMIT_BOUNDS.maxBudgetUsd.minExclusive ||
     v > EPIC_LIMIT_BOUNDS.maxBudgetUsd.max
   )
+    throw new ContractError("invalid");
+  return Number(v.toFixed(6));
+}
+
+export function decodeSpentBudgetUsd(v: unknown): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0)
     throw new ContractError("invalid");
   return Number(v.toFixed(6));
 }
@@ -633,7 +1011,7 @@ export function decodeEpicLimits(v: unknown): EpicLimits {
     ),
     ...(o.maxBudgetUsd === undefined
       ? {}
-      : { maxBudgetUsd: decodeBudgetUsd(o.maxBudgetUsd, true) }),
+      : { maxBudgetUsd: decodeLimitBudgetUsd(o.maxBudgetUsd) }),
   };
 }
 
@@ -720,14 +1098,14 @@ export function decodeGoalContract(v: unknown): GoalContract {
     "contractDigest",
     ...["targetBranch", "submittedDesign"].filter((k) => has(v, k)),
   ]);
-  const milestones = list(o.milestones, 32, decodeGoalMilestone);
+  const milestones = list(o.milestones, EPIC_MAX_WAVES, decodeGoalMilestone);
   if (!milestones.length) throw new ContractError("invalid");
   assertMilestoneDag(milestones);
   const nonGoals = list(o.nonGoals, 32, (item) => text(item, 1024, true));
   if (o.allowAutoPush !== false) throw new ContractError("invalid");
   return {
     goal: text(o.goal, 8192, true),
-    spec: text(o.spec, 32768, true),
+    spec: text(o.spec, 32768, false),
     milestones,
     nonGoals,
     delivery: oneOf(o.delivery, ["local-merge", "working-copy"] as const),
@@ -742,6 +1120,15 @@ export function decodeGoalContract(v: unknown): GoalContract {
       : { submittedDesign: decodeSubmittedDesignSnapshot(o.submittedDesign) }),
     contractDigest: decodeHash(o.contractDigest),
   };
+}
+
+/** Recompute and verify `contract.contractDigest` against its canonical payload. */
+export function verifyGoalContractDigest(contract: GoalContract): GoalContract {
+  const decoded = decodeGoalContract(contract);
+  const { contractDigest, ...payload } = decoded;
+  const computed = sha256Hex(canonicalJson(payload));
+  if (computed !== contractDigest) throw new ContractError("corrupt-selected");
+  return decoded;
 }
 
 export function decodeWriteScope(v: unknown): WriteScope {
@@ -1009,7 +1396,9 @@ export function decodeCircuitBreakerRecord(v: unknown): CircuitBreakerRecord {
   );
   if (!options.length || new Set(options).size !== options.length)
     throw new ContractError("invalid");
-  const completedWaves = list(o.completedWaves, 32, (n) => integer(n, 0, 1024));
+  const completedWaves = list(o.completedWaves, EPIC_MAX_WAVES, (n) =>
+    integer(n, 0, 1024),
+  );
   const resolution =
     o.resolution === undefined
       ? undefined
@@ -1162,7 +1551,500 @@ export function decodeWaveRecord(v: unknown): WaveRecord {
   };
 }
 
-export function decodeEpicLedger(v: unknown): EpicLedger {
+const SAFE_PRIVATE_REL_FILE_RE =
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}){0,2}$/u;
+
+function decodeSafePrivateRelFile(v: unknown): string {
+  const s = text(v, 256, true);
+  if (!SAFE_PRIVATE_REL_FILE_RE.test(s) || s.includes(".."))
+    throw new ContractError("invalid");
+  return s;
+}
+
+export function decodePauseState(v: unknown): PauseState {
+  const o = closed(v, [
+    "id",
+    "kind",
+    "reason",
+    "waveMilestoneId",
+    "waveIndex",
+    "summary",
+    "completedWaves",
+    "evidence",
+    "options",
+    "createdAt",
+    ...["taskId", "resolvedAt", "resolution"].filter((k) => has(v, k)),
+  ]);
+  const options = list(o.options, CIRCUIT_BREAKER_DECISIONS.length, (opt) =>
+    oneOf(opt, CIRCUIT_BREAKER_DECISIONS),
+  );
+  if (!options.length || new Set(options).size !== options.length)
+    throw new ContractError("invalid");
+  const resolution =
+    o.resolution === undefined
+      ? undefined
+      : (() => {
+          const r = closed(o.resolution, [
+            "action",
+            "commandId",
+            ...(has(o.resolution, "note") ? ["note"] : []),
+          ]);
+          return {
+            action: oneOf(r.action, CIRCUIT_BREAKER_DECISIONS),
+            ...(r.note === undefined ? {} : { note: text(r.note, 2048) }),
+            commandId: decodeId(r.commandId),
+          };
+        })();
+  return {
+    id: decodeEpicEntityId(o.id),
+    kind: oneOf(o.kind, PAUSE_KINDS),
+    reason: oneOf(o.reason, PAUSE_REASONS),
+    waveMilestoneId: decodeMilestoneId(o.waveMilestoneId),
+    waveIndex: integer(o.waveIndex, 0, 1024),
+    ...(o.taskId === undefined ? {} : { taskId: decodeEpicTaskId(o.taskId) }),
+    summary: text(o.summary, 4096, true),
+    completedWaves: list(o.completedWaves, EPIC_MAX_WAVES, (n) =>
+      integer(n, 0, 1024),
+    ),
+    evidence: list(o.evidence, 64, (item) => text(item, 2048, true)),
+    options,
+    createdAt: decodeTimestamp(o.createdAt),
+    ...(o.resolvedAt === undefined
+      ? {}
+      : { resolvedAt: decodeTimestamp(o.resolvedAt) }),
+    ...(resolution ? { resolution } : {}),
+  };
+}
+
+export function decodePauseRequestState(v: unknown): PauseRequestState {
+  const o = closed(v, [
+    "mode",
+    "executionId",
+    "requestedAt",
+    "commandId",
+    ...(has(v, "settling") ? ["settling"] : []),
+  ]);
+  return {
+    mode: oneOf(o.mode, ["after-wave", "now"] as const),
+    executionId: decodeId(o.executionId),
+    requestedAt: decodeTimestamp(o.requestedAt),
+    commandId: decodeId(o.commandId),
+    ...(o.settling === undefined ? {} : { settling: bool(o.settling) }),
+  };
+}
+
+export function decodeRevisionRef(v: unknown): RevisionRef {
+  const o = closed(v, [
+    "revision",
+    "parentRevision",
+    "parentAgreementDigest",
+    "file",
+    "commandId",
+    "agreementDigest",
+    "contractDigest",
+    "summary",
+    "amendedAt",
+  ]);
+  return {
+    revision: integer(o.revision, 1, 10_000),
+    parentRevision: nullable(o.parentRevision, (n) => integer(n, 1, 10_000)),
+    parentAgreementDigest: nullable(o.parentAgreementDigest, decodeHash),
+    file: nullable(o.file, decodeSafePrivateRelFile),
+    commandId: decodeId(o.commandId),
+    agreementDigest: decodeHash(o.agreementDigest),
+    contractDigest: decodeHash(o.contractDigest),
+    summary: text(o.summary, 2048, false),
+    amendedAt: decodeTimestamp(o.amendedAt),
+  };
+}
+
+export function decodePendingDraftPointer(v: unknown): PendingDraftPointer {
+  const o = closed(v, [
+    "draftDigest",
+    "file",
+    "baseRevision",
+    "baseAgreementDigest",
+    "summary",
+    "riskLevel",
+    "createdAt",
+  ]);
+  return {
+    draftDigest: decodeHash(o.draftDigest),
+    file: decodeSafePrivateRelFile(o.file),
+    baseRevision: integer(o.baseRevision, 1, 10_000),
+    baseAgreementDigest: decodeHash(o.baseAgreementDigest),
+    summary: text(o.summary, 2048, true),
+    riskLevel: oneOf(o.riskLevel, ["standard", "elevated"] as const),
+    createdAt: decodeTimestamp(o.createdAt),
+  };
+}
+
+export function decodeSealedCandidatePointer(
+  v: unknown,
+): SealedCandidatePointer {
+  const o = closed(v, [
+    "file",
+    "milestoneId",
+    "attemptNo",
+    "checkpointSeq",
+    "checkpointRef",
+    "oid",
+    "base",
+    "agreementRevision",
+    "agreementDigest",
+  ]);
+  const checkpointRef = text(o.checkpointRef, 256, true);
+  if (
+    !/^refs\/cadence\/runs\/[0-9a-f-]{36}\/checkpoints\/[1-9][0-9]*$/u.test(
+      checkpointRef,
+    )
+  )
+    throw new ContractError("invalid");
+  return {
+    file: decodeSafePrivateRelFile(o.file),
+    milestoneId: decodeMilestoneId(o.milestoneId),
+    attemptNo: integer(o.attemptNo, 1, 100_000),
+    checkpointSeq: integer(o.checkpointSeq, 1, 100_000),
+    checkpointRef,
+    oid: decodeGitOid(o.oid),
+    base: decodeGitOid(o.base),
+    agreementRevision: integer(o.agreementRevision, 1, 10_000),
+    agreementDigest: decodeHash(o.agreementDigest),
+  };
+}
+
+export function decodeWaveSummaryV2(v: unknown): WaveSummaryV2 {
+  const o = closed(v, [
+    "index",
+    "milestoneId",
+    "title",
+    "status",
+    "attemptNo",
+    "contractRevision",
+    "agreementDigest",
+    "baseCommit",
+    "checkpointCommit",
+    "checkpointRef",
+    "retries",
+    "taskCount",
+    "completedTaskCount",
+    ...["verdictSummary", "startedAt", "settledAt"].filter((k) => has(v, k)),
+  ]);
+  const verdictSummary =
+    o.verdictSummary === undefined
+      ? undefined
+      : (() => {
+          const vs = closed(o.verdictSummary, ["verdict", "attempt"]);
+          return {
+            verdict: oneOf(vs.verdict, VERIFIER_VERDICTS),
+            attempt: integer(vs.attempt, 1, 100),
+          };
+        })();
+  return {
+    index: integer(o.index, 0, 1024),
+    milestoneId: decodeMilestoneId(o.milestoneId),
+    title: text(o.title, 256, true),
+    status: oneOf(o.status, WAVE_STATUSES_V2),
+    attemptNo: integer(o.attemptNo, 0, 100_000),
+    contractRevision: integer(o.contractRevision, 1, 10_000),
+    agreementDigest: decodeHash(o.agreementDigest),
+    baseCommit: decodeGitOid(o.baseCommit),
+    checkpointCommit: nullable(o.checkpointCommit, decodeGitOid),
+    checkpointRef: nullable(o.checkpointRef, decodeCheckpointRef),
+    retries: integer(o.retries, 0, 100),
+    taskCount: integer(o.taskCount, 0, 128),
+    completedTaskCount: integer(o.completedTaskCount, 0, 128),
+    ...(verdictSummary ? { verdictSummary } : {}),
+    ...(o.startedAt === undefined
+      ? {}
+      : { startedAt: decodeTimestamp(o.startedAt) }),
+    ...(o.settledAt === undefined
+      ? {}
+      : { settledAt: decodeTimestamp(o.settledAt) }),
+  };
+}
+
+export function decodeWaveAttemptSummary(v: unknown): WaveAttemptSummary {
+  const o = closed(v, [
+    "attemptNo",
+    "executionId",
+    "contractRevision",
+    "agreementDigest",
+    "outcome",
+    "startedAt",
+    ...["settledAt", "checkpointCommit"].filter((k) => has(v, k)),
+  ]);
+  return {
+    attemptNo: integer(o.attemptNo, 1, 100_000),
+    executionId: decodeId(o.executionId),
+    contractRevision: integer(o.contractRevision, 1, 10_000),
+    agreementDigest: decodeHash(o.agreementDigest),
+    outcome: oneOf(o.outcome, [
+      "running",
+      "completed",
+      "paused",
+      "failed",
+      "canceled",
+    ] as const),
+    startedAt: decodeTimestamp(o.startedAt),
+    ...(o.settledAt === undefined
+      ? {}
+      : { settledAt: decodeTimestamp(o.settledAt) }),
+    ...(o.checkpointCommit === undefined
+      ? {}
+      : { checkpointCommit: nullable(o.checkpointCommit, decodeGitOid) }),
+  };
+}
+
+export function decodeWaveDetailV2(v: unknown): WaveDetailV2 {
+  const o = closed(v, [
+    "milestoneId",
+    "latestAttemptNo",
+    "tasks",
+    "agents",
+    "attemptHistory",
+    "updatedAt",
+    ...["planDigest", "verifierVerdict"].filter((k) => has(v, k)),
+  ]);
+  return {
+    milestoneId: decodeMilestoneId(o.milestoneId),
+    latestAttemptNo: integer(o.latestAttemptNo, 0, 100_000),
+    ...(o.planDigest === undefined
+      ? {}
+      : { planDigest: decodeHash(o.planDigest) }),
+    tasks: list(o.tasks, 32, decodeWaveTaskLedger),
+    agents: list(o.agents, 64, decodeWaveAgentRecord),
+    ...(o.verifierVerdict === undefined
+      ? {}
+      : { verifierVerdict: decodeVerifierVerdict(o.verifierVerdict) }),
+    attemptHistory: list(o.attemptHistory, 64, decodeWaveAttemptSummary),
+    updatedAt: decodeTimestamp(o.updatedAt),
+  };
+}
+
+export function decodeAmendmentOperation(v: unknown): AmendmentOperation {
+  const op = Object.getOwnPropertyDescriptor(v ?? {}, "op")?.value;
+  if (op === "insert") {
+    const o = closed(v, [
+      "op",
+      "milestone",
+      ...["before", "after"].filter((k) => has(v, k)),
+    ]);
+    if (o.before !== undefined && o.after !== undefined) {
+      throw new ContractError("invalid");
+    }
+    const m = closed(o.milestone, [
+      "id",
+      "title",
+      "acceptance",
+      ...(has(o.milestone, "dependsOn") ? ["dependsOn"] : []),
+    ]);
+    return {
+      op: "insert",
+      ...(o.before === undefined
+        ? {}
+        : { before: decodeMilestoneId(o.before) }),
+      ...(o.after === undefined ? {} : { after: decodeMilestoneId(o.after) }),
+      milestone: {
+        id: decodeMilestoneId(m.id),
+        title: text(m.title, 256, true),
+        acceptance: text(m.acceptance, 2048, true),
+        ...(m.dependsOn === undefined
+          ? {}
+          : {
+              dependsOn: list(m.dependsOn, 32, decodeMilestoneId),
+            }),
+      },
+    };
+  }
+  if (op === "update") {
+    const o = closed(v, ["op", "id", "changes"]);
+    const c = closed(
+      o.changes,
+      ["title", "acceptance", "dependsOn"].filter((k) => has(o.changes, k)),
+    );
+    const changes: {
+      title?: string;
+      acceptance?: string;
+      dependsOn?: string[];
+    } = {};
+    if (c.title !== undefined) changes.title = text(c.title, 256, true);
+    if (c.acceptance !== undefined)
+      changes.acceptance = text(c.acceptance, 2048, true);
+    if (c.dependsOn !== undefined)
+      changes.dependsOn = list(c.dependsOn, 32, decodeMilestoneId);
+    if (Object.keys(changes).length === 0) throw new ContractError("invalid");
+    return {
+      op: "update",
+      id: decodeMilestoneId(o.id),
+      changes,
+    };
+  }
+  if (op === "remove") {
+    const o = closed(v, ["op", "id"]);
+    return {
+      op: "remove",
+      id: decodeMilestoneId(o.id),
+    };
+  }
+  if (op === "move") {
+    const o = closed(v, [
+      "op",
+      "id",
+      ...["before", "after"].filter((k) => has(v, k)),
+    ]);
+    const hasBefore = o.before !== undefined;
+    const hasAfter = o.after !== undefined;
+    if (hasBefore === hasAfter) throw new ContractError("invalid");
+    return {
+      op: "move",
+      id: decodeMilestoneId(o.id),
+      ...(hasBefore ? { before: decodeMilestoneId(o.before) } : {}),
+      ...(hasAfter ? { after: decodeMilestoneId(o.after) } : {}),
+    };
+  }
+  throw new ContractError("invalid");
+}
+
+export function decodeCommandReceipt(v: unknown): CommandReceipt {
+  const o = closed(v, [
+    "commandId",
+    "requestDigest",
+    "action",
+    "appliedControlRevision",
+    "appliedContractRevision",
+    "committedAt",
+    ...["executionId", "resumeStatus", "resumeError"].filter((k) => has(v, k)),
+  ]);
+  return {
+    commandId: decodeId(o.commandId),
+    requestDigest: decodeHash(o.requestDigest),
+    action: oneOf(o.action, COMMAND_RECEIPT_ACTIONS),
+    appliedControlRevision: integer(o.appliedControlRevision, 0, 100_000_000),
+    appliedContractRevision: integer(o.appliedContractRevision, 1, 10_000),
+    ...(o.executionId === undefined
+      ? {}
+      : { executionId: decodeId(o.executionId) }),
+    ...(o.resumeStatus === undefined
+      ? {}
+      : {
+          resumeStatus: oneOf(o.resumeStatus, [
+            "not-started",
+            "admitted",
+            "unknown",
+          ] as const),
+        }),
+    ...(o.resumeError === undefined
+      ? {}
+      : { resumeError: text(o.resumeError, 512) }),
+    committedAt: decodeTimestamp(o.committedAt),
+  };
+}
+
+export function decodeAmendmentDiff(v: unknown): AmendmentDiff {
+  const o = closed(v, [
+    "milestoneChanges",
+    "changedTopFields",
+    "checksAdded",
+    "checksRemoved",
+    "checksModified",
+    "limitsDelta",
+    "invalidatesCurrentSeal",
+    "sealInvalidationReasons",
+    "riskLevel",
+    "riskReasons",
+    ...(has(v, "installsChanged") ? ["installsChanged"] : []),
+  ]);
+  const milestoneChanges = list(o.milestoneChanges, EPIC_MAX_WAVES * 2, (c) => {
+    const m = closed(c, [
+      "id",
+      "op",
+      ...["title", "changedFields", "beforeIndex", "afterIndex"].filter((k) =>
+        has(c, k),
+      ),
+    ]);
+    return {
+      id: decodeMilestoneId(m.id),
+      op: oneOf(m.op, ["insert", "update", "remove", "move"] as const),
+      ...(m.title === undefined ? {} : { title: text(m.title, 256, true) }),
+      ...(m.changedFields === undefined
+        ? {}
+        : {
+            changedFields: list(m.changedFields, 16, (f) => text(f, 64, true)),
+          }),
+      ...(m.beforeIndex === undefined
+        ? {}
+        : { beforeIndex: integer(m.beforeIndex, 0, 1024) }),
+      ...(m.afterIndex === undefined
+        ? {}
+        : { afterIndex: integer(m.afterIndex, 0, 1024) }),
+    };
+  });
+  const checkEntry = (entry: unknown) => {
+    const e = closed(entry, ["name", "command"]);
+    return {
+      name: text(e.name, 128, true),
+      command: text(e.command, 4096, true),
+    };
+  };
+  if (
+    o.limitsDelta === null ||
+    typeof o.limitsDelta !== "object" ||
+    Array.isArray(o.limitsDelta)
+  )
+    throw new ContractError("invalid");
+  const limitsDelta: AmendmentDiff["limitsDelta"] = {};
+  for (const [k, rawDelta] of Object.entries(
+    o.limitsDelta as Record<string, unknown>,
+  )) {
+    const key = text(k, 64, true);
+    const d = closed(rawDelta, ["from", "to"]);
+    limitsDelta[key] = {
+      from:
+        d.from === null
+          ? null
+          : typeof d.from === "number" && Number.isFinite(d.from)
+            ? d.from
+            : (() => {
+                throw new ContractError("invalid");
+              })(),
+      to:
+        d.to === null
+          ? null
+          : typeof d.to === "number" && Number.isFinite(d.to)
+            ? d.to
+            : (() => {
+                throw new ContractError("invalid");
+              })(),
+    };
+  }
+  const installsChanged =
+    o.installsChanged === undefined
+      ? undefined
+      : (() => {
+          const ic = closed(o.installsChanged, ["from", "to"]);
+          return { from: bool(ic.from), to: bool(ic.to) };
+        })();
+  const decoded: AmendmentDiff = {
+    milestoneChanges,
+    changedTopFields: list(o.changedTopFields, 32, (f) => text(f, 64, true)),
+    checksAdded: list(o.checksAdded, 32, checkEntry),
+    checksRemoved: list(o.checksRemoved, 32, (n) => text(n, 128, true)),
+    checksModified: list(o.checksModified, 32, checkEntry),
+    ...(installsChanged ? { installsChanged } : {}),
+    limitsDelta,
+    invalidatesCurrentSeal: bool(o.invalidatesCurrentSeal),
+    sealInvalidationReasons: list(o.sealInvalidationReasons, 32, (r) =>
+      text(r, 512, true),
+    ),
+    riskLevel: oneOf(o.riskLevel, ["standard", "elevated"] as const),
+    riskReasons: list(o.riskReasons, 32, (r) => text(r, 512, true)),
+  };
+  canonicalJson(decoded, EPIC_AMENDMENT_DIFF_BYTES);
+  return decoded;
+}
+
+export function decodeEpicLedgerV1(v: unknown): EpicLedgerV1 {
   const o = closed(v, [
     "schema",
     "epicId",
@@ -1190,16 +2072,477 @@ export function decodeEpicLedger(v: unknown): EpicLedger {
     targetBranch: text(o.targetBranch, 256, true),
     status: oneOf(o.status, EPIC_STATUSES),
     currentWave: integer(o.currentWave, 0, 1024),
-    waves: list(o.waves, 32, decodeWaveRecord),
+    waves: list(o.waves, EPIC_MAX_WAVES, decodeWaveRecord),
     activeBreaker: nullable(o.activeBreaker, decodeCircuitBreakerRecord),
     ...(o.spentBudgetUsd === undefined
       ? {}
-      : { spentBudgetUsd: decodeBudgetUsd(o.spentBudgetUsd, false) }),
+      : { spentBudgetUsd: decodeSpentBudgetUsd(o.spentBudgetUsd) }),
     updatedAt: decodeTimestamp(o.updatedAt),
   };
 }
 
+export function decodeEpicLedgerV2(v: unknown): EpicLedgerV2 {
+  const o = closed(v, [
+    "schema",
+    "epicId",
+    "runId",
+    "orchestrationMode",
+    "delivery",
+    "targetBranch",
+    "status",
+    "controlRevision",
+    "contractRevision",
+    "agreementDigest",
+    "contractDigest",
+    "limits",
+    "activeExecutionId",
+    "currentWave",
+    "revisions",
+    "waves",
+    "usedMilestoneIds",
+    "breakpoints",
+    "pauseRequest",
+    "activePause",
+    "pendingDraft",
+    "sealedCandidate",
+    "spentBudgetUsd",
+    "recentCommands",
+    "updatedAt",
+  ]);
+  const revisions = list(o.revisions, 256, decodeRevisionRef);
+  if (!revisions.length) throw new ContractError("invalid");
+  const contractRevision = integer(o.contractRevision, 1, 10_000);
+  const latest = revisions.at(-1);
+  if (!latest || latest.revision !== contractRevision)
+    throw new ContractError("invalid");
+  for (let i = 0; i < revisions.length; i++) {
+    const rev = revisions[i];
+    if (rev.revision !== i + 1) throw new ContractError("invalid");
+    if (i === 0) {
+      if (rev.parentRevision !== null || rev.parentAgreementDigest !== null)
+        throw new ContractError("invalid");
+    } else {
+      const prev = revisions[i - 1];
+      if (
+        rev.parentRevision !== prev.revision ||
+        rev.parentAgreementDigest !== prev.agreementDigest
+      )
+        throw new ContractError("invalid");
+    }
+  }
+  const agreementDigest = decodeHash(o.agreementDigest);
+  const contractDigest = decodeHash(o.contractDigest);
+  if (
+    latest.agreementDigest !== agreementDigest ||
+    latest.contractDigest !== contractDigest
+  )
+    throw new ContractError("invalid");
+  const waves = list(o.waves, EPIC_MAX_WAVES, decodeWaveSummaryV2);
+  if (
+    !waves.length ||
+    (o.orchestrationMode === "single-wave" && waves.length !== 1) ||
+    (o.status === "completed" && waves.some((wave) => wave.status !== "done"))
+  )
+    throw new ContractError("invalid");
+  const usedMilestoneIds = list(o.usedMilestoneIds, 512, decodeMilestoneId);
+  const breakpoints = list(o.breakpoints, EPIC_MAX_WAVES, decodeMilestoneId);
+  if (new Set(breakpoints).size !== breakpoints.length)
+    throw new ContractError("invalid");
+  return {
+    schema: literal(o.schema, EPIC_SCHEMA_V2),
+    epicId: decodeEpicEntityId(o.epicId),
+    runId: decodeId(o.runId),
+    orchestrationMode: oneOf(o.orchestrationMode, ORCHESTRATION_MODES),
+    delivery: oneOf(o.delivery, ["local-merge", "working-copy"] as const),
+    targetBranch: text(o.targetBranch, 256, true),
+    status: oneOf(o.status, EPIC_STATUSES_V2),
+    controlRevision: integer(o.controlRevision, 0, 100_000_000),
+    contractRevision,
+    agreementDigest,
+    contractDigest,
+    limits: decodeEpicLimits(o.limits),
+    activeExecutionId: nullable(o.activeExecutionId, decodeId),
+    currentWave: integer(o.currentWave, 0, 1024),
+    revisions,
+    waves,
+    usedMilestoneIds: [...new Set(usedMilestoneIds)],
+    breakpoints,
+    pauseRequest: nullable(o.pauseRequest, decodePauseRequestState),
+    activePause: nullable(o.activePause, decodePauseState),
+    pendingDraft: nullable(o.pendingDraft, decodePendingDraftPointer),
+    sealedCandidate: nullable(o.sealedCandidate, decodeSealedCandidatePointer),
+    spentBudgetUsd: decodeSpentBudgetUsd(o.spentBudgetUsd),
+    recentCommands: list(
+      o.recentCommands,
+      EPIC_RECENT_COMMANDS_MAX,
+      decodeCommandReceipt,
+    ),
+    updatedAt: decodeTimestamp(o.updatedAt),
+  };
+}
+
+export function decodeSealedCandidateRecord(v: unknown): SealedCandidateRecord {
+  const o = closed(v, [
+    "schema",
+    "runId",
+    "milestoneId",
+    "attemptNo",
+    "checkpointSeq",
+    "checkpointRef",
+    "oid",
+    "base",
+    "agreementRevision",
+    "agreementDigest",
+    "contractDigest",
+    "scope",
+    "createdAt",
+    ...(has(v, "route") ? ["route"] : []),
+    ...(has(v, "baseline") ? ["baseline"] : []),
+  ]);
+  const checkpointRef = text(o.checkpointRef, 256, true);
+  if (!checkpointRef.startsWith("refs/cadence/runs/"))
+    throw new ContractError("invalid");
+  return {
+    schema: literal(o.schema, SEAL_SCHEMA),
+    runId: decodeId(o.runId),
+    milestoneId: decodeMilestoneId(o.milestoneId),
+    attemptNo: integer(o.attemptNo, 1, 10_000),
+    checkpointSeq: integer(o.checkpointSeq, 1, 1_000_000),
+    checkpointRef,
+    oid: decodeGitOid(o.oid),
+    base: decodeGitOid(o.base),
+    agreementRevision: integer(o.agreementRevision, 1, 10_000),
+    agreementDigest: decodeHash(o.agreementDigest),
+    contractDigest: decodeHash(o.contractDigest),
+    scope: list(o.scope, 2048, (p) => text(p, 512, true)),
+    ...(o.route !== undefined ? { route: o.route } : {}),
+    ...(o.baseline !== undefined ? { baseline: o.baseline } : {}),
+    createdAt: decodeTimestamp(o.createdAt),
+  };
+}
+
+export function decodeWorkflowWaveView(v: unknown): WorkflowWaveView {
+  const o = closed(v, ["milestoneId", "summary", "detail", "milestone"]);
+  return {
+    milestoneId: decodeMilestoneId(o.milestoneId),
+    summary: nullable(o.summary, decodeWaveSummaryV2),
+    detail: nullable(o.detail, decodeWaveDetailV2),
+    milestone: nullable(o.milestone, decodeGoalMilestone),
+  };
+}
+
+export function decodeWorkflowRevisionsView(v: unknown): WorkflowRevisionsView {
+  const o = closed(v, [
+    "currentRevision",
+    "total",
+    "page",
+    "totalPages",
+    "revisions",
+  ]);
+  const page = integer(o.page, 1, 10_000);
+  const totalPages = integer(o.totalPages, 1, 10_000);
+  if (page > totalPages) throw new ContractError("invalid");
+  return {
+    currentRevision: integer(o.currentRevision, 1, 10_000),
+    total: integer(o.total, 0, 10_000),
+    page,
+    totalPages,
+    revisions: list(o.revisions, 64, decodeRevisionRef),
+  };
+}
+
+function completeAmendment(
+  view: WorkflowAmendmentView,
+): view is WorkflowAmendmentView & {
+  pending: PendingDraftPointer;
+  diff: AmendmentDiff;
+  details: AmendmentDetails;
+} {
+  const { pending, diff, details } = view;
+  if (
+    !pending ||
+    !diff ||
+    !details ||
+    view.diagnostic !== undefined ||
+    !view.proposedContractDigest ||
+    !view.proposedAgreementDigest ||
+    view.baseRevision !== pending.baseRevision ||
+    view.baseAgreementDigest !== pending.baseAgreementDigest ||
+    view.summary !== pending.summary ||
+    view.createdAt !== pending.createdAt ||
+    diff.riskLevel !== pending.riskLevel
+  )
+    return false;
+  const fields = diff.changedTopFields;
+  let index = 0;
+  for (const change of diff.milestoneChanges) {
+    if (
+      !change.title ||
+      (change.op !== "insert" && change.beforeIndex === undefined) ||
+      (change.op !== "remove" && change.afterIndex === undefined)
+    )
+      return false;
+    if (change.op === "insert" || change.op === "update") {
+      const m = details.milestones?.[index++];
+      if (m?.id !== change.id || m.title !== change.title || !m.acceptance)
+        return false;
+    }
+  }
+  if (index !== details.milestones?.length) return false;
+  index = 0;
+  for (const changes of [diff.checksAdded, diff.checksModified]) {
+    for (const change of changes) {
+      const check = details.checks?.[index++];
+      if (check?.name !== change.name || check.command !== change.command)
+        return false;
+    }
+  }
+  if (index !== details.checks?.length) return false;
+  const present = {
+    goal: details.goal !== undefined,
+    globalSpec: details.globalSpec !== undefined,
+    nonGoals: details.nonGoals !== undefined,
+    checks: index + diff.checksRemoved.length > 0,
+    installs: diff.installsChanged !== undefined,
+    limits: Object.keys(diff.limitsDelta).length > 0,
+  };
+  return (
+    (fields.length > 0 || diff.milestoneChanges.length > 0) &&
+    fields.every((key) => Object.hasOwn(present, key)) &&
+    Object.entries(present).every(([key, set]) => fields.includes(key) === set)
+  );
+}
+
+/** A detail response is authority only for the exact run projection being reviewed. */
+export function currentAmendment(
+  epic: EpicProjection | undefined,
+  view: WorkflowAmendmentView | undefined,
+) {
+  const pointer = epic?.pendingDraft;
+  if (
+    epic?.schema !== EPIC_SCHEMA_V2 ||
+    epic.controlRevision === undefined ||
+    !pointer ||
+    !view ||
+    !completeAmendment(view) ||
+    view.pending.draftDigest !== pointer.draftDigest ||
+    view.pending.file !== pointer.file ||
+    view.pending.baseRevision !== pointer.baseRevision ||
+    view.pending.baseAgreementDigest !== pointer.baseAgreementDigest ||
+    view.pending.summary !== pointer.summary ||
+    view.pending.riskLevel !== pointer.riskLevel ||
+    view.pending.createdAt !== pointer.createdAt ||
+    view.baseRevision !== epic.contractRevision ||
+    view.baseAgreementDigest !== epic.agreementDigest ||
+    view.baseContractDigest !== epic.contractDigest
+  )
+    return undefined;
+  return view;
+}
+
+/** Show removals of optional check settings as well as additions. */
+export function amendmentCheckSettings(check: WorkflowCheck): string {
+  return JSON.stringify(
+    {
+      timeoutMs: check.timeoutMs ?? null,
+      tier: check.tier ?? null,
+      scope: check.scope ?? null,
+      exclusive: check.exclusive ?? null,
+      resourceLock: check.resourceLock ?? null,
+      outputAssertions: check.outputAssertions ?? null,
+    },
+    null,
+    2,
+  );
+}
+
+/** Inject the plan check decoder to avoid a runtime cycle with workflow.ts. */
+export function decodeWorkflowAmendmentView(
+  v: unknown,
+  decodeCheck: typeof decodeWorkflowCheck,
+): WorkflowAmendmentView {
+  if (has(v, "diagnostic")) {
+    const o = closed(v, ["pending", "diagnostic"]);
+    return {
+      pending: decodePendingDraftPointer(o.pending),
+      diagnostic: text(o.diagnostic, 1024, true),
+    };
+  }
+  if (!has(v, "diff")) {
+    const o = closed(v, ["pending"]);
+    if (o.pending !== null) throw new ContractError("invalid");
+    return { pending: null };
+  }
+  const o = closed(v, [
+    "pending",
+    "summary",
+    "baseRevision",
+    "baseAgreementDigest",
+    "baseContractDigest",
+    "proposedContractDigest",
+    "proposedAgreementDigest",
+    "diff",
+    "details",
+    "createdAt",
+  ]);
+  const diff = decodeAmendmentDiff(o.diff);
+  const d = closed(o.details, [
+    "milestones",
+    "checks",
+    ...["goal", "globalSpec", "nonGoals"].filter((key) =>
+      diff.changedTopFields.includes(key),
+    ),
+  ]);
+  const view: WorkflowAmendmentView = {
+    pending: decodePendingDraftPointer(o.pending),
+    summary: text(o.summary, 2048, true),
+    baseRevision: integer(o.baseRevision, 1, 10_000),
+    baseAgreementDigest: decodeHash(o.baseAgreementDigest),
+    baseContractDigest: decodeHash(o.baseContractDigest),
+    proposedContractDigest: decodeHash(o.proposedContractDigest),
+    proposedAgreementDigest: decodeHash(o.proposedAgreementDigest),
+    diff,
+    details: {
+      ...(d.goal === undefined ? {} : { goal: text(d.goal, 8192, true) }),
+      ...(d.globalSpec === undefined
+        ? {}
+        : { globalSpec: text(d.globalSpec, 32768) }),
+      ...(d.nonGoals === undefined
+        ? {}
+        : { nonGoals: list(d.nonGoals, 32, (item) => text(item, 1024, true)) }),
+      milestones: list(d.milestones, EPIC_MAX_WAVES, decodeGoalMilestone),
+      checks: list(d.checks, 16, (c) => decodeCheck(c, "checks", true)),
+    },
+    createdAt: decodeTimestamp(o.createdAt),
+  };
+  if (!completeAmendment(view)) throw new ContractError("invalid");
+  return view;
+}
+
+export function createPauseState(input: {
+  id: string;
+  kind: PauseKind;
+  reason: PauseReason;
+  waveMilestoneId: string;
+  waveIndex: number;
+  taskId?: string;
+  summary: string;
+  completedWaves: readonly number[];
+  evidence?: readonly string[];
+  options?: readonly CircuitBreakerDecision[];
+  createdAt?: number;
+}): PauseState {
+  const completedWaves = [...new Set(input.completedWaves)].sort(
+    (a, b) => a - b,
+  );
+  const defaultOptions: CircuitBreakerDecision[] =
+    input.kind === "user-pause" || input.kind === "breakpoint"
+      ? completedWaves.length > 0
+        ? ["resume", "rollback-wave", "abort"]
+        : ["resume", "abort"]
+      : completedWaves.length > 0
+        ? ["resume", "retry-wave", "rollback-wave", "abort"]
+        : ["resume", "retry-wave", "abort"];
+  const evidence = (input.evidence ?? [])
+    .map((e) => e.trim())
+    .filter(Boolean)
+    .slice(0, 64)
+    .map((e) => clipUtf8Bytes(e, 2048));
+  return decodePauseState({
+    id: input.id,
+    kind: input.kind,
+    reason: input.reason,
+    waveMilestoneId: input.waveMilestoneId,
+    waveIndex: input.waveIndex,
+    ...(input.taskId ? { taskId: input.taskId } : {}),
+    summary:
+      clipUtf8Bytes(input.summary.trim(), 4096) ||
+      `Wave ${input.waveIndex} paused (${input.reason}).`,
+    completedWaves,
+    evidence,
+    options: input.options?.length ? [...input.options] : defaultOptions,
+    createdAt: input.createdAt ?? Date.now(),
+  });
+}
+
+export function decodeEpicLedger(v: unknown): EpicLedger {
+  if (
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    (v as { schema?: unknown }).schema === EPIC_SCHEMA_V2
+  ) {
+    return decodeEpicLedgerV2(v);
+  }
+  return decodeEpicLedgerV1(v);
+}
+
+/** Convert a breaker/crash/rollback PauseState into a legacy CircuitBreakerRecord
+ * projection; user-pause and breakpoint return null so they are never shown as errors. */
+export function pauseStateToBreaker(
+  pause: PauseState | null | undefined,
+): CircuitBreakerRecord | null {
+  if (!pause) return null;
+  if (pause.kind === "user-pause" || pause.kind === "breakpoint") return null;
+  const reason: CircuitBreakerReason = (
+    CIRCUIT_BREAKER_REASONS as readonly string[]
+  ).includes(pause.reason)
+    ? (pause.reason as CircuitBreakerReason)
+    : "retry-limit";
+  return {
+    id: pause.id,
+    reason,
+    waveIndex: pause.waveIndex,
+    ...(pause.taskId ? { taskId: pause.taskId } : {}),
+    summary: pause.summary,
+    completedWaves: [...pause.completedWaves],
+    evidence: [...pause.evidence],
+    options: [...pause.options],
+    createdAt: pause.createdAt,
+    ...(pause.resolvedAt !== undefined ? { resolvedAt: pause.resolvedAt } : {}),
+    ...(pause.resolution ? { resolution: { ...pause.resolution } } : {}),
+  };
+}
+
+export function breakerToPauseState(
+  breaker: CircuitBreakerRecord,
+  waveMilestoneId: string,
+  kind: PauseKind = "breaker",
+): PauseState {
+  return {
+    id: breaker.id,
+    kind,
+    reason: breaker.reason,
+    waveMilestoneId,
+    waveIndex: breaker.waveIndex,
+    ...(breaker.taskId ? { taskId: breaker.taskId } : {}),
+    summary: breaker.summary,
+    completedWaves: [...breaker.completedWaves],
+    evidence: [...breaker.evidence],
+    options: [...breaker.options],
+    createdAt: breaker.createdAt,
+    ...(breaker.resolvedAt !== undefined
+      ? { resolvedAt: breaker.resolvedAt }
+      : {}),
+    ...(breaker.resolution ? { resolution: { ...breaker.resolution } } : {}),
+  };
+}
+
 export function decodeEpicProjection(v: unknown): EpicProjection {
+  const optionalKeys = [
+    "schema",
+    "orchestrationMode",
+    "waveSummaries",
+    "activePause",
+    "pauseRequest",
+    "breakpoints",
+    "pendingDraft",
+    "controlRevision",
+    "contractRevision",
+    "agreementDigest",
+    "activeExecutionId",
+    "spentBudgetUsd",
+  ].filter((k) => has(v, k));
   const o = closed(v, [
     "epicId",
     "status",
@@ -1210,24 +2553,71 @@ export function decodeEpicProjection(v: unknown): EpicProjection {
     "activeBreaker",
     "limits",
     "contractDigest",
+    ...optionalKeys,
   ]);
-  const milestones = list(o.milestones, 32, (item) => {
+  const milestones = list(o.milestones, EPIC_MAX_WAVES, (item) => {
     const m = closed(item, ["id", "title", "acceptance", "status"]);
     return {
       id: decodeMilestoneId(m.id),
       title: text(m.title, 256, true),
-      acceptance: text(m.acceptance, 2048, true),
+      acceptance: text(m.acceptance, 2048, false),
       status: oneOf(m.status, MILESTONE_PROJECTION_STATUSES),
     };
   });
   return {
+    ...(o.schema === undefined
+      ? {}
+      : { schema: oneOf(o.schema, [EPIC_SCHEMA, EPIC_SCHEMA_V2] as const) }),
     epicId: decodeEpicEntityId(o.epicId),
+    ...(o.orchestrationMode === undefined
+      ? {}
+      : {
+          orchestrationMode: oneOf(o.orchestrationMode, ORCHESTRATION_MODES),
+        }),
     status: oneOf(o.status, EPIC_STATUSES),
     currentWave: integer(o.currentWave, 0, 1024),
-    totalWaves: integer(o.totalWaves, 0, 32),
+    totalWaves: integer(o.totalWaves, 0, EPIC_MAX_WAVES),
     milestones,
-    waves: list(o.waves, 32, decodeWaveRecord),
+    waves: list(o.waves, EPIC_MAX_WAVES, decodeWaveRecord),
+    ...(o.waveSummaries === undefined
+      ? {}
+      : {
+          waveSummaries: list(
+            o.waveSummaries,
+            EPIC_MAX_WAVES,
+            decodeWaveSummaryV2,
+          ),
+        }),
     activeBreaker: nullable(o.activeBreaker, decodeCircuitBreakerRecord),
+    ...(o.activePause === undefined
+      ? {}
+      : { activePause: nullable(o.activePause, decodePauseState) }),
+    ...(o.pauseRequest === undefined
+      ? {}
+      : { pauseRequest: nullable(o.pauseRequest, decodePauseRequestState) }),
+    ...(o.breakpoints === undefined
+      ? {}
+      : {
+          breakpoints: list(o.breakpoints, EPIC_MAX_WAVES, decodeMilestoneId),
+        }),
+    ...(o.pendingDraft === undefined
+      ? {}
+      : { pendingDraft: nullable(o.pendingDraft, decodePendingDraftPointer) }),
+    ...(o.controlRevision === undefined
+      ? {}
+      : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+    ...(o.contractRevision === undefined
+      ? {}
+      : { contractRevision: integer(o.contractRevision, 1, 10_000) }),
+    ...(o.agreementDigest === undefined
+      ? {}
+      : { agreementDigest: decodeHash(o.agreementDigest) }),
+    ...(o.activeExecutionId === undefined
+      ? {}
+      : { activeExecutionId: nullable(o.activeExecutionId, decodeId) }),
+    ...(o.spentBudgetUsd === undefined
+      ? {}
+      : { spentBudgetUsd: decodeSpentBudgetUsd(o.spentBudgetUsd) }),
     limits: decodeEpicLimits(o.limits),
     contractDigest: decodeHash(o.contractDigest),
   };
@@ -1241,9 +2631,112 @@ const ACTIVE_WAVE_STATUSES = new Set<WaveStatus>([
 ]);
 const DONE_WAVE_STATUSES = new Set<WaveStatus>(["merged", "done"]);
 
-/** Project a durable EpicLedger into the bounded summary carried on WorkflowRun
- * and displayed by WebUI/CLI surfaces. Pure and side-effect free. */
-export function projectEpicLedger(ledger: EpicLedger): EpicProjection {
+/** Project a durable EpicLedger (v1 or v2) into the bounded summary carried on
+ * WorkflowRun and displayed by WebUI/CLI surfaces. Pure and side-effect free. */
+export function projectEpicLedger(
+  ledger: EpicLedger,
+  options: {
+    waveDetails?: ReadonlyMap<string, WaveDetailV2>;
+    contract?: GoalContract;
+  } = {},
+): EpicProjection {
+  if (isEpicLedgerV2(ledger)) {
+    const milestoneById = new Map(
+      (options.contract?.milestones ?? []).map((m) => [m.id, m]),
+    );
+    const clipAcceptance = ledger.waves.length > 8 ? 256 : 2048;
+    let latestDoneIdx = -1;
+    for (const w of ledger.waves) {
+      if (w.status === "done") latestDoneIdx = Math.max(latestDoneIdx, w.index);
+    }
+    const expandedIndices = new Set<number>([ledger.currentWave]);
+    if (latestDoneIdx >= 0) expandedIndices.add(latestDoneIdx);
+
+    const milestones: EpicMilestoneProjection[] = ledger.waves.map((wave) => {
+      const m = milestoneById.get(wave.milestoneId);
+      let status: EpicMilestoneProjection["status"] = "pending";
+      if (wave.status === "done") status = "done";
+      else if (wave.status === "paused") status = "paused";
+      else if (ACTIVE_WAVE_STATUSES.has(wave.status)) status = "active";
+      else if (
+        ledger.status === "paused" &&
+        ledger.activePause?.waveIndex === wave.index
+      ) {
+        status = ledger.activePause.kind === "breaker" ? "blocked" : "paused";
+      }
+      const rawAcceptance = m?.acceptance ?? wave.title;
+      return {
+        id: wave.milestoneId,
+        title: m?.title ?? wave.title,
+        acceptance: clipUtf8Bytes(rawAcceptance, clipAcceptance),
+        status,
+      };
+    });
+
+    const activeBreaker = pauseStateToBreaker(ledger.activePause);
+    const waves: WaveRecord[] = ledger.waves.map((summary) => {
+      const detail = expandedIndices.has(summary.index)
+        ? options.waveDetails?.get(summary.milestoneId)
+        : undefined;
+      return {
+        index: summary.index,
+        milestoneIds: [summary.milestoneId],
+        status: summary.status,
+        baseCommit: summary.baseCommit,
+        checkpointCommit: summary.checkpointCommit,
+        checkpointRef: summary.checkpointRef,
+        ...(detail?.planDigest ? { planDigest: detail.planDigest } : {}),
+        retries: summary.retries,
+        tasks: detail ? structuredClone(detail.tasks) : [],
+        ...(detail?.agents?.length
+          ? { agents: structuredClone(detail.agents) }
+          : {}),
+        ...(detail?.verifierVerdict
+          ? { verifierVerdict: structuredClone(detail.verifierVerdict) }
+          : {}),
+        ...(activeBreaker && activeBreaker.waveIndex === summary.index
+          ? { breaker: structuredClone(activeBreaker) }
+          : {}),
+        ...(summary.startedAt !== undefined
+          ? { startedAt: summary.startedAt }
+          : {}),
+        ...(summary.settledAt !== undefined
+          ? { settledAt: summary.settledAt }
+          : {}),
+      };
+    });
+
+    return {
+      schema: EPIC_SCHEMA_V2,
+      epicId: ledger.epicId,
+      orchestrationMode: ledger.orchestrationMode,
+      status: ledger.status,
+      currentWave: ledger.currentWave,
+      totalWaves: ledger.waves.length,
+      milestones,
+      waves,
+      waveSummaries: structuredClone(ledger.waves),
+      activeBreaker,
+      activePause: ledger.activePause
+        ? structuredClone(ledger.activePause)
+        : null,
+      pauseRequest: ledger.pauseRequest
+        ? structuredClone(ledger.pauseRequest)
+        : null,
+      breakpoints: [...ledger.breakpoints],
+      pendingDraft: ledger.pendingDraft
+        ? structuredClone(ledger.pendingDraft)
+        : null,
+      controlRevision: ledger.controlRevision,
+      contractRevision: ledger.contractRevision,
+      agreementDigest: ledger.agreementDigest,
+      activeExecutionId: ledger.activeExecutionId,
+      spentBudgetUsd: ledger.spentBudgetUsd,
+      limits: { ...ledger.limits },
+      contractDigest: ledger.contractDigest,
+    };
+  }
+
   const milestones: EpicMilestoneProjection[] = ledger.contract.milestones.map(
     (milestone) => {
       const waves = ledger.waves.filter((w) =>
@@ -1252,6 +2745,7 @@ export function projectEpicLedger(ledger: EpicLedger): EpicProjection {
       let status: EpicMilestoneProjection["status"] = "pending";
       if (waves.length > 0) {
         if (waves.some((w) => w.status === "blocked")) status = "blocked";
+        else if (waves.some((w) => w.status === "paused")) status = "paused";
         else if (waves.some((w) => ACTIVE_WAVE_STATUSES.has(w.status)))
           status = "active";
         else if (waves.every((w) => DONE_WAVE_STATUSES.has(w.status)))
@@ -1289,6 +2783,9 @@ export interface ParsedSpecMarkdown {
   nonGoals: string[];
   acceptance: string;
   design: string;
+  /** Original Markdown with the `## Milestones` section stripped cleanly so
+   * `milestones[]` is the sole authoritative wave list without duplication. */
+  globalSpec: string;
 }
 
 const HEADING_PREFIX_RE =
@@ -1331,21 +2828,53 @@ function clipTitle(value: string, maxBytes = 200): string {
   return clipUtf8Bytes(line, maxBytes);
 }
 
-/** Deterministically extract coarse milestones, non-goals, acceptance summary
- * and remaining design text from a Markdown specification. */
-export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
+/** Deterministically extract coarse milestones, non-goals, acceptance summary,
+ * remaining design text, and stripped globalSpec from a Markdown specification.
+ * In `strict: true` mode (used for v2 admission/amendment), excess milestones,
+ * duplicate explicit IDs, or over-budget entries throw `SpecParseError` instead
+ * of silently truncating or dropping requirements. */
+export function parseSpecMarkdown(
+  spec: string,
+  options: { strict?: boolean; maxMilestones?: number } = {},
+): ParsedSpecMarkdown {
+  const strict = Boolean(options.strict);
+  const maxMilestones = options.maxMilestones ?? EPIC_MAX_WAVES;
   const lines = spec.replace(/\r\n/gu, "\n").split("\n");
-  type Section = "design" | "milestones" | "nonGoals" | "acceptance";
-  let current: Section = "design";
-  let milestoneDepth = 0;
-  const sections: Record<Section, string[]> = {
-    design: [],
-    milestones: [],
-    nonGoals: [],
-    acceptance: [],
+  const sections = {
+    design: [] as string[],
+    milestones: [] as (string | { fence: string })[],
+    nonGoals: [] as string[],
+    acceptance: [] as string[],
   };
+  let current: keyof typeof sections = "design";
+  let milestoneDepth = 0;
+  const globalLines: string[] = [];
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const left = line.trimStart();
+    const marker = /^(?:`{3,}|~{3,})/u.exec(left)?.[0];
+    if (marker && (marker[0] === "~" || !left.includes("`", marker.length))) {
+      // Consume the whole example before recognizing headings or milestone items.
+      // A closer must use the same marker, be at least as long, and stand alone.
+      const start = i;
+      while (i + 1 < lines.length) {
+        const candidate = lines[++i].trim();
+        if (candidate.startsWith(marker) && /^(?:`+|~+)$/u.test(candidate))
+          break;
+      }
+      if (current === "milestones") {
+        const fence = lines.slice(start, i + 1).join("\n");
+        sections.milestones.push({ fence });
+      } else {
+        for (let j = start; j <= i; j++) {
+          sections[current].push(lines[j]);
+          globalLines.push(lines[j]);
+        }
+      }
+      continue;
+    }
+
     const heading = /^(#{1,3})\s+(.+?)\s*#*$/u.exec(line);
     if (heading) {
       const level = heading[1].length;
@@ -1359,6 +2888,7 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
       const label = stripHeadingPrefix(heading[2]);
       if (NON_GOALS_HEADING.test(label)) {
         current = "nonGoals";
+        globalLines.push(line);
         continue;
       }
       if (MILESTONE_HEADING.test(label)) {
@@ -1368,23 +2898,38 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
       }
       if (ACCEPTANCE_HEADING.test(label)) {
         current = "acceptance";
+        globalLines.push(line);
         continue;
       }
       current = "design";
+      globalLines.push(line);
+      sections.design.push(line);
+      continue;
     }
     sections[current].push(line);
+    if (current !== "milestones") globalLines.push(line);
   }
 
   const milestones: GoalMilestone[] = [];
   const usedIds = new Set<string>();
   const allocId = (preferred?: string): string => {
-    if (
-      preferred &&
-      MILESTONE_ID_RE.test(preferred) &&
-      !usedIds.has(preferred)
-    ) {
-      usedIds.add(preferred);
-      return preferred;
+    if (preferred !== undefined) {
+      if (!MILESTONE_ID_RE.test(preferred) || preferred.includes("..")) {
+        if (strict)
+          throw new SpecParseError(
+            "spec",
+            `invalid milestone ID "${preferred}"`,
+          );
+      } else if (usedIds.has(preferred)) {
+        if (strict)
+          throw new SpecParseError(
+            "spec",
+            `duplicate milestone ID "${preferred}"`,
+          );
+      } else {
+        usedIds.add(preferred);
+        return preferred;
+      }
     }
     let n = milestones.length + 1;
     while (usedIds.has(`m${n}`)) n++;
@@ -1393,23 +2938,48 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
     return id;
   };
 
-  for (const rawLine of sections.milestones) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    const itemMatch =
-      /^(?:###\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)(.+)$/u.exec(trimmed);
+  let afterFence = false;
+  for (const entry of sections.milestones) {
+    const fenced = typeof entry !== "string";
+    const content = fenced ? entry.fence : entry.trim();
+    if (!content) continue;
+    const separator = fenced || afterFence ? "\n" : " ";
+    afterFence = fenced;
+    const itemMatch = fenced
+      ? null
+      : /^(?:###\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)(.+)$/u.exec(content);
     if (!itemMatch) {
       // Continuation line augments the previous milestone's acceptance text.
       const prev = milestones.at(-1);
-      if (
-        prev &&
-        utf8Length(prev.acceptance) + utf8Length(trimmed) + 1 <= 2048
-      ) {
-        prev.acceptance = `${prev.acceptance} ${trimmed}`.trim();
+      if (!prev) {
+        if (strict) {
+          throw new SpecParseError(
+            "spec",
+            "unattributed prose inside Milestones section before first milestone item",
+          );
+        }
+        continue;
+      }
+      const nextLen = utf8Length(prev.acceptance) + utf8Length(content) + 1;
+      if (nextLen <= 2048) {
+        prev.acceptance += separator + content;
+      } else if (strict) {
+        throw new SpecParseError(
+          "spec",
+          `milestone "${prev.id}" acceptance exceeds 2048 UTF-8 bytes with continuation lines`,
+        );
       }
       continue;
     }
-    if (milestones.length >= 32) break;
+    if (milestones.length >= maxMilestones) {
+      if (strict) {
+        throw new SpecParseError(
+          "spec",
+          `milestones count exceeds maximum of ${maxMilestones}`,
+        );
+      }
+      break;
+    }
     const body = itemMatch[1].trim();
     if (!body) continue;
     const bracketed =
@@ -1422,8 +2992,22 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
       /^\*\*(.+?)\*\*\s*(?:[：:。.;；\-–—]\s*)?(.+)$/u.exec(rest) ??
       /^(.{2,160}?)[。；]\s*(.+)$/u.exec(rest) ??
       /^(.{2,160}?)\.\s+(.+)$/u.exec(rest);
-    const title = clipTitle(split ? split[1] : rest, 256);
-    const acceptance = clipUtf8Bytes((split ? split[2] : rest).trim(), 2048);
+    const rawTitle = (split ? split[1] : rest).trim();
+    const rawAcceptance = (split ? split[2] : rest).trim();
+    if (strict && utf8Length(rawTitle) > 256) {
+      throw new SpecParseError(
+        "spec",
+        `milestone title exceeds 256 UTF-8 bytes: "${clipUtf8Bytes(rawTitle, 80)}..."`,
+      );
+    }
+    if (strict && utf8Length(rawAcceptance) > 2048) {
+      throw new SpecParseError(
+        "spec",
+        `milestone "${preferredId ?? `m${milestones.length + 1}`}" acceptance exceeds 2048 UTF-8 bytes`,
+      );
+    }
+    const title = clipTitle(rawTitle, 256);
+    const acceptance = clipUtf8Bytes(rawAcceptance, 2048);
     if (!title) continue;
     milestones.push({
       id: allocId(preferredId),
@@ -1437,12 +3021,38 @@ export function parseSpecMarkdown(spec: string): ParsedSpecMarkdown {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     const item = /^(?:[-*+]\s+|\d+[.)]\s+)?(.+)$/u.exec(trimmed)?.[1]?.trim();
-    if (item && nonGoals.length < 32) nonGoals.push(clipUtf8Bytes(item, 1024));
+    if (!item) continue;
+    if (nonGoals.length >= 32) {
+      if (strict) {
+        throw new SpecParseError(
+          "spec",
+          "Non-Goals section exceeds maximum of 32 items",
+        );
+      }
+      break;
+    }
+    if (strict && utf8Length(item) > 1024) {
+      throw new SpecParseError(
+        "spec",
+        "Non-Goal entry exceeds 1024 UTF-8 bytes",
+      );
+    }
+    nonGoals.push(clipUtf8Bytes(item, 1024));
   }
 
   const acceptance = sections.acceptance.join("\n").trim();
   const design = sections.design.join("\n").trim();
-  return { milestones, nonGoals, acceptance, design };
+  const globalSpec = globalLines
+    .join("\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+  if (strict && utf8Length(globalSpec) > 32768) {
+    throw new SpecParseError(
+      "spec",
+      `global specification outside Milestones exceeds 32768 UTF-8 bytes (${utf8Length(globalSpec)} bytes)`,
+    );
+  }
+  return { milestones, nonGoals, acceptance, design, globalSpec };
 }
 
 export interface BuildGoalContractInput {
@@ -1455,14 +3065,24 @@ export interface BuildGoalContractInput {
   milestones?: GoalMilestone[];
   nonGoals?: string[];
   submittedDesign?: SubmittedDesignSnapshot;
+  /** When true, parse strictly without silent truncation and strip `## Milestones`
+   * from `contract.spec` so `milestones[]` is the sole authoritative wave list. */
+  strict?: boolean;
+  stripMilestones?: boolean;
 }
 
 /** Construct an immutable GoalContract with a deterministic SHA-256 contractDigest.
- * Small goals without explicit milestones degenerate cleanly to 1 milestone / 1 Wave. */
+ * Small goals without explicit milestones degenerate cleanly to 1 milestone / 1 Wave.
+ * When `limits.maxWaves` is omitted, defaults to `max(DEFAULT_EPIC_LIMITS.maxWaves, milestones.length)`. */
 export function buildGoalContract(input: BuildGoalContractInput): GoalContract {
   const goal = text(input.goal, 8192, true);
-  const spec = text(input.spec, 32768, true);
-  const parsed = parseSpecMarkdown(spec);
+  const rawMax =
+    input.strict || input.stripMilestones ? EPIC_RAW_SPEC_BYTES : 32768;
+  const rawSpec = text(input.spec, rawMax, false);
+  const parsed = parseSpecMarkdown(rawSpec, {
+    strict: Boolean(input.strict),
+    maxMilestones: EPIC_MAX_WAVES,
+  });
   const milestones: GoalMilestone[] = input.milestones?.length
     ? input.milestones
     : parsed.milestones.length
@@ -1475,7 +3095,21 @@ export function buildGoalContract(input: BuildGoalContractInput): GoalContract {
           },
         ];
   const nonGoals = input.nonGoals ?? parsed.nonGoals;
-  const limits = normalizeEpicLimits(input.limits);
+  const explicitMaxWaves = input.limits?.maxWaves;
+  const defaultMaxWaves = Math.min(
+    EPIC_MAX_WAVES,
+    Math.max(DEFAULT_EPIC_LIMITS.maxWaves, milestones.length),
+  );
+  const limits = normalizeEpicLimits({
+    ...(input.limits ?? {}),
+    maxWaves: explicitMaxWaves ?? defaultMaxWaves,
+  });
+  const spec =
+    input.stripMilestones || input.strict
+      ? parsed.globalSpec
+      : utf8Length(rawSpec) <= 32768
+        ? rawSpec
+        : parsed.globalSpec;
   const payload = {
     goal,
     spec,

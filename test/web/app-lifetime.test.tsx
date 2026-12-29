@@ -13,9 +13,18 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
+import type { ReceiptLookup } from "../../src/service-contract.ts";
 import { App } from "../../web/src/App";
 import * as appDialogsMod from "../../web/src/app/AppDialogs";
 import { useBackgroundNotifications } from "../../web/src/app/AppNotifications";
+import {
+  preloadProjectPicker,
+  preloadServiceDialog,
+} from "../../web/src/app/app-capabilities";
+import {
+  LazyProjectPicker,
+  LazyServiceDialog,
+} from "../../web/src/app/lazy-views";
 import { useAppCacheSync } from "../../web/src/app/use-app-cache-sync";
 import { useAppShortcuts } from "../../web/src/app/use-app-shortcuts";
 import { useGuardedNavigation } from "../../web/src/app/use-guarded-navigation";
@@ -23,13 +32,16 @@ import { ConversationViewCache } from "../../web/src/client/conversation-cache";
 import { requestNotificationPermission } from "../../web/src/client/notification-permission";
 import { ObservationAccess } from "../../web/src/client/observer";
 import * as workspaceMod from "../../web/src/client/use-workspace";
+import { ReceiptPanel } from "../../web/src/components/actions/ReceiptPanel";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import * as shellMod from "../../web/src/layout/AppShell";
+import { lazyComponent } from "../../web/src/layout/lazy-component";
 import {
   DEFAULT_LAYOUT,
   workspaceLayout,
 } from "../../web/src/layout/workspace-layout";
-import { transport } from "./fixtures";
+import { deferred } from "../helpers/service-http-fixture.ts";
+import { receipt, transport } from "./fixtures";
 
 function headlessRoot() {
   vi.stubGlobal("window", {
@@ -49,6 +61,25 @@ function headlessRoot() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("ignores failed overlay hints without hiding explicit failures or poisoning retries", async () => {
+  for (const [view, hint] of [
+    [LazyProjectPicker, preloadProjectPicker],
+    [LazyServiceDialog, preloadServiceDialog],
+  ] as const) {
+    let loads = 0;
+    const overlay = lazyComponent(async () => {
+      if (++loads === 1) throw new Error("offline");
+      return () => null;
+    });
+    vi.spyOn(view, "preload").mockImplementation(overlay.preload);
+    const warming = hint();
+    await expect(view.preload()).rejects.toThrow("offline");
+    await warming;
+    await view.preload();
+    expect(loads).toBe(2);
+  }
 });
 
 it("uses site notification permission, never re-prompts after dismissal and closes alerts on revocation", async () => {
@@ -304,6 +335,77 @@ function elementsWhere<P extends Record<string, unknown>>(
     ...elementsWhere(node.props.children as ReactNode, match),
   ];
 }
+
+it("recovers from a rejected receipt read and ignores replies from a replaced client", async () => {
+  const root = headlessRoot();
+  const previous = new ServiceClient(transport());
+  const current = new ServiceClient(transport());
+  const result = receipt();
+  const oldRead = deferred<ReceiptLookup>();
+  const newRead = deferred<ReceiptLookup>();
+  const onChange = vi.fn();
+  let panel!: ReactNode;
+  function Probe({
+    client,
+    commandId,
+  }: {
+    client: ServiceClient;
+    commandId: string;
+  }) {
+    panel = ReceiptPanel({ client, value: { commandId }, onChange });
+    return null;
+  }
+  const button = () =>
+    elementsWhere<{ disabled: boolean; onClick(): void }>(
+      panel,
+      (element) => element.type === "button",
+    )[0].props;
+  const draw = (client: ServiceClient, commandId: string) =>
+    act(async () => {
+      root.render(<Probe client={client} commandId={commandId} />);
+    });
+  try {
+    await draw(previous, "not-a-uuid");
+    await act(async () => {
+      button().onClick();
+    });
+    expect(button().disabled).toBe(false);
+    expect(renderToStaticMarkup(panel)).toContain('role="alert"');
+    expect(onChange).not.toHaveBeenCalled();
+
+    const old = vi
+      .spyOn(previous, "receipt")
+      .mockReturnValueOnce(oldRead.promise);
+    vi.spyOn(current, "receipt").mockReturnValueOnce(newRead.promise);
+    await draw(previous, result.commandId);
+    await act(async () => {
+      button().onClick();
+    });
+    expect(button().disabled).toBe(true);
+    await draw(current, result.commandId);
+    expect(old.mock.calls[0][1]?.aborted).toBe(true);
+    expect(button().disabled).toBe(false);
+    await act(async () => {
+      button().onClick();
+    });
+    await act(async () => {
+      oldRead.resolve({ status: "found", receipt: result });
+    });
+    expect(button().disabled).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    const lookup = { status: "found" as const, receipt: result };
+    await act(async () => {
+      newRead.resolve(lookup);
+    });
+    expect(button().disabled).toBe(false);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      commandId: result.commandId,
+      lookup,
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("closes every remaining background notification even if an earlier close throws", async () => {
   const root = headlessRoot();

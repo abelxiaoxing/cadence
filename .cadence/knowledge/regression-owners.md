@@ -21,9 +21,9 @@ Anchors: `test/engineer-session.test.ts`, `test/workflow-delivery.test.ts`, `tes
 ### Thin protocol, rolling-wave Epics, guards and scheduler locks
 
 Protocol normalization, unified status/step pagination and `CoordinatorGuard` transparency live in `test/protocol-slim-regressions.test.ts`.
-Epic contracts, pure `PolicyEvaluator`, rolling-wave resume, crash recovery/rollback and multi-wave E2E own Phase A; `write-scope-guard`, `protected-tests-verifier` and `scheduler-resource-locks` own Phase B and Phase C execution invariants.
+Epic contracts, pure `PolicyEvaluator`, v2 capacity/recovery, pause/breakpoints/amendment/lane-mutex, rolling-wave resume, crash recovery/rollback and multi-wave E2E own rolling Epic delivery; `write-scope-guard`, `protected-tests-verifier` and `scheduler-resource-locks` own execution invariants.
 
-Anchors: `test/protocol-slim-regressions.test.ts`, `test/epic-contracts.test.ts`, `test/epic-policy-evaluator.test.ts`, `test/epic-rolling-wave-resume.test.ts`, `test/epic-crash-recovery-rollback.test.ts`, `test/epic-multi-wave-e2e.test.ts`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`, `test/scheduler-resource-locks.test.ts`
+Anchors: `test/protocol-slim-regressions.test.ts`, `test/epic-contracts.test.ts`, `test/epic-policy-evaluator.test.ts`, `test/epic-v2-capacity-recovery.test.ts`, `test/epic-pause-amend.test.ts`, `test/epic-pause-now-fault-injection.test.ts`, `test/epic-rolling-wave-resume.test.ts`, `test/epic-crash-recovery-rollback.test.ts`, `test/epic-multi-wave-e2e.test.ts`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`, `test/scheduler-resource-locks.test.ts`
 
 ### Gateway, owner lifetimes, self-heal and maintenance
 
@@ -39,7 +39,7 @@ Pair the owner test for shared control, direct delivery and design binding with 
 Pair `test/worker-generation.test.ts` and `test/worker-recovery.test.ts` with the SDK coverage in `test/worker-model.test.mjs` and `test/worker-transports.test.mjs`.
 `test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts; `test/workflow-candidate.test.ts` covers candidate validation and retained test obligations during repairs.
 
-Anchors: `test/workbench-cadence-control.test.ts`, `test/shared-conversation-control.test.ts`, `test/workflow-reader.test.ts`, `test/workflow-candidate.test.ts`, `test/cadence-mode.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
+Anchors: `test/workbench-cadence-control.test.ts`, `test/shared-conversation-control.test.ts`, `test/workflow-reader.test.ts`, `test/workflow-candidate.test.ts`, `test/cadence-mode.test.ts`, `test/native-epic-amend.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
 
 ### WebUI rendering, streaming and theme suites
 
@@ -51,7 +51,7 @@ Paging and Agent reads: workflow-pages and chat-timeline; the latter covers cond
 Design Send draft isolation: `test/web/conversation-entry-presentation.test.tsx`.
 Theme cases split by input; see web-theme-tokens.
 
-Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/conversation-entry-presentation.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
+Anchors: `test/web/workflow.test.tsx`, `test/web/epic-amendment.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/conversation-entry-presentation.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
 
 ### Packaging and release audits
 

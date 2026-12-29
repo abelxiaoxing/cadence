@@ -17,13 +17,21 @@ import {
   formatWaveDagLines,
 } from "../src/native-workflow-summary.ts";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
-import { epicCheckpointRef } from "../src/service/contracts/epic.ts";
+import {
+  EPIC_SCHEMA_V2,
+  epicCheckpointRef,
+  isEpicLedgerV2,
+} from "../src/service/contracts/epic.ts";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowPlan } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
 import { parseWorktrees } from "../src/service/workflow-landing.ts";
-import { readEpicLedger } from "../src/service/workflows/epic-store.ts";
+import {
+  loadRevisionAgreement,
+  readEpicLedger,
+  readWaveDetail,
+} from "../src/service/workflows/epic-store.ts";
 import { WorkflowReader } from "../src/service/workflows/reader.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
@@ -491,13 +499,20 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(v1).toContain("src/consumer.ts");
       expect(v1).not.toContain('export const ALPHA = "alpha"');
 
-      // 5. Durable `epic.json` ledger + Git target branch + private checkpoint refs.
+      // 5. Durable `epic.json` (cadence-epic/2) ledger + Git target branch + private checkpoint refs.
       const ledger = readEpicLedger(workflows.store, runId)!;
       expect(ledger).toBeDefined();
+      expect(isEpicLedgerV2(ledger)).toBe(true);
+      if (!isEpicLedgerV2(ledger)) throw new Error("expected cadence-epic/2");
+      expect(ledger.schema).toBe(EPIC_SCHEMA_V2);
       expect(ledger.status).toBe("completed");
-      expect(ledger.activeBreaker).toBeNull();
-      expect(ledger.contract.allowAutoPush).toBe(false);
-      expect(ledger.contract.milestones.map((m) => m.id)).toEqual(["m1", "m2"]);
+      expect(ledger.activePause).toBeNull();
+      const agreement = loadRevisionAgreement(workflows.store, runId, ledger);
+      expect(agreement.contract.allowAutoPush).toBe(false);
+      expect(agreement.contract.milestones.map((m) => m.id)).toEqual([
+        "m1",
+        "m2",
+      ]);
       expect(ledger.waves).toHaveLength(2);
       expect(ledger.waves.map((w) => w.status)).toEqual(["done", "done"]);
 
@@ -506,8 +521,14 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(wave0Commit).toBe(wave0MergedCommitAtWave1Start);
       expect(ledger.waves[1].baseCommit).toBe(wave0Commit);
       expect(wave1Commit).not.toBe(wave0Commit);
-      expect(ledger.waves[0].verifierVerdict?.verdict).toBe("approved");
-      expect(ledger.waves[1].verifierVerdict?.verdict).toBe("approved");
+      expect(ledger.waves[0].verdictSummary?.verdict).toBe("approved");
+      expect(ledger.waves[1].verdictSummary?.verdict).toBe("approved");
+      expect(
+        readWaveDetail(workflows.store, runId, "m1")?.verifierVerdict?.verdict,
+      ).toBe("approved");
+      expect(
+        readWaveDetail(workflows.store, runId, "m2")?.verifierVerdict?.verdict,
+      ).toBe("approved");
 
       const ref0 = epicCheckpointRef(ledger.epicId, 0);
       const ref1 = epicCheckpointRef(ledger.epicId, 1);

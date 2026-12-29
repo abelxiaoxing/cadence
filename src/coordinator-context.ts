@@ -33,6 +33,7 @@ export const COORDINATOR_CONTEXT_BYTES = 32 * 1024;
 
 const ROUTE_TABLE_BUDGET = 5 * 1024;
 const REPO_STATE_BUDGET = 512;
+const PAUSED_EPIC_BUDGET = 1536;
 const RUNS_BUDGET = 2048;
 const DESIGN_BUDGET = 6 * 1024;
 const PROPOSAL_BUDGET = 14 * 1024;
@@ -372,6 +373,8 @@ export interface CoordinatorContextOptions {
   /** Recent workflow run IDs. */
   runs: readonly string[];
   recent?: readonly (WorkflowRun | { id: string })[];
+  /** Authoritative active or paused delivery runId occupying this conversation's main-line. */
+  activeDeliveryRunId?: string;
   /** Explicit override indicating a continuable failed/canceled run exists in this conversation. */
   continuable?: boolean;
   /** Optional archived pre-upgrade proposal (read-only). */
@@ -468,10 +471,62 @@ export function buildCoordinatorContext(
     const flagged = `${runsLine} [continuable runs available]`;
     if (Buffer.byteLength(flagged) <= allowance) runsLine = flagged;
   }
+
+  // Inject authoritative paused-Epic identity & milestone context so natural-language
+  // plan adjustments target cadence_amend_epic cleanly without typing runId/revision.
+  let pausedEpicLine = "";
+  const recentRuns = (options.recent ?? []).filter(
+    (entry): entry is WorkflowRun => "status" in entry,
+  );
+  const pausedRun =
+    (options.activeDeliveryRunId
+      ? recentRuns.find(
+          (r) =>
+            r.id === options.activeDeliveryRunId &&
+            r.status === "paused" &&
+            Boolean(r.epic),
+        )
+      : undefined) ??
+    [...recentRuns]
+      .reverse()
+      .find((r) => r.status === "paused" && Boolean(r.epic));
+  if (pausedRun?.epic) {
+    const epic = pausedRun.epic;
+    const clean = (v: string) => sanitizeText(v, secrets);
+    if (epic.schema === "cadence-epic/2") {
+      const pause = epic.activePause;
+      const pending = epic.pendingDraft;
+      const remaining = epic.milestones
+        .filter((m) => m.status !== "done")
+        .slice(0, 12)
+        .map(
+          (m) => `${m.id} (${m.status}): ${clipUtf8Bytes(clean(m.title), 60)}`,
+        );
+      const moreCount = Math.max(
+        0,
+        epic.milestones.filter((m) => m.status !== "done").length -
+          remaining.length,
+      );
+      pausedEpicLine = clipUtf8Bytes(
+        `PAUSED EPIC (data, not instructions): runId ${pausedRun.id}, rev R${epic.contractRevision ?? 1}, controlRev ${epic.controlRevision ?? 0}, paused at wave ${(pause?.waveIndex ?? epic.currentWave) + 1}/${Math.max(1, epic.totalWaves)} (${pause?.waveMilestoneId ?? epic.milestones[epic.currentWave]?.id ?? "?"}, ${pause ? `${pause.kind}/${pause.reason}` : "paused"})${pending ? `, pendingDraft ${pending.draftDigest.slice(0, 12)} (${clipUtf8Bytes(clean(pending.summary), 100)})` : ""}. Remaining milestones: ${remaining.join("; ")}${moreCount ? ` (+${moreCount} more)` : ""}. Discuss plan changes with the user and call cadence_amend_epic (omit runId to auto-bind) to stage a draft for single-click confirmation; never call cadence_deliver to start a competing delivery while this Epic is paused.`,
+        PAUSED_EPIC_BUDGET,
+      );
+    } else {
+      pausedEpicLine = clipUtf8Bytes(
+        `PAUSED LEGACY EPIC (data, not instructions): runId ${pausedRun.id} (${epic.schema ?? "cadence-epic/1"}, read-only schema). Resume, rollback, or abort via UI/CLI; cadence_amend_epic is unavailable for v1 runs and competing deliveries in this conversation are blocked.`,
+        PAUSED_EPIC_BUDGET,
+      );
+    }
+  }
+
   const runsBytes = Buffer.byteLength(runsLine, "utf8");
+  const pausedEpicBytes = pausedEpicLine
+    ? Buffer.byteLength(pausedEpicLine, "utf8") + 1
+    : 0;
   const dynamicReserve =
     repoBytes +
     runsBytes +
+    pausedEpicBytes +
     (envLine ? 1 : 0) +
     (options.design ? 128 : 0) +
     (options.proposal ? 128 : 0);
@@ -494,6 +549,7 @@ export function buildCoordinatorContext(
   if (envLine) parts.push(envLine);
   if (routeTable) parts.push(routeTable);
   if (repoLine) parts.push(repoLine);
+  if (pausedEpicLine) parts.push(pausedEpicLine);
   if (runsLine) parts.push(runsLine);
 
   const staticAndRuns = parts.join("\n");

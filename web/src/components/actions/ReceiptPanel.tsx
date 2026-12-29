@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { CommandObservation } from "../../client/receipts";
-import { useT } from "../../i18n/locale";
-import type { ServiceClient } from "../../types";
+import { describeError, useT } from "../../i18n/locale";
+import type { ReceiptLookup, ServiceClient } from "../../types";
 export function ReceiptPanel({
   client,
   value,
@@ -12,16 +12,40 @@ export function ReceiptPanel({
   onChange: (r: CommandObservation) => void;
 }) {
   const { t, tx } = useT();
-  const alive = useRef(true);
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => {
-    alive.current = true;
+  const target = useMemo(
+    () => ({
+      client,
+      commandId: value.commandId,
+      pending: null as AbortController | null,
+    }),
+    [client, value.commandId],
+  );
+  const [read, setRead] = useState<"idle" | "busy" | "failed">("idle");
+  useLayoutEffect(() => {
+    setRead("idle");
     return () => {
-      alive.current = false;
-      pending.current?.abort();
+      target.pending?.abort();
     };
-  }, []);
-  const [busy, setBusy] = useState(false);
+  }, [target]);
+
+  const refresh = async () => {
+    if (target.pending) return;
+    const request = new AbortController();
+    target.pending = request;
+    setRead("busy");
+    let lookup: ReceiptLookup;
+    try {
+      lookup = await target.client.receipt(target.commandId, request.signal);
+    } catch {
+      if (!request.signal.aborted) setRead("failed");
+      return;
+    } finally {
+      if (target.pending === request) target.pending = null;
+    }
+    if (request.signal.aborted) return;
+    setRead("idle");
+    onChange({ commandId: target.commandId, lookup });
+  };
   const receipt =
     value.receipt ??
     (value.lookup?.status === "found" ? value.lookup.receipt : undefined);
@@ -47,21 +71,10 @@ export function ReceiptPanel({
       {value.lookup && value.lookup.status !== "found" && (
         <p>{tx(value.lookup.status)}</p>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          pending.current = new AbortController();
-          void client
-            .receipt(value.commandId, pending.current.signal)
-            .then((lookup) => {
-              if (!alive.current) return;
-              onChange({ commandId: value.commandId, lookup });
-              setBusy(false);
-            });
-        }}
-      >
+      {read === "failed" && (
+        <p role="alert">{describeError(t, "receipt-inconclusive")}</p>
+      )}
+      <button type="button" disabled={read === "busy"} onClick={refresh}>
         {t("Read receipt again")}
       </button>
     </section>

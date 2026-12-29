@@ -7,6 +7,7 @@ import { ContractError } from "../contracts/core.ts";
 import {
   type CircuitBreakerReason,
   DEFAULT_EPIC_LIMITS,
+  isEpicLedgerV2,
   type WriteScope,
 } from "../contracts/epic.ts";
 import {
@@ -417,9 +418,16 @@ export class WriteScopeTracker {
     this.perTask.set(taskId, next);
     this.waveTotal += 1;
     if (live?.epic) {
-      const wave = live.epic.waves[live.epic.currentWave];
-      const entry = wave?.tasks.find((t) => t.id === taskId);
-      if (entry) entry.scopeViolations = Math.max(entry.scopeViolations, next);
+      if (isEpicLedgerV2(live.epic)) {
+        const entry = live.waveDetail?.tasks.find((t) => t.id === taskId);
+        if (entry)
+          entry.scopeViolations = Math.max(entry.scopeViolations, next);
+      } else {
+        const wave = live.epic.waves[live.epic.currentWave];
+        const entry = wave?.tasks.find((t) => t.id === taskId);
+        if (entry)
+          entry.scopeViolations = Math.max(entry.scopeViolations, next);
+      }
     }
     return {
       count: next,

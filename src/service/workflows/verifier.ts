@@ -33,6 +33,7 @@ import { runEngineer } from "./recovery.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
+  dispatchSignal,
   type ExecutableCheck,
   type Live,
   type Member,
@@ -79,7 +80,7 @@ export class WorkflowVerifier {
       ))
         owners.set(member.live.run.id, member);
     const links = this.store.confirmedLinks(live, cwd);
-    const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
+    const source = await sourceIdentityAsync(cwd, scope, dispatchSignal(live));
     const candidate = head ?? source;
     const required = new Map<string, WorkflowStep[]>();
     const gates = new Map<string, ExecutableCheck>();
@@ -138,7 +139,9 @@ export class WorkflowVerifier {
     );
     this.store.assertRunning(live);
     if (head) await assertCandidate(cwd, head, links);
-    if (source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal)))
+    if (
+      source !== (await sourceIdentityAsync(cwd, scope, dispatchSignal(live)))
+    )
       throw new ContractError("stale");
     if (verdict !== "passed")
       throw new AttemptFailure(
@@ -235,7 +238,9 @@ export class WorkflowVerifier {
     }
     if (head)
       await assertCandidate(cwd, head, this.store.confirmedLinks(live, cwd));
-    if (source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal)))
+    if (
+      source !== (await sourceIdentityAsync(cwd, scope, dispatchSignal(live)))
+    )
       throw new ContractError("stale");
     const tree = head
       ? (await gitText(cwd, ["rev-parse", `${head}^{tree}`])).trim()

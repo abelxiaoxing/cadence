@@ -6,11 +6,14 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { AppInspector } from "../../web/src/app/AppInspector";
+import { LazyFilePreviewLayer } from "../../web/src/app/lazy-views";
 import { useFilePreview } from "../../web/src/app/use-file-preview";
 import type { BrowserClient } from "../../web/src/client/browser";
 import {
   breadcrumbsFor,
   buildSearchTree,
+  createUserFilesClient,
+  formatFileSize,
   hostPath,
   renameSelectionRange,
   type UserFileEntry,
@@ -153,6 +156,81 @@ it("builds distinct grouped menus for file, folder and blank list targets, and t
   expect(rootItems.map((i) => i.id)).not.toContain("rename");
   expect(rootItems.map((i) => i.id)).not.toContain("copy-rel");
 });
+
+it("promotes rounded file sizes without carrying values that still display as 1023.9", () => {
+  const mib = 1024 ** 2;
+  const gib = 1024 ** 3;
+  expect(formatFileSize(1023)).toBe("1023 B");
+  expect(formatFileSize(1024)).toBe("1.0 KiB");
+  expect(formatFileSize(mib - 52)).toBe("1023.9 KiB");
+  expect(formatFileSize(mib - 51)).toBe("1.0 MiB");
+  expect(formatFileSize(gib - 52429)).toBe("1023.9 MiB");
+  expect(formatFileSize(gib - 52428)).toBe("1.00 GiB");
+});
+
+it.each(["xhr", "fetch"])(
+  "keeps the %s upload outcome when the progress display throws",
+  async (transport) => {
+    const file = new File(["ok"], "note.txt");
+    const value = {
+      path: file.name,
+      absPath: `/project/${file.name}`,
+      name: file.name,
+      size: file.size,
+    };
+    let body = JSON.stringify({ kind: "ok", value });
+    let httpStatus = 200;
+    class Upload {
+      upload: {
+        onprogress?(event: {
+          lengthComputable: boolean;
+          loaded: number;
+          total: number;
+        }): void;
+      } = {};
+      onload?: () => void;
+      status = httpStatus;
+      responseText = body;
+      open = vi.fn();
+      setRequestHeader = vi.fn();
+      send() {
+        this.upload.onprogress?.({
+          lengthComputable: true,
+          loaded: 1,
+          total: 2,
+        });
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", transport === "xhr" ? Upload : undefined);
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(body, { status: httpStatus }),
+    );
+    const seen: number[] = [];
+    const client = createUserFilesClient(() => "token");
+    const upload = () =>
+      client.upload("/project", "", file, (percent) => {
+        seen.push(percent);
+        throw new Error("display unavailable");
+      });
+    try {
+      await expect(upload()).resolves.toEqual(value);
+      expect(seen).toEqual(transport === "xhr" ? [50, 100] : [100]);
+      body = JSON.stringify({
+        kind: "error",
+        error: { code: "conflict", message: "file exists" },
+      });
+      httpStatus = 409;
+      await expect(upload()).rejects.toMatchObject({
+        code: "conflict",
+        message: "file exists",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("selects file stems excluding extensions on rename, builds free breadcrumbs and recursive search trees", () => {
   expect(renameSelectionRange("FilesPanel.tsx", false)).toEqual([0, 10]);
@@ -778,6 +856,52 @@ it("selecting another folder closes the open preview and drops its edits before 
   } finally {
     await panel.unmount();
     vi.unstubAllGlobals();
+  }
+});
+
+it("retries a rejected file preview hint on focus and still opens the selected file", async () => {
+  const preload = vi
+    .spyOn(LazyFilePreviewLayer, "preload")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(undefined);
+  const onOpenFile = vi.fn();
+  let tree!: ReactNode;
+  function Rows() {
+    tree = FileDirectoryList({
+      visibleEntries: [entry("dir", true), entry("note.txt")],
+      listError: null,
+      selected: null,
+      cutSrc: null,
+      renaming: null,
+      renameDraft: "",
+      renameBusy: false,
+      onNavigate: vi.fn(),
+      onOpenFile,
+      onReference: vi.fn(),
+      onStartRename: vi.fn(),
+      onRenameChange: vi.fn(),
+      onRenameSubmit: vi.fn(),
+      onRenameCancel: vi.fn(),
+      onOpenButtonMenu: vi.fn(),
+    });
+    return null;
+  }
+  try {
+    renderToStaticMarkup(<Rows />);
+    const [folder, file] = elementsWhere<{
+      className: string;
+      onMouseEnter(): void;
+      onFocus(): void;
+      onClick(): void;
+    }>(tree, (element) => element.props.className === "file-main");
+    expect(folder.props.onMouseEnter).toBeUndefined();
+    await file.props.onMouseEnter();
+    await file.props.onFocus();
+    file.props.onClick();
+    expect(preload).toHaveBeenCalledTimes(2);
+    expect(onOpenFile).toHaveBeenCalledWith("note.txt");
+  } finally {
+    preload.mockRestore();
   }
 });
 

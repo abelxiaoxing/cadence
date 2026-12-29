@@ -7,6 +7,7 @@ import { ServiceClient } from "../../src/service-client.ts";
 import {
   exportConversationMarkdown,
   formatConversationMarkdown,
+  triggerMarkdownDownload,
 } from "../../web/src/client/conversation-export";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { useChatTools } from "../../web/src/components/workspace/chat/use-chat-tools";
@@ -57,6 +58,41 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
 
     // Plaintext falls back to null without invented syntax tokens.
     expect(highlightCodeLines("hello", "plaintext")).toBeNull();
+  });
+
+  it("detaches the download link and releases its blob even when the browser refuses the click", () => {
+    vi.useFakeTimers();
+    const links = new Set<unknown>();
+    const link = {
+      click() {
+        expect(links.has(this)).toBe(true);
+        throw new Error("download blocked");
+      },
+      remove() {
+        links.delete(this);
+      },
+    };
+    vi.stubGlobal("document", {
+      createElement: () => link,
+      body: { appendChild: (node: unknown) => links.add(node) },
+    });
+    const url = "blob:export";
+    vi.spyOn(URL, "createObjectURL").mockReturnValue(url);
+    const revoke = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    try {
+      expect(() => triggerMarkdownDownload("Title", "# Title")).toThrow(
+        "download blocked",
+      );
+      expect(links.size).toBe(0);
+      vi.runAllTimers();
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("formats a conversation branch to clean Markdown and safely fences triple backticks", () => {

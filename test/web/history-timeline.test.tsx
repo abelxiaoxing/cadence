@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import { formatCompactDuration } from "../../src/compact-duration.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import type {
   HistoryRecord,
@@ -55,6 +56,21 @@ it("binds the empty history combobox to its own listbox with no stale selection"
   expect(input).toContain('aria-expanded="false"');
   expect(html).not.toMatch(/aria-activedescendant|role="option"/);
 });
+it.each([
+  [undefined, "—"],
+  [999, "999ms"],
+  [59_500, "59.5s"],
+  [59_949, "59.9s"],
+  [59_950, "1m0s"],
+  [60_000, "1m0s"],
+  [119_499, "1m59s"],
+  [119_500, "2m0s"],
+] as const)(
+  "keeps timeline tenths until the minute rollover at %s ms",
+  (ms, label) => {
+    expect(formatCompactDuration(ms, "timeline")).toBe(label);
+  },
+);
 it("whole timeline bridge retains real worker-local clock domains without inventing overlap/duration", () => {
   const taskId = id(),
     runId = id(),

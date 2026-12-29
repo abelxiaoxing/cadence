@@ -30,13 +30,13 @@ import type { BrowserSource, NavigationEntry } from "./source.ts";
 import {
   type ReadingPosition,
   TranscriptPane,
-  VIEWPORT_HEIGHT_PCT,
+  viewportRows,
 } from "./transcript-pane.ts";
 
 interface TabHitbox {
   startX: number;
   endX: number;
-  target: "main" | string;
+  target: string | null;
 }
 
 export class SessionNavigator implements Component {
@@ -75,10 +75,7 @@ export class SessionNavigator implements Component {
     const entries = this.source.entries();
     const maxRows = Math.max(
       1,
-      Math.min(
-        10,
-        Math.floor((this.tui.terminal.rows * VIEWPORT_HEIGHT_PCT) / 100) - 3,
-      ),
+      Math.min(10, viewportRows(this.tui.terminal.rows) - 3),
     );
     const signature = JSON.stringify([
       maxRows,
@@ -192,134 +189,133 @@ export class SessionNavigator implements Component {
     if (target) this.openEntry(target.id);
   }
 
-  private renderCadenceTabBar(width: number): string[] {
+  private renderCadenceTabBar(width: number): string {
     const th = this.theme;
-    this.tabHitboxes = [];
-    const mainRaw = " ◀ Main ";
-    const mainWidth = visibleWidth(mainRaw);
-    const boxedMainWidth = mainWidth + 2;
     const parts: string[] = [];
     let cursor = 0;
-
-    if (cursor + boxedMainWidth <= width) {
-      parts.push(th.fg("muted", `[${mainRaw}]`));
-      this.tabHitboxes.push({
-        startX: cursor,
-        endX: cursor + boxedMainWidth,
-        target: "main",
-      });
-      cursor += boxedMainWidth + 1;
+    const addTab = (text: string, target: string | null, active = false) => {
+      const endX = cursor + visibleWidth(text);
+      this.tabHitboxes.push({ startX: cursor, endX, target });
+      parts.push(
+        active ? th.bold(th.fg("warning", text)) : th.fg("muted", text),
+      );
+      cursor = endX + 1;
+    };
+    const main = "[ ◀ Main ]";
+    const activeId = this.viewing ?? this.selected;
+    const activeIndex = this.entries.findIndex(
+      (entry) => entry.id === activeId,
+    );
+    if (activeIndex < 0) {
+      addTab(truncateToWidth(main, width, "…"), null);
+      return parts[0];
     }
 
-    const activeId = this.viewing ?? this.selected;
-    const activeIndex = Math.max(
-      0,
-      this.entries.findIndex((entry) => entry.id === activeId),
-    );
-    // Keep the active subagent tab visible by starting at or before it.
-    let startIndex = 0;
-    const renderPill = (entry: NavigationEntry, active: boolean) => {
-      const name = entry.card?.name ?? entry.heading.name;
-      const shortName = truncateToWidth(
-        name,
-        Math.max(8, Math.min(18, width - 16)),
+    const mainCost = visibleWidth(main) + 1;
+    const pill = (entry: NavigationEntry, active: boolean) => {
+      const name = truncateToWidth(
+        entry.card?.name ?? entry.heading.name,
+        18,
         "…",
       );
       const meta = entry.card?.elapsed
         ? ` ${entry.card.elapsed}${entry.card.toolCount !== undefined ? `/${entry.card.toolCount}⚙` : ""}`
         : "";
       const marker = active ? "👁 " : "● ";
-      const raw = ` ${marker}${shortName}${meta} `;
-      const boxed = `[${raw}]`;
-      const painted = active
-        ? th.bold(th.fg("warning", boxed))
-        : th.fg("muted", boxed);
-      return { painted, width: visibleWidth(boxed) };
+      const full = `[ ${marker}${name}${meta} ]`;
+      if (!active || visibleWidth(full) + mainCost <= width) return full;
+      // Drop metadata and framing before losing either control. If even the
+      // compact pair won't fit, use the whole row for the active agent.
+      if (visibleWidth(marker + name) + mainCost <= width) return marker + name;
+      if (visibleWidth(full) <= width) return full;
+      const room = width - visibleWidth(marker);
+      if (room >= 3) return marker + truncateToWidth(name, room, "…");
+      const short = truncateToWidth(name, width, width < 3 ? "" : "…");
+      return visibleWidth(short) ? short : "…";
     };
 
-    const allPills = this.entries.map((entry) => ({
-      id: entry.id,
-      ...renderPill(entry, entry.id === activeId),
-    }));
-    while (startIndex < activeIndex) {
-      let needed = cursor;
-      for (let i = startIndex; i <= activeIndex; i++)
-        needed += allPills[i].width + 1;
-      if (needed <= width) break;
-      startIndex++;
+    const active = this.entries[activeIndex];
+    const label = pill(active, true);
+    let needed = visibleWidth(label);
+    if (mainCost + needed <= width) {
+      addTab(main, null);
+      needed += mainCost;
     }
-
-    let overflow = false;
-    for (let i = startIndex; i < allPills.length; i++) {
-      const pill = allPills[i];
-      const reserveMore = i < allPills.length - 1 ? 2 : 0;
-      if (cursor + pill.width + reserveMore > width) {
-        overflow = true;
+    // Fit predecessors backwards from the active tab. Neither a neighbour nor
+    // the overflow marker can displace an exactly fitting active label.
+    const before: { text: string; id: string }[] = [];
+    for (let i = activeIndex - 1; i >= 0 && needed < width; i--) {
+      const entry = this.entries[i];
+      const text = pill(entry, false);
+      needed += visibleWidth(text) + 1;
+      if (needed > width) break;
+      before.push({ text, id: entry.id });
+    }
+    for (let i = before.length - 1; i >= 0; i--)
+      addTab(before[i].text, before[i].id);
+    addTab(label, active.id, true);
+    for (
+      let i = activeIndex + 1;
+      i < this.entries.length && cursor < width;
+      i++
+    ) {
+      const entry = this.entries[i];
+      const text = pill(entry, false);
+      if (cursor + visibleWidth(text) > width) {
+        parts.push(th.fg("dim", ">"));
         break;
       }
-      parts.push(pill.painted);
-      this.tabHitboxes.push({
-        startX: cursor,
-        endX: cursor + pill.width,
-        target: pill.id,
-      });
-      cursor += pill.width + 1;
+      addTab(text, entry.id);
     }
-    if (overflow && cursor + 1 <= width) parts.push(th.fg("dim", ">"));
-
-    const tabLine = truncateToWidth(parts.join(" "), width);
-    const hintLine = truncateToWidth(
-      th.fg("dim", "←/→ Tab switch agent · ↑↓ scroll · Esc back to main"),
-      width,
-    );
-    return [tabLine, hintLine];
+    return parts.join(" ");
   }
 
   render(width: number): string[] {
     this.refresh();
+    this.tabBarY = -1;
+    this.tabHitboxes.length = 0;
+    const rows = viewportRows(this.tui.terminal.rows);
+    if (width <= 0 || !rows) return [];
     if (this.cadenceMode) {
-      if (width < 6) return [truncateToWidth("Agents", width)];
+      if (width < 6) {
+        this.tabBarY = 0;
+        return [this.renderCadenceTabBar(width)];
+      }
+      let lines: string[];
       if (!this.pane) {
-        this.tabBarY = 1;
-        return [
+        lines = [
           truncateToWidth(
             this.theme.fg("dim", "No agents running in this session"),
             width,
           ),
-          ...this.renderCadenceTabBar(width),
         ];
-      }
-      let paneLines: string[];
-      try {
-        paneLines = this.pane.render(width);
-      } catch {
-        paneLines = [
-          truncateToWidth(
-            "Transcript could not be rendered · Esc returns to main",
-            width,
-          ),
-        ];
-      }
-      const tabLines = this.renderCadenceTabBar(width);
-      const maxTotal = Math.max(
-        tabLines.length + 1,
-        Math.floor((this.tui.terminal.rows * VIEWPORT_HEIGHT_PCT) / 100),
-      );
-      const paneBudget = Math.max(1, maxTotal - tabLines.length);
-      if (paneLines.length > paneBudget) {
-        // Preserve header (first line) and footer rule (last line) when trimming.
-        if (paneBudget >= 3) {
-          paneLines = [
-            paneLines[0],
-            ...paneLines.slice(1, paneBudget - 1),
-            paneLines[paneLines.length - 1],
+      } else {
+        try {
+          lines = this.pane.render(width, Math.max(1, rows - 2));
+        } catch {
+          lines = [
+            truncateToWidth(
+              "Transcript could not be rendered · Esc returns to main",
+              width,
+            ),
           ];
-        } else {
-          paneLines = paneLines.slice(0, paneBudget);
         }
       }
-      this.tabBarY = paneLines.length;
-      return [...paneLines, ...tabLines];
+      if (lines.length < rows) {
+        this.tabBarY = lines.length;
+        lines.push(this.renderCadenceTabBar(width));
+      }
+      if (lines.length < rows)
+        lines.push(
+          truncateToWidth(
+            this.theme.fg(
+              "dim",
+              "←/→ Tab switch agent · ↑↓ scroll · Esc back to main",
+            ),
+            width,
+          ),
+        );
+      return lines;
     }
 
     if (this.pane) {
@@ -402,7 +398,7 @@ export class SessionNavigator implements Component {
           (box) => event.x >= box.startX && event.x < box.endX,
         );
         if (hit) {
-          if (hit.target === "main") {
+          if (hit.target === null) {
             if (event.type === "click") this.done();
             return { handled: true };
           }

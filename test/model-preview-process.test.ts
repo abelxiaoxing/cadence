@@ -163,6 +163,27 @@ it("one total deadline escalates signals and retains quarantine on unconfirmed c
   children[0].close(1);
   await expect(pool.read(source)).rejects.toThrow("quarantine");
 });
+it("quarantine waits for the other preview's own stop settlement", async () => {
+  const { pool, source, options } = fixture();
+  const first = pool.read(source);
+  pool.invalidate();
+  await vi.advanceTimersByTimeAsync(1);
+  const second = pool.read({ ...source, cwd: "/fixture/second" });
+  const ended = vi.fn();
+  const closing = pool.close().finally(ended);
+  const refused = expect(closing).rejects.toThrow("quarantine");
+  await vi.advanceTimersByTimeAsync(LIMITS.unconfirmedStopMs - 1);
+  await expect(first).rejects.toThrow("quarantine");
+  expect(options.unconfirmed).toHaveBeenCalledOnce();
+  expect(ended).not.toHaveBeenCalled();
+  children[1].close(1);
+  await expect(second).rejects.toThrow("unavailable");
+  await refused;
+  expect(options.closed).toHaveBeenCalledOnce();
+  children[0].close(1);
+  expect(options.closed).toHaveBeenCalledTimes(2);
+  await expect(pool.close()).rejects.toThrow("quarantine");
+});
 it("a changed process identity or lost gateway lease is never signalled", async () => {
   for (const lost of ["pid", "lease"]) {
     const { pool, source, options } = fixture();

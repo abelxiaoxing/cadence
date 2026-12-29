@@ -6,17 +6,30 @@ import { diagnosticText } from "../../verification-diagnostics.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
 import {
   ContractError,
+  canonicalJson,
   closed,
   decodeHash,
   decodeId,
   integer,
+  LIMITS,
+  literal,
   parseWireJson,
 } from "../contracts/core.ts";
 import {
   decodeEpicLedger,
   decodeEpicProjection,
+  decodeMilestoneId,
+  decodeWorkflowAmendmentView,
+  decodeWorkflowRevisionsView,
+  decodeWorkflowWaveView,
   type EpicProjection,
+  type GoalContract,
+  isEpicLedgerV2,
   projectEpicLedger,
+  type WaveDetailV2,
+  type WorkflowAmendmentView,
+  type WorkflowRevisionsView,
+  type WorkflowWaveView,
 } from "../contracts/epic.ts";
 import {
   decodeExecutionContext,
@@ -31,6 +44,7 @@ import {
   clipUnits,
   decodeDeliveryObservation,
   decodeHistoricalWorkflowRequest,
+  decodeWorkflowCheck,
   decodeWorkflowProposal,
   decodeWorkflowRun,
   type HistoricalWorkflowRequest,
@@ -42,9 +56,17 @@ import {
 import { hash, type PrivateFiles } from "../private-files.ts";
 import { WorkflowHistoryScanner } from "../workflow-history.ts";
 import { workflowResultDetail } from "../workflow-result.ts";
+import {
+  collectWaveDetailsFromFiles,
+  pendingDraftRelativePath,
+  readPendingAmendmentFromFiles,
+  readWaveDetailFromFiles,
+  resolveRevisionAgreement,
+} from "./epic-records.ts";
 import { clipBytes, MAX_STEPS, RECORD_BYTES, RESTARTED } from "./types.ts";
 
-const AGREEMENT_BYTES = 256 * 1024;
+const AGREEMENT_PAGE_BYTES = 192 * 1024;
+export const ACCEPTED_SCHEMA_V2 = "cadence-accepted/2" as const;
 
 /** Bounded changed-file summary for `state.json` and read views. Preserves a
  * sorted prefix within count and UTF-8 JSON byte budgets plus the real total
@@ -82,7 +104,8 @@ export interface AcceptedWorkflowProjection {
   runId: string;
   epoch: string;
   kind: "delivery" | "research";
-  request: HistoricalWorkflowRequest;
+  request?: HistoricalWorkflowRequest;
+  requestDigest?: string;
   proposalId?: string;
   digest?: string;
   goal?: string;
@@ -120,6 +143,62 @@ export function readAcceptedWorkflow(
   );
   if (!file) return undefined;
   const raw = parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES);
+  if (
+    raw !== null &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    (raw as { schema?: unknown }).schema === ACCEPTED_SCHEMA_V2
+  ) {
+    const o = closed(raw, [
+      "schema",
+      "epoch",
+      "kind",
+      "requestDigest",
+      "proposalId",
+      "digest",
+      ...(Object.hasOwn(raw, "execution") ? ["execution"] : []),
+      ...(Object.hasOwn(raw, "acceptedAt") ? ["acceptedAt"] : []),
+    ]);
+    literal(o.schema, ACCEPTED_SCHEMA_V2);
+    literal(o.kind, "delivery");
+    const epoch = decodeId(o.epoch);
+    const requestDigest = decodeHash(o.requestDigest);
+    const proposalId = decodeId(o.proposalId);
+    const digest = decodeHash(o.digest);
+    const acceptedAt =
+      o.acceptedAt === undefined ? undefined : integer(o.acceptedAt, 0);
+    let execution =
+      o.execution === undefined
+        ? undefined
+        : decodeExecutionContext(o.execution);
+    let proposal: WorkflowProposal | undefined;
+    try {
+      proposal = readWorkflowProposal(files, root, proposalId);
+    } catch {
+      /* Missing or unreadable proposal still leaves the accepted run observable. */
+    }
+    if (!execution && proposal) {
+      execution = {
+        cwd: proposal.cwd,
+        checkoutRoot: proposal.checkoutRoot ?? proposal.cwd,
+        model: null,
+        version: proposal.model,
+      };
+    }
+    return {
+      runId: id,
+      epoch,
+      kind: "delivery",
+      requestDigest,
+      proposalId,
+      digest,
+      ...(proposal?.plan.goal ? { goal: proposal.plan.goal } : {}),
+      conversationId:
+        execution?.version.conversation?.id ?? proposal?.model.conversation?.id,
+      ...(execution ? { execution } : {}),
+      ...(acceptedAt !== undefined ? { acceptedAt } : {}),
+    };
+  }
   const o = closed(raw, [
     "epoch",
     "request",
@@ -370,6 +449,38 @@ export class WorkflowReader {
         parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
       );
       if (ledger.runId !== id) return undefined;
+      if (isEpicLedgerV2(ledger)) {
+        const waveDetails = collectWaveDetailsFromFiles(
+          this.o.files,
+          this.o.root,
+          id,
+          ledger,
+        );
+        let contract: GoalContract | undefined;
+        try {
+          const accepted = readAcceptedWorkflow(this.o.files, this.o.root, id);
+          if (accepted?.proposalId) {
+            const base = this.proposal(accepted.proposalId);
+            contract = resolveRevisionAgreement(
+              this.o.files,
+              this.o.root,
+              id,
+              ledger,
+              base,
+            ).contract;
+          }
+        } catch {
+          /* Fall back to wave summary titles if proposal/revision is unavailable. */
+        }
+        return decodeEpicProjection(
+          JSON.parse(
+            sanitizeData(
+              projectEpicLedger(ledger, { waveDetails, contract }),
+              secrets,
+            ),
+          ),
+        );
+      }
       return decodeEpicProjection(
         JSON.parse(sanitizeData(projectEpicLedger(ledger), secrets)),
       );
@@ -381,7 +492,25 @@ export class WorkflowReader {
   private projectEpic(
     run: WorkflowRun,
     secrets: readonly string[],
+    live = false,
   ): WorkflowRun {
+    // For non-live disk reads, prefer authoritative v2 epic.json over a
+    // potentially lagging state.json projection.
+    if (!live) {
+      const diskEpic = this.readEpicProjection(run.id, secrets);
+      if (diskEpic?.schema === "cadence-epic/2") {
+        return { ...run, epic: diskEpic };
+      }
+      if (run.epic) {
+        return {
+          ...run,
+          epic: decodeEpicProjection(
+            JSON.parse(sanitizeData(run.epic, secrets)),
+          ),
+        };
+      }
+      return diskEpic ? { ...run, epic: diskEpic } : run;
+    }
     if (run.epic) {
       return {
         ...run,
@@ -465,7 +594,7 @@ export class WorkflowReader {
         }
       }
     }
-    return this.projectEpic(this.projectDelivery(run, secrets), secrets);
+    return this.projectEpic(this.projectDelivery(run, secrets), secrets, live);
   }
 
   /** Shared compact public projection for roster (`workflow-active`) entries. */
@@ -731,20 +860,340 @@ export class WorkflowReader {
     };
   }
 
-  /** Readonly formatted execution agreement bound to this run, never authority. */
-  agreement(id: string): WorkbenchResult {
+  /** Readonly formatted execution agreement bound to this run, never authority.
+   * Supports revision selection on v2 Epics and UTF-8 byte pagination so full
+   * 64-wave agreements remain completely readable without silent clipping. */
+  agreement(id: string, revision?: number, page?: number): WorkbenchResult {
     this.o.assertCurrent();
-    const accepted = readAcceptedWorkflow(this.o.files, this.o.root, id);
+    const runId = decodeId(id);
+    const accepted = readAcceptedWorkflow(this.o.files, this.o.root, runId);
     if (!accepted?.proposalId) throw new ContractError("unavailable");
-    const proposal = this.proposal(accepted.proposalId);
+    const baseProposal = this.proposal(accepted.proposalId);
+    let proposal = baseProposal;
+    const epicFile = this.o.files.read(
+      this.path(runId, "epic.json"),
+      RECORD_BYTES,
+    );
+    if (epicFile) {
+      const ledger = decodeEpicLedger(
+        parseWireJson(epicFile.bytes.toString("utf8"), RECORD_BYTES),
+      );
+      if (ledger.runId !== runId) throw new ContractError("corrupt-selected");
+      if (isEpicLedgerV2(ledger)) {
+        const targetRev = revision ?? ledger.contractRevision;
+        proposal = resolveRevisionAgreement(
+          this.o.files,
+          this.o.root,
+          runId,
+          ledger,
+          baseProposal,
+          targetRev,
+        ).proposal;
+      } else if (revision !== undefined && revision !== 1) {
+        throw new ContractError("unavailable");
+      }
+    } else if (revision !== undefined && revision !== 1) {
+      throw new ContractError("unavailable");
+    }
     const secrets = this.o.secrets();
     const full = sanitizeText(readableProposal(proposal), secrets);
-    const clipped = clipBytes(full, AGREEMENT_BYTES);
+    const pathLabel =
+      revision !== undefined
+        ? `workflow-agreement/${runId}/rev-${revision}`
+        : `workflow-agreement/${runId}`;
+    if (
+      page === undefined &&
+      Buffer.byteLength(full, "utf8") <= AGREEMENT_PAGE_BYTES
+    ) {
+      return {
+        kind: "file",
+        path: pathLabel,
+        text: full,
+        limited: false,
+      };
+    }
+    const pages: string[] = [];
+    let remaining = full;
+    while (remaining.length > 0) {
+      const slice = clipBytes(remaining, AGREEMENT_PAGE_BYTES);
+      if (!slice.length) break;
+      pages.push(slice);
+      remaining = remaining.slice(slice.length);
+    }
+    const totalPages = Math.max(1, pages.length);
+    const requested = integer(page ?? 1, 1, 10_000);
+    if (requested > totalPages) throw new ContractError("unavailable");
     return {
       kind: "file",
-      path: `workflow-agreement/${decodeId(id)}`,
-      text: clipped,
-      limited: clipped !== full,
+      path: pathLabel,
+      text: pages[requested - 1] ?? "",
+      limited: requested < totalPages,
+      page: requested,
+      totalPages,
     };
+  }
+
+  /** Pure readonly lookup of one wave's summary, detailed tasks/agents/verdict/
+   * attempts (`waves/<hash(milestoneId)>.json`), and milestone definition. */
+  wave(id: string, milestoneId: string): WorkbenchResult {
+    this.o.assertCurrent();
+    const runId = decodeId(id);
+    const mid = decodeMilestoneId(milestoneId);
+    const epicFile = this.o.files.read(
+      this.path(runId, "epic.json"),
+      RECORD_BYTES,
+    );
+    if (!epicFile) throw new ContractError("unavailable");
+    const ledger = decodeEpicLedger(
+      parseWireJson(epicFile.bytes.toString("utf8"), RECORD_BYTES),
+    );
+    if (ledger.runId !== runId) throw new ContractError("corrupt-selected");
+    const secrets = this.o.secrets();
+
+    if (isEpicLedgerV2(ledger)) {
+      const summary = ledger.waves.find((w) => w.milestoneId === mid) ?? null;
+      const detail = readWaveDetailFromFiles(
+        this.o.files,
+        this.o.root,
+        runId,
+        mid,
+      );
+      let milestone: WorkflowWaveView["milestone"] = null;
+      try {
+        const accepted = readAcceptedWorkflow(this.o.files, this.o.root, runId);
+        if (accepted?.proposalId) {
+          const base = this.proposal(accepted.proposalId);
+          const rev = summary?.contractRevision ?? ledger.contractRevision;
+          const agreement = resolveRevisionAgreement(
+            this.o.files,
+            this.o.root,
+            runId,
+            ledger,
+            base,
+            rev,
+          );
+          milestone =
+            agreement.contract.milestones.find((m) => m.id === mid) ?? null;
+        }
+      } catch {
+        milestone = null;
+      }
+      if (!summary && !detail && !milestone) {
+        throw new ContractError("unavailable");
+      }
+      const raw: WorkflowWaveView = {
+        milestoneId: mid,
+        summary,
+        detail: detail ?? null,
+        milestone,
+      };
+      return {
+        kind: "workflow-wave",
+        runId,
+        wave: decodeWorkflowWaveView(JSON.parse(sanitizeData(raw, secrets))),
+      };
+    }
+
+    // Legacy v1 wave view synthesized readonly.
+    const v1Wave = ledger.waves.find((w) => w.milestoneIds.includes(mid));
+    const milestone =
+      ledger.contract.milestones.find((m) => m.id === mid) ?? null;
+    if (!v1Wave && !milestone) throw new ContractError("unavailable");
+    const syntheticDetail: WaveDetailV2 | null = v1Wave
+      ? {
+          milestoneId: mid,
+          latestAttemptNo: 1,
+          ...(v1Wave.planDigest ? { planDigest: v1Wave.planDigest } : {}),
+          tasks: v1Wave.tasks,
+          agents: v1Wave.agents ?? [],
+          ...(v1Wave.verifierVerdict
+            ? { verifierVerdict: v1Wave.verifierVerdict }
+            : {}),
+          attemptHistory: [],
+          updatedAt: ledger.updatedAt,
+        }
+      : null;
+    const raw: WorkflowWaveView = {
+      milestoneId: mid,
+      summary: null,
+      detail: syntheticDetail,
+      milestone,
+    };
+    return {
+      kind: "workflow-wave",
+      runId,
+      wave: decodeWorkflowWaveView(JSON.parse(sanitizeData(raw, secrets))),
+    };
+  }
+
+  /** Pure readonly paginated revision history for an Epic run. */
+  revisions(id: string, page?: number, pageSize?: number): WorkbenchResult {
+    this.o.assertCurrent();
+    const runId = decodeId(id);
+    const epicFile = this.o.files.read(
+      this.path(runId, "epic.json"),
+      RECORD_BYTES,
+    );
+    if (!epicFile) throw new ContractError("unavailable");
+    const ledger = decodeEpicLedger(
+      parseWireJson(epicFile.bytes.toString("utf8"), RECORD_BYTES),
+    );
+    if (ledger.runId !== runId) throw new ContractError("corrupt-selected");
+    const secrets = this.o.secrets();
+    const size = integer(pageSize ?? 20, 1, 64);
+    const reqPage = integer(page ?? 1, 1, 10_000);
+
+    const allRevisions = isEpicLedgerV2(ledger)
+      ? ledger.revisions
+      : (() => {
+          const accepted = readAcceptedWorkflow(
+            this.o.files,
+            this.o.root,
+            runId,
+          );
+          const digest = accepted?.digest ?? ledger.contractDigest;
+          return [
+            {
+              revision: 1,
+              parentRevision: null,
+              parentAgreementDigest: null,
+              file: null,
+              commandId: runId,
+              agreementDigest: digest,
+              contractDigest: ledger.contractDigest,
+              summary: "Initial admitted agreement",
+              amendedAt: ledger.updatedAt,
+            },
+          ];
+        })();
+    const total = allRevisions.length;
+    const totalPages = Math.max(1, Math.ceil(total / size));
+    if (reqPage > totalPages) throw new ContractError("unavailable");
+    const start = (reqPage - 1) * size;
+    const slice = allRevisions.slice(start, start + size);
+    const raw: WorkflowRevisionsView = {
+      currentRevision: isEpicLedgerV2(ledger) ? ledger.contractRevision : 1,
+      total,
+      page: reqPage,
+      totalPages,
+      revisions: slice,
+    };
+    return {
+      kind: "workflow-revisions",
+      runId,
+      revisions: decodeWorkflowRevisionsView(
+        JSON.parse(sanitizeData(raw, secrets)),
+      ),
+    };
+  }
+
+  /** Pure readonly lookup of the currently referenced pending amendment draft
+   * (`epic.json#pendingDraft`). Never adopts orphan files, never repairs disk. */
+  amendment(id: string): WorkbenchResult {
+    this.o.assertCurrent();
+    const runId = decodeId(id);
+    const epicFile = this.o.files.read(
+      this.path(runId, "epic.json"),
+      RECORD_BYTES,
+    );
+    if (!epicFile) throw new ContractError("unavailable");
+    const ledger = decodeEpicLedger(
+      parseWireJson(epicFile.bytes.toString("utf8"), RECORD_BYTES),
+    );
+    if (ledger.runId !== runId) throw new ContractError("corrupt-selected");
+    const secrets = this.o.secrets();
+
+    if (!isEpicLedgerV2(ledger) || !ledger.pendingDraft) {
+      return {
+        kind: "workflow-amendment",
+        runId,
+        amendment: { pending: null },
+      };
+    }
+
+    const pointer = ledger.pendingDraft;
+    const unavailable = (diagnostic: string): WorkbenchResult => ({
+      kind: "workflow-amendment",
+      runId,
+      amendment: decodeWorkflowAmendmentView(
+        JSON.parse(sanitizeData({ pending: pointer, diagnostic }, secrets)),
+        decodeWorkflowCheck,
+      ),
+    });
+    try {
+      const record = readPendingAmendmentFromFiles(
+        this.o.files,
+        this.o.root,
+        runId,
+        pointer.file,
+      );
+      if (!record)
+        return unavailable(
+          "Pending amendment draft file is missing; draft a replacement.",
+        );
+      const { plan, diff } = record;
+      const contract = plan.contract;
+      if (
+        !contract ||
+        record.draftDigest !== pointer.draftDigest ||
+        pointer.file !== pendingDraftRelativePath(record.draftDigest) ||
+        record.baseRevision !== ledger.contractRevision ||
+        record.baseAgreementDigest !== ledger.agreementDigest ||
+        record.baseContractDigest !== ledger.contractDigest
+      )
+        return unavailable(
+          "Pending amendment draft no longer matches the current revision; draft a replacement.",
+        );
+      const fields = diff.changedTopFields;
+      const raw: WorkflowAmendmentView = {
+        pending: pointer,
+        summary: record.summary,
+        baseRevision: record.baseRevision,
+        baseAgreementDigest: record.baseAgreementDigest,
+        baseContractDigest: record.baseContractDigest,
+        proposedContractDigest: record.proposedContractDigest,
+        proposedAgreementDigest: record.proposedAgreementDigest,
+        diff,
+        details: {
+          ...(fields.includes("goal") ? { goal: contract.goal } : {}),
+          ...(fields.includes("globalSpec")
+            ? { globalSpec: contract.spec }
+            : {}),
+          ...(fields.includes("nonGoals")
+            ? { nonGoals: contract.nonGoals }
+            : {}),
+          milestones: diff.milestoneChanges
+            .filter((c) => c.op === "insert" || c.op === "update")
+            .map((c) => {
+              if (c.afterIndex === undefined) throw new ContractError();
+              return contract.milestones[c.afterIndex];
+            }),
+          checks: [...diff.checksAdded, ...diff.checksModified].map((c) => {
+            const item = plan.checks.find((check) => check.name === c.name);
+            if (!item) throw new ContractError();
+            return item;
+          }),
+        },
+        createdAt: record.createdAt,
+      };
+      // A redacted preview is not authority to execute the unredacted plan.
+      // Reserve envelope space inside one workbench page; never clip to fit.
+      if (
+        sanitizeData(raw, secrets) !==
+        canonicalJson(raw, LIMITS.pageBytes - 1024)
+      )
+        return unavailable(
+          "Amendment details require redaction; confirmation is disabled.",
+        );
+      return {
+        kind: "workflow-amendment",
+        runId,
+        amendment: decodeWorkflowAmendmentView(raw, decodeWorkflowCheck),
+      };
+    } catch {
+      return unavailable(
+        "Pending amendment draft could not be verified; confirmation is disabled.",
+      );
+    }
   }
 }

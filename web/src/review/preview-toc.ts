@@ -28,8 +28,10 @@ export function slugifyHeading(label: string): string {
     .replace(/[\s\u3000]+/g, "-")
     .replace(/[^\p{L}\p{N}_-]+/gu, "-")
     .replace(/-{2,}/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
+    .replace(/^-/, "")
+    .slice(0, 80)
+    .replace(/\p{Surrogate}$/u, "")
+    .replace(/-$/, "");
   return slug || "section";
 }
 

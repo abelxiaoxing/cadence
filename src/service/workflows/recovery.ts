@@ -1,6 +1,10 @@
 import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
-import { DEFAULT_EPIC_LIMITS, type WriteScope } from "../contracts/epic.ts";
+import {
+  DEFAULT_EPIC_LIMITS,
+  isEpicLedgerV2,
+  type WriteScope,
+} from "../contracts/epic.ts";
 import {
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
@@ -55,7 +59,7 @@ import {
 } from "./protected-tests.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import type { Live } from "./types.ts";
+import { dispatchSignal, type Live } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
 import {
   concreteAllowPrefixes,
@@ -123,9 +127,14 @@ export async function runEngineer(
     : undefined;
   const writes = job.task ? concreteAllowPrefixes(job.task) : undefined;
   const taskId = job.task?.id ?? "engineer";
+  const contract =
+    live.activeAgreement?.contract ??
+    (live.epic && !isEpicLedgerV2(live.epic)
+      ? live.epic.contract
+      : undefined) ??
+    plan.contract;
   const maxScopeViolations =
-    live.epic?.contract.limits.maxScopeViolations ??
-    plan.contract?.limits.maxScopeViolations ??
+    contract?.limits.maxScopeViolations ??
     plan.limits?.maxScopeViolations ??
     DEFAULT_EPIC_LIMITS.maxScopeViolations;
   const scopeTracker =
@@ -145,13 +154,15 @@ export async function runEngineer(
       ...(job.task?.acceptance?.protectedTestPaths ?? []),
     ]),
   ];
-  const contract = live.epic?.contract ?? plan.contract;
   const activeWave = live.epic?.waves[live.epic.currentWave];
+  const activeMilestoneIds = activeWave
+    ? "milestoneIds" in activeWave
+      ? activeWave.milestoneIds
+      : [activeWave.milestoneId]
+    : [];
   const waveMilestones =
-    contract && activeWave?.milestoneIds.length
-      ? contract.milestones.filter((m) =>
-          activeWave.milestoneIds.includes(m.id),
-        )
+    contract && activeMilestoneIds.length
+      ? contract.milestones.filter((m) => activeMilestoneIds.includes(m.id))
       : contract?.milestones;
 
   const previous = live.routing.acceptance;
@@ -185,7 +196,12 @@ export async function runEngineer(
       runnerCommandExecutor(store, runner, live, cwd),
     );
     job.task.acceptance.redBaseline.observed = red.observed;
-    if (activeWave) {
+    if (live.epic && isEpicLedgerV2(live.epic)) {
+      const entry = live.waveDetail?.tasks.find((t) => t.id === taskId);
+      if (entry?.acceptance?.redBaseline) {
+        entry.acceptance.redBaseline.observed = red.observed;
+      }
+    } else if (activeWave && "tasks" in activeWave) {
       const entry = activeWave.tasks.find((t) => t.id === taskId);
       if (entry?.acceptance?.redBaseline) {
         entry.acceptance.redBaseline.observed = red.observed;
@@ -436,7 +452,7 @@ export async function runEngineer(
         `Observed change scope (${scope.length} files, ${scopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes); actual edits are preserved without declaring completion.`,
       );
     if (!scopedTask) live.run.scope = scope;
-    const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
+    const source = await sourceIdentityAsync(cwd, scope, dispatchSignal(live));
     const identity = canonicalJson([
       source,
       live.delivery?.candidateBase() ?? null,
@@ -529,7 +545,8 @@ export async function runEngineer(
           );
         }
         if (
-          source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal))
+          source !==
+          (await sourceIdentityAsync(cwd, scope, dispatchSignal(live)))
         )
           throw new ContractError("stale");
       } else {
@@ -614,7 +631,7 @@ export async function runEngineer(
       if (scopedTask) {
         if (
           value.source !==
-          (await sourceIdentityAsync(cwd, value.scope, live.abort.signal))
+          (await sourceIdentityAsync(cwd, value.scope, dispatchSignal(live)))
         )
           throw new ContractError("stale");
       } else {

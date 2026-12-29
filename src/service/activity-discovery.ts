@@ -19,6 +19,7 @@ import { CheckoutStore } from "./checkout-lock.ts";
 import {
   type Activity,
   type ActivityDiscovery,
+  type ActivityProject,
   decodeOwnerActivity,
   normalizeActivityTitle,
 } from "./contracts/activity.ts";
@@ -39,6 +40,7 @@ export const DISCOVERY_OWNERS = 16;
 export const DISCOVERY_CONCURRENCY = 4;
 export const DISCOVERY_NATIVE = 16;
 const DISCOVERY_BYTES = 256 * 1024;
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export class ActivityDiscoveryReader {
   private pending?: Promise<ActivityDiscovery>;
   private cached?: ActivityDiscovery;
@@ -309,6 +311,7 @@ export class ActivityDiscoveryReader {
         ? (this.offset + chosen.length) % candidates.length
         : 0;
       if (chosen.length < candidates.length) unavailable++;
+      const rosters: ActivityProject[] = [];
       let next = 0;
       await Promise.all(
         Array.from(
@@ -357,8 +360,10 @@ export class ActivityDiscoveryReader {
                   knownOwners.add(`${row.root}:${row.epoch}`);
                 else unavailable++;
                 ownerReaders.set(row.root, summary.readerScope);
-                for (const activity of summary.activities)
-                  add(row.root, { ...activity, observedAt: now });
+                rosters.push({
+                  path: row.root,
+                  activities: summary.activities,
+                });
               } catch {
                 unavailable++;
               }
@@ -366,6 +371,15 @@ export class ActivityDiscoveryReader {
           },
         ),
       );
+      // A fast owner must not win the finite response budget by finishing first.
+      rosters.sort((a, b) => compare(a.path, b.path));
+      for (const { path, activities } of rosters) {
+        activities.sort(
+          (a, b) => compare(a.source, b.source) || compare(a.id, b.id),
+        );
+        for (const activity of activities)
+          add(path, { ...activity, observedAt: now });
+      }
     } catch {
       unavailable++;
     }
@@ -387,8 +401,14 @@ export class ActivityDiscoveryReader {
     if (this.closed || generation !== this.generation)
       throw new Error("unavailable");
     this.kept.clear();
-    const projects = new Map<string, Activity[]>();
-    for (const [key, value] of found) {
+    // The gateway compares ordered snapshots. Group by canonical path and
+    // order members by their full identity, never completion time or freshness.
+    const projects: ActivityProject[] = [];
+    const ordered = [...found].sort(
+      ([a, left], [b, right]) =>
+        compare(left.path, right.path) || compare(a, b),
+    );
+    for (const [key, value] of ordered) {
       if (
         value.activity.source === "terminal" &&
         (!registryKnown ||
@@ -397,9 +417,9 @@ export class ActivityDiscoveryReader {
       )
         value.activity = { ...value.activity, history: "unavailable" };
       this.kept.set(key, value);
-      const list = projects.get(value.path) ?? [];
-      list.push(value.activity);
-      projects.set(value.path, list);
+      const project = projects.at(-1);
+      if (project?.path === value.path) project.activities.push(value.activity);
+      else projects.push({ path: value.path, activities: [value.activity] });
     }
     return {
       kind: "activity-discovery",
@@ -407,10 +427,7 @@ export class ActivityDiscoveryReader {
       observedAt: now,
       completeness: unavailable ? "partial" : "complete",
       unavailable: Math.min(10000, unavailable),
-      projects: [...projects].map(([path, activities]) => ({
-        path,
-        activities,
-      })),
+      projects,
     };
   }
 }

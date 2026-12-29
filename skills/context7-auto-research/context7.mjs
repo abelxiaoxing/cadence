@@ -4,15 +4,20 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { requestJson } from "../_shared/http-client.mjs";
-import { loadConfig } from "../_shared/load-config.mjs";
+import { loadConfig, validApiBase } from "../_shared/load-config.mjs";
 
 const DEFAULT_API_URL = "https://context7.com/api/v2";
 
 export function loadContext7Config({ cwd, home }) {
   const selected = loadConfig({ cwd, home, allowMissing: true });
+  const apiUrl = selected.values.CONTEXT7_API_URL || DEFAULT_API_URL;
+  if (!validApiBase(apiUrl))
+    throw new Error(
+      "CONTEXT7_API_URL must be an HTTP or HTTPS base URL without credentials, query or fragment",
+    );
   return {
     path: selected.path,
-    apiUrl: selected.values.CONTEXT7_API_URL || DEFAULT_API_URL,
+    apiUrl,
     apiKey: selected.values.CONTEXT7_API_KEY ?? "",
   };
 }
@@ -40,19 +45,27 @@ function buildHeaders(apiKey) {
 }
 
 function validateResult(command, value) {
-  if (command === "search" && value && Array.isArray(value.results))
-    return value;
-  if (command === "context") {
-    if (Array.isArray(value)) return value;
-    if (
-      value &&
-      typeof value === "object" &&
-      (Array.isArray(value.codeSnippets) || Array.isArray(value.infoSnippets))
-    ) {
-      return value;
-    }
-  }
-  throw new Error(`Invalid Context7 ${command} response shape`);
+  const results =
+    command === "search"
+      ? [value?.results]
+      : Array.isArray(value)
+        ? [value]
+        : [value?.codeSnippets, value?.infoSnippets];
+  if (!results.some(Array.isArray))
+    throw new Error(`Invalid Context7 ${command} response shape`);
+  if (
+    !results.some(
+      (rows) =>
+        Array.isArray(rows) &&
+        rows.some((row) =>
+          typeof row === "string"
+            ? row.trim()
+            : row && typeof row === "object" && Object.keys(row).length,
+        ),
+    )
+  )
+    throw new Error(`Context7 ${command} returned no useful results`);
+  return value;
 }
 
 export async function runContext7({

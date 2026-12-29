@@ -324,7 +324,9 @@ function readLines(
       modification: stamp,
       seal: hash?.digest("hex") ?? (unchanged ? from?.seal : undefined),
       size,
-      mtimeMs: Number(st.mtimeNs) / 1e6,
+      // Listing order and its wire cursor use whole milliseconds. Keep the
+      // nanosecond stamp above for cache invalidation, not for breaking ties.
+      mtimeMs: Number(st.mtimeMs),
       end,
       restarted,
     };

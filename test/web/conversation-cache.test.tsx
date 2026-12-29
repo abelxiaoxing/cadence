@@ -210,8 +210,8 @@ describe("ConversationViewCache", () => {
       },
     });
     await vi.waitFor(() => expect(first.view().turns).toHaveLength(1));
-    const cache = new ConversationViewCache();
-    cache.put(chatId, null, {
+    const cache = new ConversationViewCache(2, 4096);
+    const snapshot = {
       summary: s,
       leaf: "leaf-1",
       pinned: false,
@@ -223,7 +223,15 @@ describe("ConversationViewCache", () => {
       scrollTop: 0,
       stick: true,
       measuredHeights: new Map(),
+    };
+    cache.put(chatId, null, snapshot);
+    // Reject an oversized replacement atomically. Reopening must still hydrate
+    // the previous display, never the incoming status or an observation grant.
+    cache.put(chatId, null, {
+      ...snapshot,
+      summary: { ...s, title: "x".repeat(4096), status: "running" },
     });
+    expect(cache.get(chatId, null)?.summary).toEqual(s);
     first.close();
 
     // Old reader's closure is now aborted.

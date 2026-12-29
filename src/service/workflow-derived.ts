@@ -136,11 +136,11 @@ export function projectConfig(root: string): ProjectConfig {
   }
 }
 
+/** Keep the repository gates as an owner-bound prefix of the agreement. */
 export function projectChecks(
-  root: string,
+  { checks }: ProjectConfig,
   extra: readonly WorkflowCheck[] = [],
 ): WorkflowCheck[] {
-  const { checks } = projectConfig(root);
   const all = [...checks];
   for (const check of extra) {
     const same = checks.find((c) => c.name === check.name);

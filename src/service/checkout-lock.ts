@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -101,6 +102,57 @@ export class CheckoutStore {
       throw new Error("Unknown or corrupt coordination lock");
     return lock as unknown as CheckoutLock;
   }
+  /** Keep the exclusive descriptor pinned until publication or rollback. A
+   * failed write may have left only a prefix; a failed flush must still have
+   * the full payload. Never unlink a replacement, alias or edited record. */
+  protected finishExclusive(
+    path: string,
+    fd: number,
+    text: string,
+    publish?: () => void,
+  ): void {
+    let written = false;
+    try {
+      writeFileSync(fd, text);
+      written = true;
+      fsyncSync(fd);
+      publish?.();
+    } catch (error) {
+      const created = fstatSync(fd, { bigint: true });
+      const expected = Buffer.from(text);
+      if (
+        created.nlink === 1n &&
+        created.size <= expected.length &&
+        (!written || created.size === BigInt(expected.length))
+      ) {
+        const stillOurs = () => {
+          const current = lstatSync(path, {
+            bigint: true,
+            throwIfNoEntry: false,
+          });
+          return (
+            current?.dev === created.dev &&
+            current.ino === created.ino &&
+            current.nlink === 1n &&
+            current.size === created.size &&
+            current.ctimeNs === created.ctimeNs
+          );
+        };
+        retryWindowsFileOperation(() => {
+          if (!stillOurs()) return;
+          const bytes = readBounded(path, expected.length);
+          if (
+            bytes?.equals(expected.subarray(0, Number(created.size))) &&
+            stillOurs()
+          )
+            unlinkSync(path);
+        });
+      }
+      throw error;
+    } finally {
+      closeSync(fd);
+    }
+  }
   acquire(): CheckoutLock {
     this.inspectPrivate();
     safeDirectory(this.privateRoot, true);
@@ -126,12 +178,7 @@ export class CheckoutStore {
         "Checkout busy or unresolved lock; inspect and explicitly recover only a dead owner",
       );
     }
-    try {
-      writeFileSync(fd, JSON.stringify(lock));
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    this.finishExclusive(this.lockPath, fd, JSON.stringify(lock));
     return lock;
   }
   assertOwner(lock: CheckoutLock): void {

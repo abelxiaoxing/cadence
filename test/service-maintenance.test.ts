@@ -16,6 +16,7 @@ import {
   type AutostartSystem,
   buildUnit,
   serviceConfigPath,
+  unitEnvironment,
   unitPath,
   write,
 } from "../src/service/autostart.ts";
@@ -297,6 +298,51 @@ describe("WebUI job record", () => {
     version: null,
     at: 1,
     endedAt: null,
+  });
+  it.each([
+    '"PATH=unterminated',
+    '"PATH=bad\\q"',
+    '"PATH=bad\\nline"',
+    '"missing"',
+    "null",
+  ])(
+    "refuses invalid Environment=%s and durably settles the launch",
+    (value) => {
+      const { s, home } = system();
+      generate(s, null);
+      const path = unitPath(s);
+      const content = `${readFileSync(path, "utf8")}Environment=${value}\n`;
+      writeFileSync(path, content);
+      expect(() => unitEnvironment(content)).toThrow(
+        expect.objectContaining({ code: "invalid" }),
+      );
+      const store = new GatewayStore(serviceConfigPath(s), join(home, "state"));
+      const request = job(randomUUID());
+      expect(() =>
+        new MaintenanceRecord(store).launch(s, request, "a".repeat(64)),
+      ).toThrow(expect.objectContaining({ code: "invalid" }));
+      expect(new MaintenanceRecord(store).read()).toMatchObject({
+        id: request.id,
+        state: "failed",
+        reason: "refused",
+        version: request.from,
+        endedAt: expect.any(Number),
+      });
+    },
+  );
+  it("settles a launch refused before spawn when the unit disappeared", () => {
+    const { s, home } = system();
+    const store = new GatewayStore(serviceConfigPath(s), join(home, "state"));
+    const record = new MaintenanceRecord(store);
+    const request = job(randomUUID());
+    expect(() => record.launch(s, request, "b".repeat(64))).toThrow(
+      "unavailable",
+    );
+    expect(record.read()).toMatchObject({
+      id: request.id,
+      state: "failed",
+      reason: "refused",
+    });
   });
   it("settles only the running job it names", () => {
     const root = temporary();

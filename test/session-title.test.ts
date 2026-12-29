@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { registerSessionAutoTitle } from "../src/session-auto-title.ts";
 import {
+  cleanTitleText,
   createConversationAutoTitle,
   extractGeneratedTitle,
   formatTitleConversationContext,
@@ -18,6 +19,7 @@ import {
   normalizeGeneratedTitle,
   preprocessTitleInput,
   resolveTitleReasoning,
+  truncateTitleInput,
 } from "../src/session-title.ts";
 
 function fakeModel(
@@ -124,6 +126,27 @@ it("strips fenced code blocks, ANSI escapes, XML envelopes, long hashes, and mid
   expect(truncated.startsWith("AAA")).toBe(true);
   expect(truncated.endsWith("ZZZ")).toBe(true);
   expect(truncated).toContain("chars omitted");
+});
+
+it("keeps both title windows on code point boundaries before and after cleanup", () => {
+  const wide = "\u{20000}";
+  const padding = " ".repeat(262_144 - 5);
+  expect(cleanTitleText(`head${padding}${wide}skip${wide}${padding}tail`)).toBe(
+    "head \n…\n tail",
+  );
+  const edge = "x".repeat(16_384 - 1);
+  expect(cleanTitleText(`${edge}${wide}skip${wide}${edge}`)).toBe(
+    `${edge}\n…\n${edge}`,
+  );
+});
+
+it("counts the complete omitted pairs and keeps the title within its unit budget", () => {
+  const wide = "\u{20000}";
+  const marker = "\n[… 104 chars omitted …]\n";
+  const input = `head${wide}${"x".repeat(100)}${wide}z`;
+  expect(truncateTitleInput(input, marker.length + 7)).toBe(`head${marker}z`);
+  expect(truncateTitleInput(`a${wide}b`, 2)).toBe("a");
+  expect(truncateTitleInput(`a${wide}b`, 3)).toBe(`a${wide}`);
 });
 
 it("prefers thinking disabled on the same model, or the lowest supported thinking level", () => {

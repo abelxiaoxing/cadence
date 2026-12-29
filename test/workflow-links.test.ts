@@ -14,7 +14,13 @@ import {
   acceptanceRecord,
   WorkflowDelivery,
 } from "../src/service/workflow-delivery.ts";
-import { worktreeResidue } from "../src/service/workflow-git.ts";
+import {
+  pathIdentity,
+  pathIdentityAsync,
+  safeWorkflowDirectory,
+  safeWorkflowFile,
+  worktreeResidue,
+} from "../src/service/workflow-git.ts";
 import {
   confirmedManagedLinkPaths,
   discoverManagedLinks,
@@ -51,6 +57,34 @@ const step = (id: string, kind: "check" | "review"): WorkflowStep => ({
   exitCode: 0,
   text: "ok",
   truncated: false,
+});
+
+it("allows literal ..name directories for managed links and snapshots but not parent traversal", async () => {
+  const f = deliveryFixture();
+  try {
+    const cwd = await f.create();
+    mkdirSync(join(f.root, "deps"));
+    const store = memoryJournal();
+    provisionManagedLinks(
+      f.root,
+      cwd,
+      [{ path: "..tools/modules", source: "deps" }],
+      "worktree",
+      store.journal,
+    );
+    expect(lstatSync(join(cwd, "..tools/modules")).isSymbolicLink()).toBe(true);
+    expect(safeWorkflowDirectory(cwd, "..tools")).toBe(join(cwd, "..tools"));
+    const file = "..tools/adapter.js";
+    writeFileSync(join(cwd, file), "test adapter");
+    expect(safeWorkflowFile(cwd, file)).toBe(join(cwd, file));
+    expect(await pathIdentityAsync(cwd, file)).toBe(pathIdentity(cwd, file));
+    expect(() => pathIdentity(cwd, "../other")).toThrow("forbidden");
+    await expect(pathIdentityAsync(cwd, "../other")).rejects.toThrow(
+      "forbidden",
+    );
+  } finally {
+    f.delivery.finish();
+  }
 });
 
 it("validateManagedLinks refuses missing sources, scope overlaps, and Git-tracked destinations", () => {

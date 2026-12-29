@@ -1,7 +1,12 @@
 /** Persistent conversation workflow coordinator. Clients never own execution. */
 
 import { ContractError } from "./contracts/core.ts";
-import type { CircuitBreakerRecord, EpicLedger } from "./contracts/epic.ts";
+import {
+  type CircuitBreakerRecord,
+  type EpicLedger,
+  isEpicLedgerV2,
+  type PauseState,
+} from "./contracts/epic.ts";
 import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
@@ -27,7 +32,8 @@ import { assertSeedCurrent } from "./workflows/continuation.ts";
 import {
   rollbackWave as executeRollbackWave,
   latestCompletedWaveCommit,
-  sanitizeEpicProjection,
+  mutateEpic,
+  projectStoreEpic,
 } from "./workflows/epic-store.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
@@ -38,6 +44,8 @@ import {
 } from "./workflows/planner.ts";
 import {
   type AdmittedWorkflowEvent,
+  type DeliveryLaneGuard,
+  type SettledWorkflowEvent,
   type WorkflowCommandOptions,
   WorkflowQueries,
 } from "./workflows/queries.ts";
@@ -211,6 +219,14 @@ export class Workflows {
     this.queries.onAdmitted = handler;
   }
 
+  setOnSettled(handler: (event: SettledWorkflowEvent) => void): void {
+    this.queries.onSettled = handler;
+  }
+
+  setLaneGuard(guard: DeliveryLaneGuard): void {
+    this.queries.laneGuard = guard;
+  }
+
   activity() {
     return this.queries.activity();
   }
@@ -254,8 +270,20 @@ export class Workflows {
     return this.queries.detail(id, stepId, page, pageSize);
   }
 
-  agreement(id: string): WorkbenchResult {
-    return this.queries.agreement(id);
+  agreement(id: string, revision?: number, page?: number): WorkbenchResult {
+    return this.queries.agreement(id, revision, page);
+  }
+
+  wave(id: string, milestoneId: string): WorkbenchResult {
+    return this.queries.wave(id, milestoneId);
+  }
+
+  revisions(id: string, page?: number, pageSize?: number): WorkbenchResult {
+    return this.queries.revisions(id, page, pageSize);
+  }
+
+  amendment(id: string): WorkbenchResult {
+    return this.queries.amendment(id);
   }
 
   command(
@@ -318,7 +346,7 @@ export class Workflows {
   ): Promise<AcceptedWorkResult> {
     let failure = "";
     let outcome: WorkflowRun["status"] = "unknown";
-    let pausedBreaker: CircuitBreakerRecord | undefined;
+    let pausedBreaker: CircuitBreakerRecord | PauseState | undefined;
     let rollbackNote = "";
     try {
       this.store.assertRunning(live);
@@ -331,11 +359,12 @@ export class Workflows {
             signal: live.abort.signal,
             live,
             allowActiveRunId: true,
+            ...live.rollback,
           },
         );
         const targetWave = rolled.waves[request.waveIndex];
         live.run.mergedCommit = targetWave?.checkpointCommit ?? null;
-        live.run.epic = sanitizeEpicProjection(rolled, this.store.secrets());
+        live.run.epic = projectStoreEpic(this.store, rolled, { live });
         rollbackNote = `Rolled back ${rolled.targetBranch} to wave ${request.waveIndex} checkpoint (${targetWave?.checkpointCommit?.slice(0, 12) ?? "unknown"}, ${targetWave?.checkpointRef ?? ""}). Completed waves 0..${request.waveIndex} preserved; waves after ${request.waveIndex} reset to pending.`;
         outcome =
           request.waveIndex + 1 < rolled.waves.length ? "paused" : "completed";
@@ -403,15 +432,25 @@ export class Workflows {
         !live.abort.signal.aborted
       ) {
         outcome = "paused";
-        pausedBreaker = error.breaker;
+        pausedBreaker = error.pause ?? error.breaker ?? undefined;
         live.epic = error.ledger;
-        live.run.epic = sanitizeEpicProjection(
-          error.ledger,
-          this.store.secrets(),
-        );
+        live.run.epic = projectStoreEpic(this.store, error.ledger, { live });
+      } else if (
+        live.rollback &&
+        error instanceof WorkflowRefusal &&
+        this.o.owner.state === "idle" &&
+        !live.abort.signal.aborted &&
+        (live.rollback.priorStatus === "paused" ||
+          live.rollback.priorStatus === "completed")
+      ) {
+        // Pre-move refusal is not a failed delivery. In particular a paused
+        // delivery still owns its lane; only a committed rollback can reopen it.
+        outcome = live.rollback.priorStatus;
+        rollbackNote = `Rollback refused: ${describeError(error)}`;
       } else {
         outcome =
-          this.o.owner.state === "quarantined"
+          this.o.owner.state === "quarantined" ||
+          (error instanceof WorkflowFailure && error.outcome === "unknown")
             ? "unknown"
             : live.abort.signal.aborted
               ? "canceled"
@@ -528,7 +567,45 @@ export class Workflows {
       live.run.status = outcome;
       live.run.phase = "finished";
       if (live.epic) {
-        live.run.epic = sanitizeEpicProjection(live.epic, this.store.secrets());
+        if (
+          isEpicLedgerV2(live.epic) &&
+          (this.o.owner.state === "idle" ||
+            this.o.owner.state === "stopping") &&
+          (live.epic.activeExecutionId === (live.executionId ?? null) ||
+            (outcome === "canceled" && live.epic.status !== "canceled")) &&
+          (live.epic.activeExecutionId !== null ||
+            (live.pendingCostUsd ?? 0) > 0 ||
+            (outcome === "canceled" && live.epic.status !== "canceled") ||
+            (outcome === "failed" && live.epic.status !== "failed"))
+        ) {
+          try {
+            const flushDelta = live.pendingCostUsd ?? 0;
+            live.pendingCostUsd = 0;
+            mutateEpic(
+              this.store,
+              live.run.id,
+              { live, contract: live.activeAgreement?.contract },
+              (draft) => {
+                if (flushDelta > 0) {
+                  draft.spentBudgetUsd = Number(
+                    (draft.spentBudgetUsd + flushDelta).toFixed(6),
+                  );
+                }
+                draft.activeExecutionId = null;
+                draft.pauseRequest = null;
+                if (outcome === "canceled") {
+                  draft.status = "canceled";
+                  draft.activePause = null;
+                } else if (outcome === "failed") {
+                  draft.status = "failed";
+                }
+              },
+            );
+          } catch {
+            /* Preserve honest state settlement even if epic.json CAS sees a newer control change. */
+          }
+        }
+        live.run.epic = projectStoreEpic(this.store, live.epic, { live });
       }
       if (live.run.diagnostics) live.run.diagnostics.settledAt = Date.now();
       const delivered = [...live.delivered].sort();
@@ -573,8 +650,35 @@ export class Workflows {
       if (this.o.owner.state === "idle") live.barrier?.release();
       if (this.o.owner.state === "idle" || this.o.owner.state === "stopping")
         this.merge.leaveTurn(live);
-      if (live.delivery) this.store.settleBackup(live);
+      // Only terminal outcomes start the 30-day WIP backup expiry clock.
+      // Paused or unknown runs MUST retain their WIP backups indefinitely.
+      if (
+        live.delivery &&
+        (outcome === "completed" ||
+          outcome === "failed" ||
+          outcome === "canceled")
+      ) {
+        this.store.settleBackup(live);
+      }
       this.store.active.delete(live.run.id);
+      const isDeliveryRun = Boolean(
+        live.proposal || live.epic || request.action === "rollback-wave",
+      );
+      const settledConvId = live.execution?.version?.conversation?.id;
+      if (isDeliveryRun) {
+        if (outcome === "paused") {
+          this.store.trackDeliveryLane(settledConvId, live.run.id);
+          if (settledConvId)
+            this.queries.laneGuard?.acquire(settledConvId, live.run.id);
+        } else {
+          this.store.releaseDeliveryLane(settledConvId, live.run.id);
+          this.queries.onSettled?.({
+            runId: live.run.id,
+            conversationId: settledConvId,
+            status: outcome,
+          });
+        }
+      }
       this.store.notifyChanged(live);
       // What landed is kept only for runs that are still working.
       if (live.run.delivery)

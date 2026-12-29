@@ -1085,6 +1085,31 @@ describe.each([
       ])
         expect(() => decodeDetailPage({ ...page, next })).toThrow();
       expect(() => decodeDetailPage({ ...page, text: "e" })).toThrow();
+      const eof = {
+        ...page,
+        cursor: { ...cursor, offset: 4 },
+        range: { start: 4, end: 4 },
+        text: "",
+        next: null,
+      };
+      expect(decodeDetailPage(eof)).toEqual(eof);
+      for (const bad of [
+        { ...eof, range: null },
+        { ...eof, range: { start: 4, end: 5 } },
+        { ...eof, text: "x" },
+        {
+          ...eof,
+          cursor: { ...cursor, offset: 2 },
+          range: { start: 2, end: 2 },
+          next: page.next,
+        },
+        {
+          ...eof,
+          next: eof.cursor,
+          coverage: { ...coverage, observed: "incomplete" },
+        },
+      ])
+        expect(() => decodeDetailPage(bad)).toThrow();
       const searchCursor = { ...cursor, query: "é" };
       const search = {
         cursor: searchCursor,

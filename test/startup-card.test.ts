@@ -141,13 +141,13 @@ describe("Cadence startup configuration card", () => {
     );
     const lines = startupCardLines(input);
     const text = lines.join("\n");
-    expect(text).toContain("Grok：已配置");
+    expect(text).toContain("Grok：GROK_API_URL 格式无效");
     expect(text).toContain("Context7：已配置密钥");
     expect(text).toContain("Tavily：已配置");
     expect(lines).toHaveLength(2);
     expect(lines).toEqual([
       `Cadence配置文件：${displayedPath(input.userFile)}`,
-      "Context7：已配置密钥｜Grok：已配置｜Tavily：已配置",
+      "Context7：已配置密钥｜Grok：GROK_API_URL 格式无效｜Tavily：已配置",
     ]);
     expect(text).not.toMatch(/secret|sensitive|private-token/);
   });

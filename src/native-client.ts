@@ -185,32 +185,51 @@ export async function departure(detaching: Promise<void>, ms = 1500) {
   clearTimeout(timer);
 }
 
-export class NativeConnection {
-  private transport?: HttpServiceTransport;
-  private network?: Agent;
-  private networkClose?: Promise<void>;
-  private closing?: Promise<void>;
-  private allocating?: Promise<void>;
-  client?: ServiceClient;
+interface NativeAttachment {
+  owner: ServiceCoordination;
+  epoch: string;
+  network: Agent;
+  networkClose?: Promise<void>;
+  transport: HttpServiceTransport;
+  client: ServiceClient;
   session?: SessionBootstrap;
-  private epoch?: string;
+}
 
-  async attach(cwd: string): Promise<ServiceClient> {
-    // Failed detach keeps its exact transport/slot. Explicit re-entry may retry
-    // detach, but never forget it and allocate a replacement on uncertainty.
-    await this.detach();
-    // Native clients require an explicit project; never create or redirect to
-    // a default workspace. Observation only.
-    const access = new ServiceCoordination(
-      effectiveWorkspace(cwd).workspace,
-    ).localAccess();
-    this.epoch = access.epoch;
-    const network = new Agent();
-    this.network = network;
-    // Node 22/24 built-in fetch bundles undici 6/7, whose legacy handlers an
-    // undici 8 Agent rejects. The public wrapper adapts them on every line.
-    const dispatcher = new Dispatcher1Wrapper(network);
-    this.transport = new HttpServiceTransport({
+export class NativeConnection {
+  private attachment?: NativeAttachment;
+  private pending?:
+    | { kind: "attach"; cwd: string; promise: Promise<ServiceClient> }
+    | { kind: "refresh"; promise: Promise<SessionBootstrap> }
+    | { kind: "detach"; promise: Promise<void> };
+
+  get client() {
+    return !this.pending || this.pending.kind === "refresh"
+      ? this.attachment?.client
+      : undefined;
+  }
+  get session() {
+    return this.client && this.attachment?.session;
+  }
+  // Reserve the entire transition synchronously, including any preceding
+  // release. Only the last queued transition can make the connection idle.
+  private after<T>(previous: Promise<unknown>, start: () => Promise<T>) {
+    const promise = previous.then(start).finally(() => {
+      if (this.pending?.promise === promise) this.pending = undefined;
+    });
+    return promise;
+  }
+  attach(cwd: string): Promise<ServiceClient> {
+    if (this.pending?.kind === "attach" && this.pending.cwd === cwd)
+      return this.pending.promise;
+    const promise = this.after(this.detach(), () => this.open(cwd));
+    this.pending = { kind: "attach", cwd, promise };
+    return promise;
+  }
+  private async open(cwd: string): Promise<ServiceClient> {
+    // Bind registry observation to this owner, never the next session's cwd.
+    const owner = new ServiceCoordination(effectiveWorkspace(cwd).workspace);
+    const access = owner.localAccess();
+    const transport = new HttpServiceTransport({
       origin: access.endpoint,
       localCapability: access.capability,
       build: nativeBuild,
@@ -223,88 +242,93 @@ export class NativeConnection {
       fetch: (url, init) =>
         globalThis.fetch(url, Object.assign({}, init, { dispatcher })),
     });
-    const client = new ServiceClient(this.transport);
-    this.client = client;
-    const allocation = (async () => {
-      await this.refresh();
-    })();
-    this.allocating = allocation;
-    try {
-      await allocation;
-    } finally {
-      if (this.allocating === allocation) this.allocating = undefined;
-    }
+    // Node 22/24 built-in fetch bundles undici 6/7, whose legacy handlers an
+    // undici 8 Agent rejects. The public wrapper adapts them on every line.
+    const network = new Agent();
+    const dispatcher = new Dispatcher1Wrapper(network);
+    const client = new ServiceClient(transport);
+    const attachment = {
+      owner,
+      epoch: access.epoch,
+      network,
+      transport,
+      client,
+    };
+    this.attachment = attachment;
+    await this.readSession(attachment);
     return client;
   }
-  async refresh(): Promise<SessionBootstrap> {
-    if (!this.client) throw new ContractError("unavailable");
-    const reply = await this.client.session();
+  refresh(): Promise<SessionBootstrap> {
+    if (this.pending?.kind === "refresh") return this.pending.promise;
+    if (this.pending?.kind === "attach")
+      return this.pending.promise.then((client) => {
+        const attachment = this.attachment;
+        if (attachment?.client !== client || !attachment.session)
+          throw new ContractError("stale");
+        return attachment.session;
+      });
+    const attachment = this.attachment;
+    if (this.pending || !attachment?.session)
+      return Promise.reject(new ContractError("unavailable"));
+    const promise = this.after(Promise.resolve(), () =>
+      this.readSession(attachment),
+    );
+    this.pending = { kind: "refresh", promise };
+    return promise;
+  }
+  private async readSession(attachment: NativeAttachment) {
+    const reply = await attachment.client.session();
     if (reply.kind === "error") throw new ContractError(reply.error.code);
-    if (reply.value.authority !== "local" || reply.value.epoch !== this.epoch)
+    if (
+      reply.value.authority !== "local" ||
+      reply.value.epoch !== attachment.epoch
+    )
       throw new ContractError("stale");
-    this.session = reply.value;
+    attachment.session = reply.value;
     return reply.value;
   }
   /** Forget an attachment only when the registry proves its owner instance is
    * gone: absent, stopped, or replaced by another epoch. Its slot ended with
    * that process, so no detach request is sent and a later attach may proceed.
    * A live or unobservable same-epoch owner keeps the exact attachment. */
-  forgetSuperseded(cwd: string): boolean {
-    if ((!this.transport && !this.network) || this.closing || this.allocating)
-      return false;
+  forgetSuperseded(): boolean {
+    const attachment = this.attachment;
+    if (!attachment || this.pending || attachment.networkClose) return false;
     let observed: { status: string; epoch?: string | null };
     try {
-      observed = new ServiceCoordination(
-        effectiveWorkspace(cwd).workspace,
-      ).inspect();
+      observed = attachment.owner.inspect();
     } catch {
       return false;
     }
-    const epoch = "epoch" in observed ? observed.epoch : undefined;
+    const epoch = observed.epoch;
     const gone =
       observed.status === "absent" ||
       (observed.status === "stopped" &&
-        (epoch === null || epoch === this.epoch)) ||
-      (typeof epoch === "string" && epoch !== this.epoch);
+        (epoch === null || epoch === attachment.epoch)) ||
+      (typeof epoch === "string" && epoch !== attachment.epoch);
     if (!gone) return false;
-    const network = this.network;
-    this.network = undefined;
-    this.networkClose = undefined;
-    this.transport = undefined;
-    this.client = undefined;
-    this.session = undefined;
-    this.epoch = undefined;
-    void network?.close().catch(() => {});
+    this.attachment = undefined;
+    void attachment.network.close().catch(() => {});
     return true;
   }
   detach(): Promise<void> {
-    if (this.closing) return this.closing;
-    const transport = this.transport;
-    const network = this.network;
-    if (!transport && !network) return Promise.resolve();
-    const allocation = this.allocating;
-    const closing = (async () => {
-      // Track late allocations; a caller's departure isn't evidence of release.
-      await allocation?.catch(() => {});
-      await transport?.detach();
-      if (network) {
-        this.networkClose ??= Promise.resolve().then(() => network.close());
-        await this.networkClose; // original close; failure retains this exact resource
-      }
-      if (this.transport === transport && this.network === network) {
-        this.network = undefined;
-        this.networkClose = undefined;
-        this.transport = undefined;
-        this.client = undefined;
-        this.session = undefined;
-      }
-    })();
-    this.closing = closing;
-    void closing
-      .finally(() => {
-        if (this.closing === closing) this.closing = undefined;
-      })
-      .catch(() => {});
-    return closing;
+    if (this.pending?.kind === "detach") return this.pending.promise;
+    if (!this.pending && !this.attachment) return Promise.resolve();
+    // Even a lost bootstrap reply may have allocated a slot. Wait for the
+    // writer, then release its exact transport before any later open can run.
+    const settled = this.pending?.promise.catch(() => {}) ?? Promise.resolve();
+    const promise = this.after(settled, async () => {
+      const attachment = this.attachment;
+      if (!attachment) return;
+      attachment.session = undefined;
+      await attachment.transport.detach();
+      attachment.networkClose ??= Promise.resolve().then(() =>
+        attachment.network.close(),
+      );
+      await attachment.networkClose;
+      this.attachment = undefined;
+    });
+    this.pending = { kind: "detach", promise };
+    return promise;
   }
 }

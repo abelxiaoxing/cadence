@@ -20,6 +20,7 @@ import {
   Deviations,
 } from "../WorkflowEvidence";
 import { RoleEditor, RoleSummary } from "../WorkflowRoleModels";
+import { AmendmentCard } from "./AmendmentCard";
 import { CircuitBreakerPanel } from "./CircuitBreakerPanel";
 import { EpicWavePanel } from "./EpicWavePanel";
 import {
@@ -132,6 +133,15 @@ function WorkflowCardView({
       )}
       {/* What the delivery could not meet leads the view, before anything
           that reads as an ordinary outcome. */}
+      {!embedded && run && (
+        <AmendmentCard
+          run={run}
+          reader={reader}
+          client={client}
+          canAct={canRecoverWorkflow}
+          onChanged={handleChanged}
+        />
+      )}
       {!embedded && run && (
         <CircuitBreakerPanel
           run={run}

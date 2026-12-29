@@ -92,7 +92,8 @@ const count = (v: unknown) =>
     : undefined;
 
 /** Map<id, SubagentState> fed only by bus events. Malformed, unknown-agent,
- * duplicate-start and post-end activity events are ignored.
+ * duplicate-start and post-end activity events are ignored. Final messages
+ * and usage can arrive after end, without reopening the agent's stream.
  *
  * Agents whose start was observed also form batches: the first such start
  * while no batch is open opens one, later starts join it, and it stays open
@@ -201,7 +202,7 @@ export class SubagentStore {
         if (agent.streaming)
           agent.messages[agent.messages.length - 1] = message;
         else agent.messages.push(message);
-        agent.streaming = o.streaming === true;
+        agent.streaming = agent.status === "running" && o.streaming === true;
         agent.revision++;
         const excess = agent.messages.length - MAX_MESSAGES;
         if (excess > 0) {

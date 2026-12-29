@@ -1,4 +1,5 @@
 export declare function parseEnvFile(content: string): Record<string, string>;
+export declare function validApiBase(value: string): boolean;
 
 export declare function selectConfigPath(options: {
   cwd: string;

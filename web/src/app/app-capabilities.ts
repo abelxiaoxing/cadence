@@ -2,12 +2,11 @@
  * callbacks extracted from `App.tsx`. */
 import { LazyProjectPicker, LazyServiceDialog } from "./lazy-views";
 
-export const preloadServiceDialog = () => {
-  void LazyServiceDialog.preload();
-};
-export const preloadProjectPicker = () => {
-  void LazyProjectPicker.preload();
-};
+// Hover/focus hints are optional; an explicit load still reports failure.
+export const preloadServiceDialog = () =>
+  LazyServiceDialog.preload().catch(() => {});
+export const preloadProjectPicker = () =>
+  LazyProjectPicker.preload().catch(() => {});
 
 export interface AppShellCapabilities {
   readonly readyForChatMount: boolean;

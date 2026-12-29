@@ -4,12 +4,12 @@
 
 ### Candidates are sealed on their own base and replayed onto the branch's real head
 
-Local delivery runs detached under `projectWorktreeRoot` (shorter project key on Windows), pinning commits at `refs/cadence/runs/<allocation-id>/checkpoints/<n>`.
-`candidate` seals one commit on the commit the work stands on, reads `refs/heads/<B>` from Git and, when it moved, has `absorb` bring that commit onto the new head; the builds rerun and the result is sealed there.
-The merge base is the sealed commit's parent, so a rewritten history is followed too.
-Under lease, residue retains the worktree without a remove step; exact-OID checkpoint deletion follows confirmed removal, never deleting `taskBranch`.
+Local delivery runs detached under `projectWorktreeRoot`, pinning commits at `refs/cadence/runs/<allocation-id>/checkpoints/<n>` with monotonic `nextSeq` in `checkpoints.json`.
+`candidate` seals one commit, reads `refs/heads/<B>` from Git, and has `absorb` replay onto the new head when moved; builds rerun and reseal.
+The merge base is the sealed parent, so rewritten history is followed too.
+Residue retains the worktree; exact-OID checkpoint deletion follows removal or wave landing (`resetWaveCheckpoints`, retaining `cleanup-failed` and active seals), never deleting `taskBranch`.
 
-Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/epic-v2-capacity-recovery.test.ts`
 
 ### A landing moves the branch to the verified commit and verifies nothing in the user's checkout
 
@@ -22,9 +22,10 @@ Anchors: `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.t
 ### Deliveries ready together land as one chain, verified once at its last commit
 
 `landTogether` takes consecutive compatible `MergeQueue.join` offers; `takeAlong` replays, rebuilds and commits each twin on its predecessor under its own goal, stopping at non-derived conflicts.
-`landGroup` runs the members’ required cases with their own baselines and the combined repository gates at the last commit, halving on failure; `move` holds the followers against cancellation, writes each record, and ends their wait with their own commit.
+`landGroup` verifies members’ cases and combined gates at the tip, halving on failure; `move` holds followers against cancellation until settlement.
 Every member keeps its own commit, task branch and `acceptance.group`.
 Incompatible environments or acceptance inputs fall back to individual turns.
+An unconfirmed individual checkout restoration retains the worktree and reports unknown; no repair or branch fallback.
 
 Anchors: `src/service/workflows/lander.ts#landTogether`, `src/service/workflows/lander.ts#takeAlong`, `src/service/workflows/lander.ts#landGroup`, `src/service/merge-queue.ts#MergeQueue`, `test/merge-queue-delivery.test.ts`
 
@@ -61,10 +62,11 @@ Anchors: `src/service/workflows/lander.ts#deliverOnBranch`, `src/service/workflo
 
 ### Uncommitted overlap is saved as a wip-backup stash commit
 
-`snapshotUncommitted` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), reading the worktree and index but never writing them.
-A file removed with `git rm --cached` that stays on disk is found from index and disk presence, not `--exclude-standard` (which hides ignored ones); its bytes are force-added and its deletion kept in the index tree.
+`snapshotUncommitted` saves overlapping files as a stash commit under `refs/cadence/wip-backup/<run-id>` (or flat `<run-id>--<backup-id>` on `cadence-epic/2` to avoid wave collisions and ref-dir conflicts), never writing the worktree.
+The 30-day exact-OID expiry starts only on terminal settlement, never while `paused` or after rollback reopens a run.
+A `git rm --cached` file still on disk is found from index/disk presence (not `--exclude-standard`), force-added, with its deletion kept in the index tree.
 
-Anchors: `src/service/workflows/carryover.ts#snapshotUncommitted`, `test/task-worktree.test.ts`
+Anchors: `src/service/workflows/carryover.ts#snapshotUncommitted`, `src/service/workflows/store.ts#expireBackups`, `test/task-worktree.test.ts`, `test/epic-v2-capacity-recovery.test.ts`
 
 ### The fused write-back keeps the user's bytes and staged deletions
 

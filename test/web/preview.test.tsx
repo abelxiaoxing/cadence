@@ -24,6 +24,10 @@ import {
 } from "../../web/src/components/workspace/ImageLightbox";
 import { RetainedStepResult } from "../../web/src/components/workspace/RetainedStepResult";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import {
+  assignHeadingIds,
+  slugifyHeading,
+} from "../../web/src/review/preview-toc";
 import { fencedCode } from "../../web/src/rich/code-fence";
 import { pngBytes } from "../helpers/images.ts";
 
@@ -278,6 +282,19 @@ it("progressively limits RetainedStepResult output past 400 lines while keeping 
   expect(html).toContain("Showing the first 400 of 950 lines.");
   expect(html).toContain("Show 400 more lines");
   expect(html).toContain("Show all lines");
+});
+
+it("keeps truncated heading anchors URL-safe and deduplicates the complete prefix", () => {
+  const prefix = "a".repeat(79);
+  const letter = "\u{10400}";
+  const ids = assignHeadingIds([
+    { level: 2, label: `${prefix} next` },
+    { level: 2, label: `${prefix}${letter}next` },
+  ]).map(({ id }) => encodeURIComponent(id));
+  expect(ids).toEqual([prefix, `${prefix}-2`]);
+  const shorter = prefix.slice(1);
+  expect(slugifyHeading(`${shorter}-${letter}`)).toBe(shorter);
+  expect(slugifyHeading(`${shorter}${letter}next`)).toBe(`${shorter}${letter}`);
 });
 
 it("blocks percent-encoded drive, scheme, and control-char bypasses while resolving document-bounded relative links and anchors", () => {

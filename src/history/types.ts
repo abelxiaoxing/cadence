@@ -48,6 +48,8 @@ import {
 } from "../worker-public.ts";
 
 export const RECORD_BYTES = LIMITS.controlBytes + 64 * 1024;
+// The journal line limit includes its LF, even for readers that split lines first.
+const JOURNAL_JSON_BYTES = RECORD_BYTES - 1;
 /** Historical published metadata, not current action authority. */
 export interface PublishedPlan {
   operationId: string;
@@ -651,7 +653,7 @@ function compactAdmission(value: JournalRow | CommitMarker): unknown {
 }
 export function encodeJournalText(input: JournalRow | CommitMarker): string {
   const value = decodeJournalLine(input),
-    text = canonicalJson(compactAdmission(value), RECORD_BYTES);
+    text = canonicalJson(compactAdmission(value), JOURNAL_JSON_BYTES);
   remember(text, value);
   return `${text}\n`;
 }
@@ -681,8 +683,10 @@ export function decodeJournalText(line: string): JournalRow | CommitMarker {
   const compact =
     raw?.kind === "record" && raw.value?.kind === "admission-compact";
   if (
-    canonicalJson(compact ? compactAdmission(value) : value, RECORD_BYTES) !==
-    text
+    canonicalJson(
+      compact ? compactAdmission(value) : value,
+      JOURNAL_JSON_BYTES,
+    ) !== text
   )
     invalid();
   remember(text, value);

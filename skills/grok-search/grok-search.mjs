@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { requestJson } from "../_shared/http-client.mjs";
-import { loadConfig } from "../_shared/load-config.mjs";
+import { loadConfig, validApiBase } from "../_shared/load-config.mjs";
 
 const DEFAULT_MODEL = "grok-4.20-non-reasoning";
 const DEFAULT_TAVILY_URL = "https://api.tavily.com";
@@ -20,12 +20,22 @@ export function loadGrokConfig({ cwd, home }) {
     required: ["GROK_API_URL", "GROK_API_KEY"],
   });
   const tavilyKey = selected.values.TAVILY_API_KEY ?? "";
+  const tavilyUrl = selected.values.TAVILY_API_URL || DEFAULT_TAVILY_URL;
+  for (const [name, url] of [
+    ["GROK_API_URL", selected.values.GROK_API_URL],
+    ["TAVILY_API_URL", tavilyUrl],
+  ]) {
+    if (!validApiBase(url))
+      throw new Error(
+        `${name} must be an HTTP or HTTPS base URL without credentials, query or fragment`,
+      );
+  }
   return {
     path: selected.path,
     grokUrl: selected.values.GROK_API_URL,
     grokKey: selected.values.GROK_API_KEY,
     model: selected.values.GROK_MODEL || DEFAULT_MODEL,
-    tavilyUrl: selected.values.TAVILY_API_URL || DEFAULT_TAVILY_URL,
+    tavilyUrl,
     tavilyKey,
     tavilyEnabled: selected.values.TAVILY_ENABLED !== "false",
     tavilyConfigured: Boolean(tavilyKey),
@@ -142,7 +152,8 @@ function normalizeResult(item) {
         ? item.content
         : "";
   const url = httpUrl(item.url, "Search result URL");
-  if (!title || !description) throw new Error("Invalid search result contract");
+  if (!title.trim() || !description.trim())
+    throw new Error("Invalid search result contract");
   return { title, url, description };
 }
 
@@ -255,10 +266,11 @@ async function webFetch({ options, config, fetchImpl, sleep, warn }) {
         fetchImpl,
         sleep,
       });
-      markdown = response?.results?.[0]?.raw_content;
-      if (typeof markdown !== "string" || !markdown) {
+      const content = response?.results?.[0]?.raw_content;
+      if (typeof content !== "string" || !content.trim()) {
         throw new Error("Invalid Tavily extract response shape");
       }
+      markdown = content;
     } catch (error) {
       warn(
         `Tavily extract warning: ${error instanceof Error ? error.message : "request failed"}`,

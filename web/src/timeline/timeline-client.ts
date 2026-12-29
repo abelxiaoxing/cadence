@@ -3,6 +3,7 @@
  * Cadence: finite read bridge, local pinned vendor only, paged committed facts,
  * explicit ordinal visualization (NOT wall/native timing), no clear or plugin runtime. */
 import "./timeline.css";
+import { formatCompactDuration } from "../../../src/compact-duration.ts";
 import { ensureVisStylesheet } from "./vis-style";
 
 export interface TimelineSegment {
@@ -246,11 +247,7 @@ function fmtClock(t: number, L: Copy): string {
   return `${L.pageEvent} ${Math.floor(t / 1000) + 1}`;
 }
 function fmtDur(ms: number | undefined | null): string {
-  if (ms === undefined || ms === null) return "—";
-  const s = Math.max(0, ms) / 1000;
-  if (s < 1) return `${Math.round(ms)}ms`;
-  if (s < 60) return `${s.toFixed(1)}s`;
-  return `${Math.floor(s / 60)}m${Math.round(s % 60)}s`;
+  return formatCompactDuration(ms, "timeline");
 }
 function chipFor(seg: TimelineSegment, lang: "en" | "zh"): string {
   if (seg.kind === "user") return lang === "zh" ? "用户" : "user";

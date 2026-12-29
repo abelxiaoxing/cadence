@@ -22,6 +22,7 @@ import {
   FiTool,
   FiX,
 } from "react-icons/fi";
+import { formatCompactDuration } from "../../../../src/compact-duration.ts";
 import type { ChatStep } from "../../../../src/service/contracts/workbench.ts";
 import {
   stepIdentity,
@@ -212,16 +213,6 @@ function readableArgs(args: string): string {
 const PREVIEWABLE_FILE_TOOLS = new Set(["read", "edit", "write"]);
 export const TOOL_OUTPUT_LINE_LIMIT = 400;
 
-export function formatStepDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60)
-    return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`;
-  const mins = Math.floor(seconds / 60);
-  const rem = Math.round(seconds % 60);
-  return `${mins}m${rem}s`;
-}
-
 function renderThinkingInlineText(text: string): ReactNode {
   if (!text.includes("`")) return text;
   const parts: ReactNode[] = [];
@@ -273,7 +264,7 @@ export function ReadBatchItem({
         <span className="read-pill-name">{name}</span>
         {step.durationMs !== undefined && (
           <span className="read-pill-dur">
-            {formatStepDuration(step.durationMs)}
+            {formatCompactDuration(step.durationMs)}
           </span>
         )}
       </button>
@@ -378,7 +369,7 @@ export function ToolStep({
             )}
             {step.durationMs !== undefined && (
               <span className="toolcall-duration">
-                {formatStepDuration(step.durationMs)}
+                {formatCompactDuration(step.durationMs)}
               </span>
             )}
           </>

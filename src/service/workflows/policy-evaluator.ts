@@ -8,7 +8,10 @@ import {
   decodeCircuitBreakerRecord,
   type EpicLedger,
   type GoalContract,
+  isEpicLedgerV2,
+  type WaveDetailV2,
   type WaveRecord,
+  type WaveSummaryV2,
 } from "../contracts/epic.ts";
 import {
   type WorkflowPlan,
@@ -75,6 +78,10 @@ export interface WavePlanEvaluationInput {
 export interface WaveTransitionEvaluationInput {
   ledger: EpicLedger;
   waveIndex: number;
+  /** Effective contract for the active wave (required for v2 R1/R2 coexistence; falls back to ledger.limits / v1 ledger.contract). */
+  contract?: GoalContract;
+  /** Detailed tasks & verifier verdict for the active wave (loaded from `waves/<hash>.json` on v2). */
+  waveDetail?: WaveDetailV2;
   /** True when the user explicitly approved resuming past a wave/budget cap on this wave. */
   capOverride?: boolean;
   /** When false, skip `wave-cap` and `budget-cap` checks while still enforcing
@@ -414,7 +421,9 @@ function dependencyClosure(
   return memo;
 }
 
-function completedWaveIndices(waves: readonly WaveRecord[]): number[] {
+function completedWaveIndices(
+  waves: readonly (WaveRecord | WaveSummaryV2)[],
+): number[] {
   return waves
     .filter((w) => w.status === "merged" || w.status === "done")
     .map((w) => w.index)
@@ -838,9 +847,17 @@ export class PolicyEvaluator {
   ): PolicyEvaluationResult {
     const violations: PolicyViolation[] = [];
     const { ledger, waveIndex } = input;
-    const limits = ledger.contract.limits;
+    const limits =
+      input.contract?.limits ??
+      (isEpicLedgerV2(ledger) ? ledger.limits : ledger.contract.limits);
     const completed = completedWaveIndices(ledger.waves);
     const wave = ledger.waves[waveIndex];
+    const tasks = isEpicLedgerV2(ledger)
+      ? (input.waveDetail?.tasks ?? [])
+      : ((wave as WaveRecord | undefined)?.tasks ?? []);
+    const verifierVerdict = isEpicLedgerV2(ledger)
+      ? input.waveDetail?.verifierVerdict
+      : (wave as WaveRecord | undefined)?.verifierVerdict;
     const enforceCaps = input.enforceCaps !== false;
 
     if (enforceCaps && !input.capOverride && waveIndex >= limits.maxWaves) {
@@ -885,7 +902,7 @@ export class PolicyEvaluator {
       }
 
       let totalScopeViolations = 0;
-      for (const task of wave.tasks) {
+      for (const task of tasks) {
         totalScopeViolations += task.scopeViolations;
         if (task.retries > limits.maxTaskRetries) {
           violations.push({
@@ -949,28 +966,28 @@ export class PolicyEvaluator {
         });
       }
 
-      if (wave.verifierVerdict) {
-        if (wave.verifierVerdict.verdict === "escalate") {
+      if (verifierVerdict) {
+        if (verifierVerdict.verdict === "escalate") {
           violations.push({
             rule: "out-of-contract",
             reason: "out-of-contract",
-            detail: `Independent verifier escalated wave ${waveIndex}: ${wave.verifierVerdict.summary}`,
+            detail: `Independent verifier escalated wave ${waveIndex}: ${verifierVerdict.summary}`,
             evidence: [
-              wave.verifierVerdict.summary,
-              ...(wave.verifierVerdict.contractDrift
-                ? [`contractDrift=${wave.verifierVerdict.contractDrift}`]
+              verifierVerdict.summary,
+              ...(verifierVerdict.contractDrift
+                ? [`contractDrift=${verifierVerdict.contractDrift}`]
                 : []),
             ],
           });
         } else if (
-          wave.verifierVerdict.verdict === "changes_requested" &&
-          wave.verifierVerdict.attempt > limits.maxVerifierRepairs
+          verifierVerdict.verdict === "changes_requested" &&
+          verifierVerdict.attempt > limits.maxVerifierRepairs
         ) {
           violations.push({
             rule: "retry-limit",
             reason: "retry-limit",
-            detail: `Independent verifier changes_requested exceeded maxVerifierRepairs (${wave.verifierVerdict.attempt} > ${limits.maxVerifierRepairs}): ${wave.verifierVerdict.summary}`,
-            evidence: [wave.verifierVerdict.summary],
+            detail: `Independent verifier changes_requested exceeded maxVerifierRepairs (${verifierVerdict.attempt} > ${limits.maxVerifierRepairs}): ${verifierVerdict.summary}`,
+            evidence: [verifierVerdict.summary],
           });
         }
       }

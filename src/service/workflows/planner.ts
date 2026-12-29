@@ -5,8 +5,10 @@ import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
   DEFAULT_EPIC_LIMITS,
+  isEpicLedgerV2,
   projectEpicLedger,
   type WaveStatus,
+  type WaveStatusV2,
   type WaveTaskLedger,
   type WriteScope,
 } from "../contracts/epic.ts";
@@ -36,11 +38,21 @@ import {
   WorkflowRefusal,
 } from "../workflow-git.ts";
 import { assertBaseline, observeRunner } from "./acceptance.ts";
+import {
+  ensureWaveDetail,
+  projectStoreEpic,
+  saveWaveDetail,
+} from "./epic-store.ts";
 import { shouldRunIndependentVerifier } from "./independent-verifier.ts";
 import { type AssignmentReceipt, runEngineer } from "./recovery.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, WorkflowFailure } from "./types.ts";
+import {
+  dispatchSignal,
+  isDispatchAborted,
+  type Live,
+  WorkflowFailure,
+} from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
 import {
   concreteAllowPrefixes,
@@ -115,6 +127,16 @@ export class WorkflowPlanner {
 
   private syncWaveStatus(live: Live, status: WaveStatus): void {
     if (!live.epic) return;
+    if (isEpicLedgerV2(live.epic)) {
+      const wave = live.epic.waves[live.epic.currentWave];
+      if (!wave) return;
+      const v2Status: WaveStatusV2 =
+        status === "blocked" ? "paused" : status === "merged" ? "done" : status;
+      wave.status = v2Status;
+      live.epic.updatedAt = Date.now();
+      live.run.epic = projectStoreEpic(this.store, live.epic, { live });
+      return;
+    }
     const wave = live.epic.waves[live.epic.currentWave];
     if (!wave) return;
     wave.status = status;
@@ -132,6 +154,52 @@ export class WorkflowPlanner {
     > = {},
   ): void {
     if (!live.epic) return;
+    if (isEpicLedgerV2(live.epic)) {
+      const wave = live.epic.waves[live.epic.currentWave];
+      if (!wave) return;
+      const detail = ensureWaveDetail(
+        this.store,
+        live.run.id,
+        wave.milestoneId,
+        live.waveDetail,
+      );
+      let entry = detail.tasks.find((t) => t.id === task.id);
+      if (!entry) {
+        entry = {
+          id: task.id,
+          title: task.title,
+          stage: task.stage ?? 1,
+          after: [...task.after],
+          writeScope: effectiveWriteScope(task, routeHotspots),
+          ...(task.acceptance ? { acceptance: task.acceptance } : {}),
+          state,
+          retries: 0,
+          scopeViolations: 0,
+          evidence: [],
+        };
+        detail.tasks.push(entry);
+      }
+      entry.state = state;
+      if (updates.commit !== undefined) entry.commit = updates.commit;
+      if (updates.worktreePath !== undefined)
+        entry.worktreePath = updates.worktreePath;
+      if (updates.scopeViolations !== undefined)
+        entry.scopeViolations = Math.max(
+          entry.scopeViolations,
+          updates.scopeViolations,
+        );
+      detail.updatedAt = Date.now();
+      live.waveDetail = detail;
+      if (state === "completed" || state === "failed") {
+        saveWaveDetail(this.store, live.run.id, detail, live);
+      }
+      wave.taskCount = detail.tasks.length;
+      wave.completedTaskCount = detail.tasks.filter(
+        (t) => t.state === "completed",
+      ).length;
+      live.run.epic = projectStoreEpic(this.store, live.epic, { live });
+      return;
+    }
     const wave = live.epic.waves[live.epic.currentWave];
     if (!wave) return;
     let entry = wave.tasks.find((t) => t.id === task.id);
@@ -270,13 +338,25 @@ export class WorkflowPlanner {
       return route;
     };
     const wave = live.epic?.waves[live.epic.currentWave];
+    const hadRetryResume =
+      live.epic && !isEpicLedgerV2(live.epic)
+        ? Boolean(
+            live.epic.waves[live.epic.currentWave]?.breaker?.reason ===
+              "retry-limit" &&
+              live.epic.waves[live.epic.currentWave]?.breaker?.resolution
+                ?.action === "resume",
+          )
+        : Boolean(live.resumeNote?.action === "resume");
     const last =
-      wave &&
-      (wave.retries ||
-        (wave.breaker?.reason === "retry-limit" &&
-          wave.breaker.resolution?.action === "resume"))
+      wave && (wave.retries || hadRetryResume)
         ? live.run.steps.findLast((s) => s.kind === "planning")
         : undefined;
+    const activeContract =
+      live.activeAgreement?.contract ??
+      (live.epic && !isEpicLedgerV2(live.epic)
+        ? live.epic.contract
+        : undefined) ??
+      plan.contract;
     const prompt = this.runner.boundedPrompt(
       buildWaveRoutePrompt({
         previousFiles,
@@ -289,7 +369,7 @@ export class WorkflowPlanner {
         reserved,
         head,
         branch,
-        contract: live.epic?.contract ?? plan.contract,
+        contract: activeContract,
         epic: live.epic,
       }),
       "",
@@ -331,8 +411,20 @@ export class WorkflowPlanner {
       this.store.path(live.run.id, "route.json"),
       route,
     );
-    if (live.epic?.waves.length === 1)
-      live.epic.waves[0].planDigest = file.identity;
+    if (live.epic?.waves.length === 1) {
+      if (isEpicLedgerV2(live.epic)) {
+        const detail = ensureWaveDetail(
+          this.store,
+          live.run.id,
+          live.epic.waves[0].milestoneId,
+          live.waveDetail,
+        );
+        detail.planDigest = file.identity;
+        saveWaveDetail(this.store, live.run.id, detail, live);
+      } else {
+        live.epic.waves[0].planDigest = file.identity;
+      }
+    }
     this.store.save(live);
   }
 
@@ -341,9 +433,14 @@ export class WorkflowPlanner {
     const tasks = workflowOrder(route?.tasks ?? []);
     const { delivery } = live;
     const routeHotspots = route?.hotspots ?? [];
+    const activeContract =
+      live.activeAgreement?.contract ??
+      (live.epic && !isEpicLedgerV2(live.epic)
+        ? live.epic.contract
+        : undefined) ??
+      p.plan.contract;
     const maxScopeViolations =
-      live.epic?.contract.limits.maxScopeViolations ??
-      p.plan.contract?.limits.maxScopeViolations ??
+      activeContract?.limits.maxScopeViolations ??
       p.plan.limits?.maxScopeViolations ??
       DEFAULT_EPIC_LIMITS.maxScopeViolations;
     const scopeTracker = new WriteScopeTracker(maxScopeViolations);
@@ -351,8 +448,7 @@ export class WorkflowPlanner {
       1,
       Math.min(
         this.maxParallel,
-        live.epic?.contract.limits.maxParallel ??
-          p.plan.contract?.limits.maxParallel ??
+        activeContract?.limits.maxParallel ??
           p.plan.limits?.maxParallel ??
           this.maxParallel,
       ),
@@ -567,19 +663,21 @@ export class WorkflowPlanner {
       try {
         await runDetachedTask(task, [], () => false);
       } catch (error) {
-        mark(task.id, "failed");
+        mark(task.id, isDispatchAborted(live) ? "superseded" : "failed");
         throw error;
       }
     }
 
     // Phase 1 (parallel multi-worktree dev): run ready, pairwise-disjoint
     // Stage 1 tasks concurrently (bounded by `effectiveMaxParallel`) in
-    // isolated detached worktrees. Join every original sibling on failure.
+    // isolated detached worktrees. Join every original sibling on failure or
+    // pause-now, and never let a pause/cancel error mask an unknown closure.
     if (stage1.length) {
       const stage0Ids = stage0.map((t) => t.id);
       const pending = new Set(stage1);
       const running = new Map<WorkflowTask, Promise<void>>();
       let failure: { error: unknown } | undefined;
+      let loopError: unknown;
       try {
         while (!failure && pending.size) {
           for (const task of pending) {
@@ -603,8 +701,18 @@ export class WorkflowPlanner {
               task,
               runDetachedTask(task, stage0Ids, () => Boolean(failure))
                 .catch((error) => {
-                  failure ??= { error };
-                  mark(task.id, "failed");
+                  // Preserve unknown/quarantine errors above earlier pause/cancel errors.
+                  if (
+                    !failure ||
+                    (error instanceof WorkflowFailure &&
+                      error.outcome === "unknown")
+                  ) {
+                    failure = { error };
+                  }
+                  mark(
+                    task.id,
+                    isDispatchAborted(live) ? "superseded" : "failed",
+                  );
                 })
                 .finally(() => running.delete(task)),
             );
@@ -612,10 +720,26 @@ export class WorkflowPlanner {
           if (!running.size) throw new ContractError("stale");
           await Promise.race(running.values());
         }
+      } catch (error) {
+        loopError = error;
       } finally {
         await Promise.allSettled([...running.values()]);
       }
+      if (
+        failure &&
+        failure.error instanceof WorkflowFailure &&
+        failure.error.outcome === "unknown"
+      ) {
+        throw failure.error;
+      }
+      if (this.store.o?.owner?.state === "quarantined") {
+        throw new WorkflowFailure(
+          "unknown",
+          "Owner quarantined while settling parallel assignment workers.",
+        );
+      }
       if (failure) throw failure.error;
+      if (loopError) throw loopError;
     }
 
     // Phase 2 (optional serial integration): execute sequentially on the
@@ -801,7 +925,7 @@ export class WorkflowPlanner {
     }
     if (
       receipt.source !==
-      (await sourceIdentityAsync(child, receipt.scope, live.abort.signal))
+      (await sourceIdentityAsync(child, receipt.scope, dispatchSignal(live)))
     )
       throw new ContractError("stale");
     assertInputs(child, inheritedFrozen);

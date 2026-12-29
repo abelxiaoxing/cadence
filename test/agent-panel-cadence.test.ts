@@ -45,7 +45,7 @@ function connection(client: unknown) {
     attach: vi.fn(async () => client),
     refresh: vi.fn(async () => ({})),
     detach: vi.fn(async () => {}),
-    forgetSuperseded: vi.fn((_cwd: string) => false),
+    forgetSuperseded: vi.fn(() => false),
   } satisfies Record<keyof FeedConnection, unknown>;
 }
 function bus() {
@@ -228,12 +228,12 @@ describe("Cadence owner feed", () => {
       attach: vi.fn(async () => {
         throw new Error("forbidden");
       }),
-      forgetSuperseded: vi.fn((_cwd: string) => true),
+      forgetSuperseded: vi.fn(() => true),
     };
     const h = host(conn);
     await h.emit("session_start");
     await advance(FEED_TIMING.firstMs);
-    expect(conn.forgetSuperseded).toHaveBeenCalledWith("/work/project");
+    expect(conn.forgetSuperseded).toHaveBeenCalledExactlyOnceWith();
     expect(conn.detach).not.toHaveBeenCalled();
   });
 

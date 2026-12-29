@@ -2,17 +2,19 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   CadencePreferences,
   preferencesStore,
 } from "../src/cadence-preferences.ts";
+import { PrivateFiles } from "../src/service/private-files.ts";
 
 const model = {
   provider: "fixture",
@@ -79,6 +81,79 @@ it("saveAsync preserves corrupt-file refusal and atomically persists updates", a
   expect(readFileSync(p.path, "utf8")).toBe("{corrupt");
 });
 
+it.skipIf(process.platform === "win32")(
+  "a synchronous role edit at the final snapshot check wins over an older remember",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "cadence-preferences-commit-"));
+    const implicit = new CadencePreferences(root);
+    const explicit = CadencePreferences.forConfig(
+      join(root, "cadence", ".env"),
+    );
+    implicit.save(model);
+    const role = { ...model, model: "planner" };
+    const check = PrivateFiles.prototype.assert;
+    const interleave = vi
+      .spyOn(PrivateFiles.prototype, "assert")
+      .mockImplementationOnce(function (this: PrivateFiles, ...args) {
+        check.apply(this, args);
+        explicit.saveRole("planning", null, role);
+      });
+    try {
+      await expect(
+        implicit.saveAsync({ ...model, thinking: "high" }),
+      ).rejects.toThrow("conflict");
+    } finally {
+      interleave.mockRestore();
+    }
+    expect(implicit.readSettings()).toMatchObject({
+      model,
+      roles: { planning: role },
+    });
+    expect(readdirSync(join(root, "cadence"))).toEqual(["settings.json"]);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "an explicit choice retires in-flight and queued remembers even after ABA or a no-op",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "cadence-preferences-aba-"));
+    const first = new CadencePreferences(root);
+    const other = new CadencePreferences(root);
+    first.save(model);
+    const stale = first.saveAsync({ ...model, model: "older" });
+    const queued = other.saveAsync({ ...model, model: "queued" });
+    other.choose({ ...model, model: "changed" });
+    other.choose(model);
+    const after = first.saveAsync({ ...model, model: "also older" });
+    other.choose(model);
+    await Promise.all(
+      [stale, queued, after].map((write) =>
+        expect(write).rejects.toThrow("conflict"),
+      ),
+    );
+    expect(first.read()).toEqual(model);
+    expect(readdirSync(join(root, "cadence"))).toEqual(["settings.json"]);
+    await Promise.all([
+      first.saveAsync({ ...model, model: "new" }),
+      other.saveAsync({ ...model, model: "newer" }),
+    ]);
+    expect(first.read()?.model).toBe("newer");
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "a first asynchronous save cannot expose partial settings or overwrite an explicit create",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "cadence-preferences-first-"));
+    const first = new CadencePreferences(root);
+    const pending = first.saveAsync(model);
+    const selected = new CadencePreferences(root).savePreferences({
+      favoriteModels: ["fixture/chosen"],
+      defaultModel: { ...model, model: "chosen" },
+    });
+    await expect(pending).rejects.toThrow("conflict");
+    expect(first.readSettings()).toEqual(selected);
+    expect(readdirSync(join(root, "cadence"))).toEqual(["settings.json"]);
+  },
+);
 it("preferencesStore maps named .env configs to sibling .settings.json and keeps v2 schema consistent", () => {
   const root = mkdtempSync(join(tmpdir(), "cadence-preferences-v2-"));
   const defaultStore = preferencesStore(root);

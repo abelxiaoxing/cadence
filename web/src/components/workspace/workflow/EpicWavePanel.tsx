@@ -6,6 +6,7 @@
 import { useMemo, useRef, useState } from "react";
 import {
   FiAlertTriangle,
+  FiBookmark,
   FiCheck,
   FiCheckCircle,
   FiChevronDown,
@@ -13,6 +14,7 @@ import {
   FiEye,
   FiGitBranch,
   FiLayers,
+  FiPause,
   FiRotateCcw,
   FiShield,
   FiSlash,
@@ -31,6 +33,7 @@ import type {
 } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { WorkbenchStreamClient } from "../../../client/observer";
+import { useWorkbench } from "../../../client/use-workbench";
 import type { RunReader } from "../../../client/workflow-observation";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
 import { HalfRingSpinner } from "../ChatSteps";
@@ -50,7 +53,9 @@ import { MemberIcon, PeekTranscript } from "./SubagentTelemetry";
 import {
   type CanRecoverWorkflow,
   formatElapsed,
+  pauseWorkflow,
   rollbackWave,
+  setWorkflowBreakpoints,
 } from "./workflow-helpers";
 import {
   memberSurface,
@@ -797,6 +802,10 @@ export function EpicWavePanel({
   const [peekStepId, setPeekStepId] = useState<string | null>(null);
   const [confirmingWave, setConfirmingWave] = useState<number | null>(null);
   const [busyWave, setBusyWave] = useState<number | null>(null);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [bpBusy, setBpBusy] = useState<string | null>(null);
+  const [controlError, setControlError] = useState("");
+  const [showRevisions, setShowRevisions] = useState(false);
   const [errorState, setErrorState] = useState<{
     waveIndex: number;
     code: string;
@@ -804,6 +813,22 @@ export function EpicWavePanel({
   const waveRefs = useRef(new Map<number, HTMLElement>());
 
   const epic = run.epic;
+  const isV2 = epic?.schema === "cadence-epic/2";
+  const noopReader = useMemo<Pick<ServiceClient, "workbenchRead">>(
+    () => ({
+      workbenchRead: async () => ({
+        kind: "error",
+        error: { code: "unavailable", effect: "none", recovery: "observe" },
+      }),
+    }),
+    [],
+  );
+  const revisionsRead = useWorkbench(
+    reader ?? noopReader,
+    reader && showRevisions && isV2
+      ? { kind: "workflow-revisions", id: run.id }
+      : null,
+  );
   const steps = suppliedSteps ?? run.steps;
   const effectiveRun = useMemo(
     () => (steps === run.steps ? run : { ...run, steps: [...steps] }),
@@ -915,6 +940,43 @@ export function EpicWavePanel({
   const visibleDoneWaves = foldedDoneCount
     ? earlierDoneWaves.slice(foldedDoneCount)
     : earlierDoneWaves;
+
+  const breakpoints = epic.breakpoints ?? [];
+  const canControlV2 = Boolean(client) && isV2 && (canAct ? canAct(run) : true);
+  const isRunningV2 = isV2 && run.status === "running";
+  const isNonTerminalV2 =
+    isV2 && (run.status === "running" || run.status === "paused");
+
+  const handlePauseMode = async (
+    mode: "after-wave" | "now" | "cancel-pending",
+  ) => {
+    if (!client || pauseBusy) return;
+    setPauseBusy(true);
+    setControlError("");
+    const code = await pauseWorkflow(client, run, mode, canAct);
+    setPauseBusy(false);
+    if (code) {
+      setControlError(code);
+      return;
+    }
+    onChanged?.();
+  };
+
+  const toggleBreakpoint = async (milestoneId: string) => {
+    if (!client || bpBusy) return;
+    setBpBusy(milestoneId);
+    setControlError("");
+    const next = breakpoints.includes(milestoneId)
+      ? breakpoints.filter((id) => id !== milestoneId)
+      : [...breakpoints, milestoneId];
+    const code = await setWorkflowBreakpoints(client, run, next, canAct);
+    setBpBusy(null);
+    if (code) {
+      setControlError(code);
+      return;
+    }
+    onChanged?.();
+  };
 
   const renderWaveItem = (wave: WaveRecord) => {
     const isCurrent = wave.index === currentWaveIndex;
@@ -1040,6 +1102,28 @@ export function EpicWavePanel({
             {copy.detail && (
               <p className="epic-milestone-detail">{copy.detail}</p>
             )}
+
+            {isNonTerminalV2 &&
+              client &&
+              wave.status === "pending" &&
+              wave.milestoneIds[0] && (
+                <div className="epic-wave-meta-bar">
+                  <button
+                    type="button"
+                    className={`ghost epic-breakpoint-btn${breakpoints.includes(wave.milestoneIds[0]) ? " active" : ""}`}
+                    disabled={
+                      bpBusy !== null || (canAct ? !canAct(run) : false)
+                    }
+                    data-breakpoint-toggle={wave.milestoneIds[0]}
+                    onClick={() => toggleBreakpoint(wave.milestoneIds[0])}
+                  >
+                    <FiBookmark aria-hidden="true" />
+                    {breakpoints.includes(wave.milestoneIds[0])
+                      ? t("Remove breakpoint")
+                      : t("Pause before this wave")}
+                  </button>
+                </div>
+              )}
 
             {(wave.retries > 0 ||
               wave.checkpointRef ||
@@ -1217,10 +1301,93 @@ export function EpicWavePanel({
               total: totalWaves,
             })}
           </span>
+          {isV2 && epic.contractRevision !== undefined && (
+            <button
+              type="button"
+              className="ghost epic-rev-pill"
+              aria-expanded={showRevisions}
+              onClick={() => setShowRevisions((v) => !v)}
+            >
+              R{epic.contractRevision}
+            </button>
+          )}
           <span className={`workflow-status ${epic.status}`}>
             {tx(epic.status)}
           </span>
+          {isRunningV2 && client && (
+            <span className="epic-wave-controls">
+              {epic.pauseRequest?.mode === "now" ? (
+                <button
+                  type="button"
+                  className="ghost epic-pause-btn active"
+                  disabled
+                  data-epic-pause="settling"
+                >
+                  <FiPause aria-hidden="true" />
+                  {t("Pausing…")}
+                </button>
+              ) : (
+                <>
+                  {epic.pauseRequest?.mode === "after-wave" ? (
+                    <button
+                      type="button"
+                      className="ghost epic-pause-btn active"
+                      disabled={pauseBusy || !canControlV2}
+                      data-epic-pause="cancel-pending"
+                      onClick={() => handlePauseMode("cancel-pending")}
+                    >
+                      <FiX aria-hidden="true" />
+                      {t("Cancel pending pause")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ghost epic-pause-btn"
+                      disabled={pauseBusy || !canControlV2}
+                      data-epic-pause="after-wave"
+                      onClick={() => handlePauseMode("after-wave")}
+                    >
+                      <FiPause aria-hidden="true" />
+                      {t("Pause after wave")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ghost epic-pause-btn"
+                    disabled={pauseBusy || !canControlV2}
+                    data-epic-pause="now"
+                    onClick={() => handlePauseMode("now")}
+                  >
+                    <FiPause aria-hidden="true" />
+                    {t("Pause now")}
+                  </button>
+                </>
+              )}
+            </span>
+          )}
         </header>
+
+        {controlError && (
+          <p role="alert" className="epic-error">
+            {describeError(t, controlError)}
+          </p>
+        )}
+
+        {showRevisions &&
+          revisionsRead.value?.kind === "workflow-revisions" && (
+            <section
+              className="epic-revisions-panel"
+              aria-label={t("Plan revision history")}
+            >
+              <ul className="epic-amendment-list">
+                {revisionsRead.value.revisions.revisions.map((rev) => (
+                  <li key={rev.revision}>
+                    <strong>R{rev.revision}</strong> · {rev.summary}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
         {epic.waves.length > 0 && (
           <nav

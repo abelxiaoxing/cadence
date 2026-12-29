@@ -8,7 +8,13 @@ import {
 import { sanitizeData } from "../../worker-redaction.ts";
 import type { CheckoutGate, CheckoutPermit } from "../checkout-gate.ts";
 import { ContractError, parseWireJson } from "../contracts/core.ts";
-import type { CircuitBreakerDecision, EpicLedger } from "../contracts/epic.ts";
+import type {
+  CircuitBreakerDecision,
+  EpicLedger,
+  GoalContract,
+  SealedCandidateRecord,
+  WaveDetailV2,
+} from "../contracts/epic.ts";
 import type { ExecutionContext } from "../contracts/models.ts";
 import {
   type AcceptanceRecord,
@@ -324,9 +330,47 @@ export interface LandingState {
   together?: { members: Member[]; records: Map<string, AcceptanceRecord> };
 }
 
+/** Explicit effective execution agreement bound to the currently running wave,
+ * decoupling the in-flight wave (e.g. R1 resumed seal) from the Epic's latest
+ * committed revision (e.g. R2 for subsequent waves). */
+export interface ActiveWaveAgreement {
+  revision: number;
+  agreementDigest: string;
+  contractDigest: string;
+  proposal: WorkflowProposal;
+  contract: GoalContract;
+}
+
 /** In-memory live run state partitioned by lifecycle stage. */
 export interface Live {
   finishing?: boolean;
+  /** Monotonic identity of this active execution slice (distinguishes resume
+   * slices on the same runId/epoch for stale-tab cancel/pause protection). */
+  executionId?: string;
+  /** Original command (including rollback via Resume), never the synthetic execution request. */
+  rollback?: {
+    commandId: string;
+    requestDigest: string;
+    expectedControlRevision?: number;
+    priorStatus: WorkflowRun["status"];
+  };
+  /** Effective agreement bound to the active wave (v2 R1/R2 coexistence). */
+  activeAgreement?: ActiveWaveAgreement;
+  /** Wave-level immediate pause signal (Phase 4 pause-now; distinct from terminal live.abort). */
+  pauseSignal?: AbortController;
+  /** Combined Tier-1 dispatch signal (`AbortSignal.any([abort, pauseSignal])`). */
+  dispatchSignal?: AbortSignal;
+  /** In-memory cache of the active wave's v2 detail file (`waves/<hash>.json`). */
+  waveDetail?: WaveDetailV2;
+  /** In-memory cache of the most recently completed wave's v2 detail (avoids disk re-reads in projectStoreEpic). */
+  latestDoneWaveDetail?: WaveDetailV2;
+  /** Unflushed USD cost delta accumulated during the active wave, merged monotonically into `epic.json` at wave boundaries. */
+  pendingCostUsd?: number;
+  /** Optional user resume note attached to the current resumed wave (context only). */
+  resumeNote?: { action: CircuitBreakerDecision; note: string };
+  /** Wave index explicitly authorized for a one-wave budget/wave-cap override
+   * (set ONLY when resuming a `breaker` pause with reason `budget-or-wave-cap`). */
+  capOverrideWaveIndex?: number;
   transcripts?: Map<string, import("../contracts/workbench.ts").ChatTurn>;
   metrics?: {
     since: number;
@@ -353,6 +397,8 @@ export interface Live {
     base: string;
     scope: string[];
     route?: RoutePlan;
+    /** Immutable v2 seal payload loaded from `waves/seal-*.json`. */
+    seal?: SealedCandidateRecord;
   };
   workingCopyDelta?: () => Promise<string[]>;
   /** Identity of the declared targets at admission (working copy only). */
@@ -490,4 +536,21 @@ export class WorkflowFailure extends Error {
   ) {
     super(message);
   }
+}
+
+/** Tier-1 dispatch abort signal: fires on EITHER terminal `live.abort` OR
+ * wave-level `live.pauseSignal`. Never used for uninterruptible Git updates or
+ * protected post-move settlement. */
+export function dispatchSignal(live: Live): AbortSignal {
+  return live.dispatchSignal ?? live.abort.signal;
+}
+
+/** True when wave-level immediate pause (`pause-now`) has been signaled. */
+export function isPauseNowAborted(live: Live): boolean {
+  return Boolean(live.pauseSignal?.signal.aborted);
+}
+
+/** True when EITHER terminal cancel/stop OR wave-level `pause-now` has been signaled. */
+export function isDispatchAborted(live: Live): boolean {
+  return live.abort.signal.aborted || Boolean(live.pauseSignal?.signal.aborted);
 }

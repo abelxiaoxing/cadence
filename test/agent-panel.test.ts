@@ -575,6 +575,32 @@ describe("upstream agent browser integration", () => {
     expect(h.view().join("")).not.toContain("\x1b]133;");
     h.emit("session_shutdown");
   });
+  it("keeps a scrollable transcript row when both rules no longer fit", () => {
+    const h = withAgents(1);
+    h.say("0", "first body line\nsecond body line");
+    h.key(DOWN);
+    h.key(ENTER);
+    h.tui.terminal.rows = 0;
+    expect(h.view()).toEqual([]);
+    for (const rows of [1, 2, 3, 4]) {
+      h.tui.terminal.rows = rows;
+      h.key("\x1b[F");
+      const lines = h.view();
+      expect(lines.length).toBeLessThanOrEqual(
+        Math.max(1, Math.floor(rows * 0.7)),
+      );
+      expect(plain(lines)).toContain("Working");
+      // A one-row page must still move past the activity and Pi's spacing.
+      const pages = [];
+      for (let i = 0; i < 8; i++) {
+        h.key(PAGEUP);
+        pages.push(plain(h.view()));
+      }
+      expect(pages.join("\n")).toContain("second body line");
+      expect(pages.join("\n")).toContain("first body line");
+    }
+    h.emit("session_shutdown");
+  });
   it("keeps short transcripts compact and fits narrow/short terminals", () => {
     const h = withAgents(1);
     h.say("0", "short");

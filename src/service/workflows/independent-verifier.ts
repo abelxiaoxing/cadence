@@ -8,6 +8,7 @@ import {
   DEFAULT_EPIC_LIMITS,
   decodeVerifierVerdict as decodeEpicVerifierVerdict,
   type GoalContract,
+  isEpicLedgerV2,
   projectEpicLedger,
   type VerifierVerdict,
 } from "../contracts/epic.ts";
@@ -19,6 +20,11 @@ import type {
 import { AttemptFailure } from "../workflow-controller.ts";
 import { gitRun } from "../workflow-git.ts";
 import { verifierVerdictReport } from "../workflow-report.ts";
+import {
+  ensureWaveDetail,
+  projectStoreEpic,
+  saveWaveDetail,
+} from "./epic-store.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import { type Live, WorkflowFailure } from "./types.ts";
@@ -67,6 +73,9 @@ export interface IndependentVerifierContext {
   waveIndex: number;
   attempt: number;
   contract?: GoalContract;
+  /** Active wave milestone IDs (windows 64-wave prompts to current wave only). */
+  activeMilestoneIds?: readonly string[];
+  totalWaves?: number;
   goal: string;
   tasks: readonly WorkflowTask[];
   diffStat: string;
@@ -162,13 +171,19 @@ export function collectCheckLogs(
  * summary, wave acceptance criteria, full wave `git diff`, and executed check
  * logs — strictly excluding Builder transcripts and prior worker history. */
 export function buildVerifierPrompt(ctx: IndependentVerifierContext): string {
-  const waveMilestones = ctx.contract
-    ? ctx.contract.milestones.map((m) => ({
-        id: m.id,
-        title: m.title,
-        acceptance: m.acceptance,
-      }))
+  const activeSet = ctx.activeMilestoneIds?.length
+    ? new Set(ctx.activeMilestoneIds)
+    : undefined;
+  const scopedMilestones = ctx.contract
+    ? activeSet
+      ? ctx.contract.milestones.filter((m) => activeSet.has(m.id))
+      : ctx.contract.milestones.slice(0, 8)
     : [];
+  const waveMilestones = scopedMilestones.map((m) => ({
+    id: m.id,
+    title: m.title,
+    acceptance: m.acceptance,
+  }));
   const acceptanceCriteria = ctx.tasks.map((task) => ({
     id: task.id,
     title: task.title,
@@ -180,7 +195,7 @@ export function buildVerifierPrompt(ctx: IndependentVerifierContext): string {
       : {}),
   }));
   const header = [
-    `Independent readonly verification for wave ${ctx.waveIndex} (attempt ${ctx.attempt}).`,
+    `Independent readonly verification for wave ${ctx.waveIndex}${ctx.totalWaves ? ` of ${ctx.totalWaves}` : ""} (attempt ${ctx.attempt}).`,
     "You are running in a brand-new clean readonly context. Do NOT assume any unverified claim; verify directly against the Goal Contract, wave git diff, executed host check/test logs, and files on disk via readonly tools.",
     "Submit your verdict by calling cadence_verdict alone with verdict (approved | changes_requested | escalate), summary, findings, and optional contractDrift/checkedCommands.",
     "Never approve when any blocker finding remains. Use escalate if the candidate violates the Goal Contract or hits an unresolvable contract/spec dispute.",
@@ -193,7 +208,8 @@ export function buildVerifierPrompt(ctx: IndependentVerifierContext): string {
             contractDigest: ctx.contract.contractDigest,
             delivery: ctx.contract.delivery,
             installs: ctx.contract.installs,
-            milestones: waveMilestones,
+            totalMilestones: ctx.contract.milestones.length,
+            activeMilestones: waveMilestones,
             nonGoals: ctx.contract.nonGoals,
             spec: ctx.contract.spec.slice(0, 4096),
           }
@@ -258,10 +274,17 @@ export async function runIndependentVerifier(params: {
   const epic = live.epic;
   const wave = epic?.waves[waveIndex];
   if (epic && wave) {
-    wave.status = "verifying";
-    epic.updatedAt = Date.now();
-    live.run.epic = projectEpicLedger(epic);
-    store.save(live);
+    if (isEpicLedgerV2(epic)) {
+      wave.status = "verifying";
+      epic.updatedAt = Date.now();
+      live.run.epic = projectStoreEpic(store, epic, { live });
+      store.save(live);
+    } else {
+      wave.status = "verifying";
+      epic.updatedAt = Date.now();
+      live.run.epic = projectEpicLedger(epic);
+      store.save(live);
+    }
   }
   const baseCommit =
     params.baseCommit ??
@@ -280,12 +303,24 @@ export async function runIndependentVerifier(params: {
     runner,
     live,
   );
-  const contract = live.epic?.contract ?? proposal.plan.contract;
+  const contract =
+    live.activeAgreement?.contract ??
+    (live.epic && !isEpicLedgerV2(live.epic)
+      ? live.epic.contract
+      : undefined) ??
+    proposal.plan.contract;
+  const activeMilestoneIds = wave
+    ? "milestoneIds" in wave
+      ? wave.milestoneIds
+      : [wave.milestoneId]
+    : undefined;
   const tasks = live.routing.planned?.tasks ?? [];
   const rawPrompt = buildVerifierPrompt({
     waveIndex,
     attempt,
     contract,
+    activeMilestoneIds,
+    totalWaves: epic?.waves.length,
     goal: contract?.goal ?? live.run.goal,
     tasks,
     diffStat,
@@ -330,12 +365,7 @@ export async function runIndependentVerifier(params: {
     attempt,
     checkedCommands: parsed.checkedCommands ?? checkedCommands,
   });
-  step.status =
-    fullVerdict.verdict === "approved"
-      ? "completed"
-      : fullVerdict.verdict === "changes_requested"
-        ? "rejected"
-        : "blocked";
+  step.status = fullVerdict.verdict === "approved" ? "completed" : "rejected";
   step.text = diagnosticText(
     `${fullVerdict.verdict}: ${fullVerdict.summary}${fullVerdict.findings.length ? ` (${fullVerdict.findings.length} finding${fullVerdict.findings.length === 1 ? "" : "s"})` : ""}`,
     1024,
@@ -343,12 +373,31 @@ export async function runIndependentVerifier(params: {
   );
   store.write(store.path(live.run.id, `verdicts/${step.id}.json`), fullVerdict);
   if (live.epic) {
-    const activeWave = live.epic.waves[live.epic.currentWave];
-    if (activeWave) {
-      activeWave.verifierVerdict = fullVerdict;
+    if (isEpicLedgerV2(live.epic)) {
+      const activeSummary = live.epic.waves[live.epic.currentWave];
+      if (activeSummary) {
+        const detail = ensureWaveDetail(
+          store,
+          live.run.id,
+          activeSummary.milestoneId,
+          live.waveDetail,
+        );
+        detail.verifierVerdict = fullVerdict;
+        saveWaveDetail(store, live.run.id, detail, live);
+        activeSummary.verdictSummary = {
+          verdict: fullVerdict.verdict,
+          attempt: fullVerdict.attempt,
+        };
+        live.run.epic = projectStoreEpic(store, live.epic, { live });
+      }
+    } else {
+      const activeWave = live.epic.waves[live.epic.currentWave];
+      if (activeWave) {
+        activeWave.verifierVerdict = fullVerdict;
+      }
+      live.epic.updatedAt = Date.now();
+      live.run.epic = projectEpicLedger(live.epic);
     }
-    live.epic.updatedAt = Date.now();
-    live.run.epic = projectEpicLedger(live.epic);
   }
   store.save(live);
   return { verdict: fullVerdict, step };
@@ -368,10 +417,15 @@ export async function verifyWithIndependentReviewer(params: {
   baseCommit?: string | null;
 }): Promise<VerifierVerdict> {
   const { store, runner, live, cwd, proposal, repair } = params;
+  const activeContract =
+    live.activeAgreement?.contract ??
+    (live.epic && !isEpicLedgerV2(live.epic)
+      ? live.epic.contract
+      : undefined) ??
+    proposal.plan.contract;
   const maxRepairs =
     params.maxRepairs ??
-    live.epic?.contract.limits.maxVerifierRepairs ??
-    proposal.plan.contract?.limits.maxVerifierRepairs ??
+    activeContract?.limits.maxVerifierRepairs ??
     proposal.plan.limits?.maxVerifierRepairs ??
     DEFAULT_EPIC_LIMITS.maxVerifierRepairs;
   const waveIndex =

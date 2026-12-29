@@ -4,6 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { RunResult } from "../../task-types.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
+import { isEpicLedgerV2 } from "../contracts/epic.ts";
 import { clipUnits, type WorkflowProposal } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
@@ -18,6 +19,7 @@ import {
   planFusion,
   wipBackupRef,
 } from "../workflow-landing.ts";
+import { waveLandingWitness } from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -349,7 +351,13 @@ export class WorkflowCarryOver {
       // Point of no return: from here on nothing cancels mid-carry-over so
       // the checkout never loses the user's uncommitted files or flags.
       this.store.assertRunning(live);
-      const ref = wipBackupRef(live.run.id);
+      const ref = snapshot.backupRef;
+      const members = live.landing.together?.members;
+      const witness = waveLandingWitness(
+        live,
+        members?.[0]?.commit ?? candidate,
+        candidate,
+      );
       await callbacks.advanceOwn(live, candidate, (args) =>
         git(this.store.cwd, args, { uninterruptible: true }),
       );
@@ -359,6 +367,8 @@ export class WorkflowCarryOver {
         after: candidate,
         worktree,
         backup: { ref, oid: snapshot.backup },
+        ...witness,
+        wipPending: true,
         status: "intent",
       });
       delivery.view.integration = {
@@ -525,14 +535,30 @@ export class WorkflowCarryOver {
           marked: plan.reconcile.filter((path) => !settledFile(path)),
         };
         delivery.view.integration.sync = wipSync;
-        this.store.persist(this.store.path(live.run.id, "landing.json"), {
+        const confirmed = {
           branch: target.branch,
-          before,
-          after: candidate,
           worktree,
           backup: { ref, oid: snapshot.backup },
+          wipPending: false,
           status: "confirmed",
+        };
+        this.store.persist(this.store.path(live.run.id, "landing.json"), {
+          ...confirmed,
+          before,
+          after: candidate,
+          ...witness,
         });
+        for (const member of members?.slice(1) ?? []) {
+          this.store.persist(
+            this.store.path(member.live.run.id, "landing.json"),
+            {
+              ...confirmed,
+              before: member.parent,
+              after: member.commit,
+              ...waveLandingWitness(member.live, member.commit, candidate),
+            },
+          );
+        }
         live.notes.push(carriedNotice(worktree, carried, ref));
         if (stagedOnlyLost.length)
           live.notes.push(
@@ -614,6 +640,7 @@ export class WorkflowCarryOver {
     at: { worktree: string; before: string; index: string; overlap: string[] },
   ): Promise<{
     backup: string;
+    backupRef: string;
     worktreeTree: string;
     indexTree: string;
     /** The worktree state with the untracked files in it: what is merged. */
@@ -773,13 +800,17 @@ export class WorkflowCarryOver {
     );
     const wip = await commit(merge, [before], "your uncommitted changes");
     // Recorded before the reference is written, and again once it is read back.
-    const ref = wipBackupRef(live.run.id);
+    // v2 Epics generate a unique backupId per carry-over so multiple waves on
+    // the same runId never overwrite earlier backups or suffer Git ref-dir clashes.
+    const backupId =
+      live.epic && isEpicLedgerV2(live.epic) ? randomUUID() : undefined;
+    const ref = wipBackupRef(live.run.id, backupId);
     const current = (
       await gitRun(this.store.cwd, ["rev-parse", "--verify", "--quiet", ref])
     ).stdout.trim();
     if (current !== backup) {
       const record = (status: "intent" | "confirmed") =>
-        this.store.persist(this.store.backupRecord(live.run.id), {
+        this.store.persist(this.store.backupRecord(live.run.id, backupId), {
           ref,
           oid: backup,
           repository: this.store.cwd,
@@ -804,6 +835,7 @@ export class WorkflowCarryOver {
     }
     return {
       backup,
+      backupRef: ref,
       worktreeTree,
       indexTree,
       merge,

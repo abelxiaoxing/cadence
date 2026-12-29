@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync,
-  fsyncSync,
+  type BigIntStats,
+  lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -132,37 +134,45 @@ export class TaskStore extends CheckoutStore {
       if (current?.identity !== expectedIdentity)
         throw new Error("Task content changed; reopen it");
       const dir = join(this.tasks, next.id);
-      safeDirectory(dir, true);
-      // Unknown sibling state is not overwritten or cleaned.
-      if (!current && readdirSync(dir).length)
-        throw new Error("Unknown task directory");
-      const temporary = join(dir, `task.${randomUUID()}.tmp`);
-      const fd = openSync(temporary, "wx", 0o600);
-      try {
-        writeFileSync(fd, text);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+      let created: BigIntStats | undefined;
+      if (!safeDirectory(dir)) {
+        safeDirectory(this.tasks, true);
+        mkdirSync(dir, { mode: 0o700 });
+        created = lstatSync(dir, { bigint: true });
       }
-      this.assertOwner(lock);
-      // Check again after preparing the replacement. External editors do not share our lock;
-      // this detects observed conflicts, not an atomic filesystem CAS against hostile writers.
-      const latest = readBounded(join(dir, "task.json"), MAX_RECORD_BYTES);
-      if ((latest ? contentIdentity(latest) : undefined) !== expectedIdentity)
-        throw new Error(
-          "Task content changed; replacement preserved without overwrite",
-        );
-      retryWindowsFileOperation(
-        () => renameSync(temporary, join(dir, "task.json")),
-        () => {
-          this.assertOwner(lock);
-          const now = readBounded(join(dir, "task.json"), MAX_RECORD_BYTES);
-          if ((now ? contentIdentity(now) : undefined) !== expectedIdentity)
-            throw new Error(
-              "Task content changed; replacement preserved without overwrite",
-            );
-        },
-      );
+      try {
+        if (!current && readdirSync(dir).length)
+          throw new Error("Unknown task directory");
+        const path = join(dir, "task.json");
+        const temporary = join(dir, `task.${randomUUID()}.tmp`);
+        const fd = openSync(temporary, "wx", 0o600);
+        this.finishExclusive(temporary, fd, text, () => {
+          // External editors do not share our lock. Recheck on every attempt,
+          // including Windows retries, without replacing an observed edit.
+          retryWindowsFileOperation(() => {
+            this.assertOwner(lock);
+            const latest = readBounded(path, MAX_RECORD_BYTES);
+            if (
+              (latest ? contentIdentity(latest) : undefined) !==
+              expectedIdentity
+            )
+              throw new Error("Task content changed; replacement refused");
+            renameSync(temporary, path);
+          });
+        });
+      } catch (error) {
+        // An empty task directory is itself an unknown entry to list().
+        if (created) {
+          const now = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+          if (
+            now?.dev === created.dev &&
+            now.ino === created.ino &&
+            !readdirSync(dir).length
+          )
+            rmdirSync(dir);
+        }
+        throw error;
+      }
       return next;
     } finally {
       if (!held) this.release(lock);

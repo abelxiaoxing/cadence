@@ -1,14 +1,29 @@
 /** Outer rolling-wave Epic orchestrator: single-engine evolution where
  * single-milestone tasks naturally degenerate to 1 Wave while multi-milestone
  * Epics execute rolling wave-by-wave on the target branch's latest merged HEAD,
- * enforcing PolicyEvaluator and pausing cleanly at the 4-red-line circuit breaker. */
+ * enforcing PolicyEvaluator, binding explicit per-wave agreements (supporting
+ * R1/R2 coexistence on cadence-epic/2), persisting immutable seals & wave
+ * details, and pausing cleanly on user pause, breakpoints, or circuit breakers. */
+import { randomUUID } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { sanitizeText } from "../../worker-redaction.ts";
+import { safeDirectory } from "../../workspace.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
-import type {
-  CircuitBreakerRecord,
-  EpicLedger,
-  WaveRecord,
-  WaveTaskLedger,
+import {
+  breakerToPauseState,
+  type CircuitBreakerRecord,
+  createPauseState,
+  type EpicLedger,
+  type EpicLedgerV2,
+  type GoalContract,
+  isEpicLedgerV2,
+  type PauseKind,
+  type PauseState,
+  pauseStateToBreaker,
+  type WaveDetailV2,
+  type WaveRecord,
+  type WaveTaskLedger,
 } from "../contracts/epic.ts";
 import {
   WORKFLOW_LIMITS,
@@ -21,6 +36,7 @@ import { hash } from "../private-files.ts";
 import {
   assertInputs,
   freezeInputs,
+  type RecordedBaseline,
   recordBaseline,
 } from "../workflow-acceptance.ts";
 import {
@@ -34,16 +50,24 @@ import {
   assertWorktree,
   committedPaths,
   gitHead,
+  gitRun,
   worktreeResidue,
 } from "../workflow-git.ts";
 import { readAcceptanceBaseline } from "../workflow-seed.ts";
 import { observeRunner } from "./acceptance.ts";
 import { restoreContinuation } from "./continuation.ts";
 import {
-  createInitialEpicLedger,
+  createInitialEpicLedgerV2,
+  ensureWaveDetail,
   latestCompletedWaveCommit,
+  loadRevisionAgreement,
+  mutateEpic,
   pinWaveCheckpoint,
+  readEpicLedger,
+  readWaveDetail,
   saveEpicLedger,
+  saveWaveDetail,
+  writeSealedCandidate,
 } from "./epic-store.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowLander } from "./lander.ts";
@@ -57,8 +81,10 @@ import {
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
+  type ActiveWaveAgreement,
   clipBytes,
   describeError,
+  isPauseNowAborted,
   type Live,
   Unlandable,
   WorkflowFailure,
@@ -68,15 +94,17 @@ import type { WorkflowVerifier } from "./verifier.ts";
 export { latestCompletedWaveCommit };
 
 const ZERO_OID = "0".repeat(40);
+const MAX_ATTEMPT_HISTORY = 16;
 
-/** Thrown when a rolling-wave run hits a circuit breaker and must exit its
- * active loop cleanly with `run.status = "paused"` for user decision/resume. */
+/** Thrown when a rolling-wave run hits a circuit breaker, breakpoint, or user
+ * pause and must exit its active loop cleanly with `run.status = "paused"`. */
 export class EpicPaused extends Error {
   constructor(
-    readonly breaker: CircuitBreakerRecord,
+    readonly breaker: CircuitBreakerRecord | null,
     readonly ledger: EpicLedger,
+    readonly pause?: PauseState,
   ) {
-    super(breaker.summary);
+    super(pause?.summary ?? breaker?.summary ?? "Epic paused");
   }
 }
 
@@ -90,6 +118,9 @@ export function isMultiWaveEpic(
   plan: WorkflowPlan,
   ledger?: EpicLedger,
 ): boolean {
+  if (ledger && isEpicLedgerV2(ledger)) {
+    return ledger.orchestrationMode === "rolling-epic";
+  }
   if (plan.delivery !== "local-merge") return false;
   if (plan.continueFrom !== undefined) return false;
   const count = ledger?.waves.length ?? plan.contract?.milestones.length ?? 1;
@@ -97,12 +128,16 @@ export function isMultiWaveEpic(
 }
 
 /** Whether failures on this delivery pause via the rolling-wave circuit breaker
- * (enabled for spec/epic/multi-wave runs; ordinary legacy 1-wave deliveries
- * retain standard `"failed"` settlement for continuation compatibility). */
+ * (enabled for rolling-epic, spec/epic, or explicit-limits deliveries; ordinary
+ * legacy 1-wave deliveries retain standard `"failed"` settlement for
+ * continuation compatibility). */
 export function isEpicCircuitBreakerEnabled(
   plan: WorkflowPlan,
   ledger?: EpicLedger,
 ): boolean {
+  if (ledger && isEpicLedgerV2(ledger)) {
+    if (ledger.orchestrationMode === "rolling-epic") return true;
+  }
   return Boolean(
     plan.spec ||
       plan.limits ||
@@ -125,18 +160,61 @@ function completedSummaryPrefix(ledger: EpicLedger): string {
     : "No waves completed yet. ";
 }
 
+function waveMilestoneIds(
+  ledger: EpicLedger,
+  waveIndex: number,
+): readonly string[] {
+  const wave = ledger.waves[waveIndex];
+  if (!wave) return [];
+  return "milestoneIds" in wave ? wave.milestoneIds : [wave.milestoneId];
+}
+
+function activeContractOf(
+  live: Live,
+  ledger: EpicLedger,
+  fallback?: GoalContract,
+): GoalContract {
+  if (live.activeAgreement?.contract) return live.activeAgreement.contract;
+  if (!isEpicLedgerV2(ledger)) return ledger.contract;
+  if (fallback) return fallback;
+  throw new ContractError("stale");
+}
+
+function flushPendingCost(live: Live, draft: EpicLedgerV2): void {
+  const delta = live.pendingCostUsd ?? 0;
+  if (delta > 0) {
+    draft.spentBudgetUsd = Number((draft.spentBudgetUsd + delta).toFixed(6));
+    live.pendingCostUsd = 0;
+  }
+}
+
+function ledgerWithPendingCost(live: Live, ledger: EpicLedger): EpicLedger {
+  const delta = live.pendingCostUsd ?? 0;
+  if (delta <= 0 || !isEpicLedgerV2(ledger)) return ledger;
+  return {
+    ...ledger,
+    spentBudgetUsd: Number((ledger.spentBudgetUsd + delta).toFixed(6)),
+  };
+}
+
 /** Format a concise, actionable pause notice for `run.notice`. */
-export function formatPausedNotice(breaker: CircuitBreakerRecord): string {
-  const completed = breaker.completedWaves.length
-    ? `Completed waves: [${breaker.completedWaves.join(", ")}]`
+export function formatPausedNotice(
+  breakerOrPause: CircuitBreakerRecord | PauseState,
+): string {
+  const completed = breakerOrPause.completedWaves.length
+    ? `Completed waves: [${breakerOrPause.completedWaves.join(", ")}]`
     : "Completed waves: none";
-  const evidence = breaker.evidence.length
-    ? `Evidence: ${breaker.evidence.slice(0, 6).join("; ")}`
+  const evidence = breakerOrPause.evidence.length
+    ? `Evidence: ${breakerOrPause.evidence.slice(0, 6).join("; ")}`
     : "";
-  const options = `Decisions: ${breaker.options.join(" | ")}`;
+  const options = `Decisions: ${breakerOrPause.options.join(" | ")}`;
+  const kindLabel =
+    "kind" in breakerOrPause
+      ? `${breakerOrPause.kind}/${breakerOrPause.reason}`
+      : breakerOrPause.reason;
   return [
-    `Paused at wave ${breaker.waveIndex} (${breaker.reason}, breaker ${breaker.id}).`,
-    breaker.summary,
+    `Paused at wave ${breakerOrPause.waveIndex} (${kindLabel}, ${breakerOrPause.id}).`,
+    breakerOrPause.summary,
     completed,
     evidence,
     options,
@@ -147,16 +225,19 @@ export function formatPausedNotice(breaker: CircuitBreakerRecord): string {
 
 /** Build a clean, bounded per-wave context containing ONLY the Goal Contract
  * summary, structured Epic/Wave progress ledger, and latest merged HEAD
- * baseline — NEVER previous wave verbose chat transcripts. */
+ * baseline — NEVER previous wave verbose chat transcripts or all 64 milestones. */
 export function buildWaveContext(
   ledger: EpicLedger,
   waveIndex: number,
   baseCommit: string,
+  contractOverride?: GoalContract,
+  latestDoneDetail?: WaveDetailV2,
 ): string {
-  const { contract } = ledger;
-  const wave = ledger.waves[waveIndex];
+  const contract =
+    contractOverride ?? (isEpicLedgerV2(ledger) ? undefined : ledger.contract);
+  if (!contract) throw new ContractError("stale");
   const milestoneById = new Map(contract.milestones.map((m) => [m.id, m]));
-  const currentMilestones = (wave?.milestoneIds ?? [])
+  const currentMilestones = waveMilestoneIds(ledger, waveIndex)
     .map((id) => milestoneById.get(id))
     .filter((m): m is NonNullable<typeof m> => Boolean(m));
   const completed = ledger.waves.filter(
@@ -174,6 +255,14 @@ export function buildWaveContext(
     `Wave Base HEAD: ${baseCommit}`,
     `Limits: maxWaves=${contract.limits.maxWaves}, maxParallel=${contract.limits.maxParallel}, maxTaskRetries=${contract.limits.maxTaskRetries}, maxWaveRetries=${contract.limits.maxWaveRetries}`,
   ];
+  // Put the active wave scope ahead of optional global prose so acceptance
+  // criteria can never be truncated even when globalSpec/nonGoals are long.
+  lines.push(
+    `Current Wave ${waveIndex} Scope (plan and implement ONLY this wave):`,
+  );
+  for (const m of currentMilestones) {
+    lines.push(`- [${m.id}] ${m.title}: ${m.acceptance}`);
+  }
   if (contract.nonGoals.length) {
     lines.push("Non-Goals:");
     for (const item of contract.nonGoals.slice(0, 12)) {
@@ -190,49 +279,58 @@ export function buildWaveContext(
       for (const [k, v] of entries) lines.push(`- ${k}: ${v}`);
     }
   }
-  lines.push(
-    `Current Wave ${waveIndex} Scope (plan and implement ONLY this wave):`,
-  );
-  for (const m of currentMilestones) {
-    lines.push(`- [${m.id}] ${m.title}: ${m.acceptance}`);
-  }
   if (completed.length) {
     lines.push(
       "Completed Waves (already merged onto target branch — DO NOT redo):",
     );
     const latest = completed[completed.length - 1];
-    const taskList = latest.tasks
+    const latestIds =
+      "milestoneIds" in latest ? latest.milestoneIds : [latest.milestoneId];
+    const latestTasks =
+      "tasks" in latest ? latest.tasks : (latestDoneDetail?.tasks ?? []);
+    const taskList = latestTasks
       .filter((t) => t.state === "completed")
       .slice(0, 8)
       .map((t) => `${t.id}:${t.title}`)
       .join(", ");
     lines.push(
-      `${completed.length} merged. Latest: Wave ${latest.index} [${latest.milestoneIds.join(", ")}] @ ${latest.checkpointCommit?.slice(0, 12) ?? "merged"}${taskList ? ` — ${taskList}` : ""}`,
+      `${completed.length} merged. Latest: Wave ${latest.index} [${latestIds.join(", ")}] @ ${latest.checkpointCommit?.slice(0, 12) ?? "merged"}${taskList ? ` — ${taskList}` : ""}`,
     );
   } else {
     lines.push("Completed Waves: none yet.");
   }
   if (upcoming.length) {
+    const nextIds =
+      "milestoneIds" in upcoming[0]
+        ? upcoming[0].milestoneIds
+        : [upcoming[0].milestoneId];
     lines.push(
-      `${upcoming.length} later wave(s) deferred; next: ${upcoming[0].milestoneIds.join(", ")}.`,
+      `${upcoming.length} later wave(s) deferred; next: ${nextIds.join(", ")}.`,
     );
+  }
+  if (contract.spec.trim()) {
+    lines.push(`Global Spec:\n${clipBytes(contract.spec.trim(), 4096)}`);
   }
   return clipBytes(lines.join("\n"), 16384);
 }
 
-/** Construct a wave-scoped proposal view preserving `p.digest` and all bound
- * checks/builds/links/setup while giving workers clean per-wave context. */
+/** Construct a derived wave-scoped proposal view preserving `p.digest` and all
+ * bound checks/builds/links/setup while giving workers clean per-wave context.
+ * Never mutates the immutable agreement proposal `p`. */
 export function buildWaveProposal(
   p: WorkflowProposal,
   ledger: EpicLedger,
   waveIndex: number,
   baseCommit: string,
+  contractOverride?: GoalContract,
+  latestDoneDetail?: WaveDetailV2,
 ): WorkflowProposal {
-  const wave = ledger.waves[waveIndex];
-  const milestoneById = new Map(
-    ledger.contract.milestones.map((m) => [m.id, m]),
-  );
-  const waveMilestones = (wave?.milestoneIds ?? [])
+  const contract =
+    contractOverride ??
+    (isEpicLedgerV2(ledger) ? p.plan.contract : ledger.contract);
+  if (!contract) throw new ContractError("stale");
+  const milestoneById = new Map(contract.milestones.map((m) => [m.id, m]));
+  const waveMilestones = waveMilestoneIds(ledger, waveIndex)
     .map((id) => milestoneById.get(id))
     .filter((m): m is NonNullable<typeof m> => Boolean(m));
   const waveAcceptance = waveMilestones.length
@@ -251,7 +349,7 @@ export function buildWaveProposal(
     1024;
   const designBudget = Math.max(1024, WORKFLOW_LIMITS.context - overhead);
   const waveDesign = clipBytes(
-    buildWaveContext(ledger, waveIndex, baseCommit),
+    buildWaveContext(ledger, waveIndex, baseCommit, contract, latestDoneDetail),
     designBudget,
   );
   return {
@@ -344,7 +442,10 @@ export class RollingWaveOrchestrator {
     const delivery = live.delivery;
     if (git && !delivery) throw new ContractError("stale");
 
-    // Initialize durable EpicLedger on first execution (resumed runs already carry live.epic).
+    live.executionId ??= randomUUID();
+
+    // Initialize durable cadence-epic/2 ledger on first execution (resumed runs
+    // already carry live.epic, which may be historical v1 or v2).
     let ledger = live.epic;
     if (!ledger && contract) {
       const targetBranch =
@@ -359,13 +460,39 @@ export class RollingWaveOrchestrator {
           baseCommit = ZERO_OID;
         }
       }
-      ledger = createInitialEpicLedger({
+      const orchestrationMode =
+        plan.delivery === "local-merge" &&
+        plan.continueFrom === undefined &&
+        contract.milestones.length > 1
+          ? "rolling-epic"
+          : "single-wave";
+      live.activeAgreement = {
+        revision: 1,
+        agreementDigest: p.digest,
+        contractDigest: contract.contractDigest,
+        proposal: p,
+        contract,
+      };
+      ledger = createInitialEpicLedgerV2({
         runId: live.run.id,
         contract,
+        agreementDigest: p.digest,
         targetBranch,
         baseCommit,
+        orchestrationMode,
+        activeExecutionId: live.executionId,
       });
-      ledger = this.persistLedger(ledger, live);
+      ledger = saveEpicLedger(this.store, ledger, live, { contract });
+    } else if (ledger && isEpicLedgerV2(ledger) && !live.activeAgreement) {
+      const targetRev =
+        live.resumeCandidate?.seal?.agreementRevision ??
+        ledger.contractRevision;
+      live.activeAgreement = this.resolveWaveAgreement(
+        live,
+        ledger,
+        p,
+        targetRev,
+      );
     }
     if (!ledger) {
       await this.implementSingleWave(live, p);
@@ -380,7 +507,45 @@ export class RollingWaveOrchestrator {
     await this.runMultiWaveEpic(live, p, ledger);
   }
 
-  private persistLedger(ledger: EpicLedger, live: Live): EpicLedger {
+  /** Resolve the verified ActiveWaveAgreement for `revision`, falling back to
+   * the admitted proposal only when unit tests invoke `RollingWaveOrchestrator`
+   * directly without persisted `proposals/<id>.json`. */
+  private resolveWaveAgreement(
+    live: Live,
+    ledger: EpicLedgerV2,
+    fallbackProposal: WorkflowProposal,
+    revision: number,
+  ): ActiveWaveAgreement {
+    try {
+      return loadRevisionAgreement(this.store, live.run.id, ledger, revision);
+    } catch (error) {
+      if (
+        revision === 1 &&
+        fallbackProposal.plan.contract &&
+        fallbackProposal.digest === ledger.revisions[0]?.agreementDigest &&
+        fallbackProposal.plan.contract.contractDigest ===
+          ledger.revisions[0]?.contractDigest &&
+        error instanceof ContractError &&
+        error.code === "unavailable"
+      ) {
+        return {
+          revision: 1,
+          agreementDigest: fallbackProposal.digest,
+          contractDigest: fallbackProposal.plan.contract.contractDigest,
+          proposal: fallbackProposal,
+          contract: fallbackProposal.plan.contract,
+        };
+      }
+      throw error;
+    }
+  }
+
+  /** Persist a legacy v1 ledger (strict — never swallows oversize or validation
+   * failures). v2 ledgers MUST mutate through `mutateEpic`. */
+  private persistV1Ledger(ledger: EpicLedger, live: Live): EpicLedger {
+    if (isEpicLedgerV2(ledger)) {
+      throw new ContractError("invalid");
+    }
     if (
       live.epic?.spentBudgetUsd !== undefined &&
       (ledger.spentBudgetUsd === undefined ||
@@ -388,12 +553,92 @@ export class RollingWaveOrchestrator {
     ) {
       ledger.spentBudgetUsd = live.epic.spentBudgetUsd;
     }
-    try {
-      return saveEpicLedger(this.store, ledger, live);
-    } catch {
-      // Minimal unit-test stores may stub file persistence; still keep in-memory ledger in sync.
-      live.epic = ledger;
-      return ledger;
+    return saveEpicLedger(this.store, ledger, live);
+  }
+
+  /** Record the start of a new wave attempt for a v2 Epic (monotonic `attemptNo`,
+   * `usedMilestoneIds`, `WaveDetailV2.attemptHistory`, and `epic.json` summary). */
+  private startV2WaveAttempt(
+    live: Live,
+    waveIndex: number,
+    baseCommit: string,
+    agreement: ActiveWaveAgreement,
+    initialStatus: "planning" | "executing" = "planning",
+  ): { ledger: EpicLedgerV2; detail: WaveDetailV2; attemptNo: number } {
+    const cur = live.epic;
+    if (!cur || !isEpicLedgerV2(cur)) throw new ContractError("invalid");
+    const waveSummary = cur.waves[waveIndex];
+    if (!waveSummary) throw new ContractError("invalid");
+    const detail = ensureWaveDetail(
+      this.store,
+      live.run.id,
+      waveSummary.milestoneId,
+      live.waveDetail,
+    );
+    const attemptNo =
+      Math.max(waveSummary.attemptNo, detail.latestAttemptNo) + 1;
+    const now = Date.now();
+    detail.latestAttemptNo = attemptNo;
+    detail.attemptHistory = [
+      ...detail.attemptHistory,
+      {
+        attemptNo,
+        executionId: live.executionId ?? randomUUID(),
+        contractRevision: agreement.revision,
+        agreementDigest: agreement.agreementDigest,
+        outcome: "running" as const,
+        startedAt: now,
+      },
+    ].slice(-MAX_ATTEMPT_HISTORY);
+    const savedDetail = saveWaveDetail(this.store, live.run.id, detail, live);
+    const updated = mutateEpic(
+      this.store,
+      live.run.id,
+      { live, contract: agreement.contract },
+      (draft) => {
+        flushPendingCost(live, draft);
+        const target = draft.waves[waveIndex];
+        if (!target) throw new ContractError("invalid");
+        target.attemptNo = attemptNo;
+        target.contractRevision = agreement.revision;
+        target.agreementDigest = agreement.agreementDigest;
+        target.baseCommit = baseCommit;
+        target.status = initialStatus;
+        target.startedAt ??= now;
+        draft.currentWave = waveIndex;
+        draft.status = "active";
+        draft.activeExecutionId = live.executionId ?? draft.activeExecutionId;
+        if (!draft.usedMilestoneIds.includes(target.milestoneId)) {
+          draft.usedMilestoneIds.push(target.milestoneId);
+        }
+      },
+    );
+    return { ledger: updated, detail: savedDetail, attemptNo };
+  }
+
+  private settleV2AttemptOutcome(
+    live: Live,
+    milestoneId: string,
+    attemptNo: number,
+    outcome: "completed" | "paused" | "failed" | "canceled",
+    checkpointCommit?: string | null,
+  ): void {
+    const detail = ensureWaveDetail(
+      this.store,
+      live.run.id,
+      milestoneId,
+      live.waveDetail,
+    );
+    const entry = [...detail.attemptHistory]
+      .reverse()
+      .find((a) => a.attemptNo === attemptNo);
+    if (entry) {
+      entry.outcome = outcome;
+      entry.settledAt = Date.now();
+      if (checkpointCommit !== undefined) {
+        entry.checkpointCommit = checkpointCommit;
+      }
+      saveWaveDetail(this.store, live.run.id, detail, live);
     }
   }
 
@@ -414,23 +659,61 @@ export class RollingWaveOrchestrator {
       (initialWave.status === "done" || initialWave.status === "merged")
     ) {
       const doneLedger = getLedger();
-      doneLedger.status = "completed";
-      doneLedger.currentWave = doneLedger.waves.length;
-      doneLedger.activeBreaker = null;
-      this.persistLedger(doneLedger, live);
+      if (isEpicLedgerV2(doneLedger)) {
+        mutateEpic(
+          this.store,
+          live.run.id,
+          { live, contract: live.activeAgreement?.contract, saveState: true },
+          (draft) => {
+            draft.status = "completed";
+            draft.currentWave = draft.waves.length;
+            draft.activePause = null;
+            draft.pauseRequest = null;
+            draft.sealedCandidate = null;
+            draft.activeExecutionId = null;
+          },
+        );
+      } else {
+        doneLedger.status = "completed";
+        doneLedger.currentWave = doneLedger.waves.length;
+        doneLedger.activeBreaker = null;
+        this.persistV1Ledger(doneLedger, live);
+      }
       return;
     }
 
-    const capOverride =
-      initialWave?.breaker?.reason === "budget-or-wave-cap" &&
-      initialWave.breaker.resolution?.action === "resume";
+    const capOverride = isEpicLedgerV2(getLedger())
+      ? live.capOverrideWaveIndex === waveIndex
+      : Boolean(
+          (initialWave as WaveRecord | undefined)?.breaker?.reason ===
+            "budget-or-wave-cap" &&
+            (initialWave as WaveRecord | undefined)?.breaker?.resolution
+              ?.action === "resume",
+        );
+
+    const preLedger = getLedger();
+    const activeAgreement = isEpicLedgerV2(preLedger)
+      ? this.resolveWaveAgreement(
+          live,
+          preLedger,
+          p,
+          live.resumeCandidate?.seal?.agreementRevision ??
+            preLedger.contractRevision,
+        )
+      : undefined;
+    if (activeAgreement) live.activeAgreement = activeAgreement;
+    const activeProposal = activeAgreement?.proposal ?? p;
+    const activeContract = activeContractOf(
+      live,
+      preLedger,
+      activeProposal.plan.contract,
+    );
 
     // Pre-execution policy check (enforces local branch, forbidden commands,
     // unauthorized installs, wave/budget caps before any edits).
-    const preLedger = getLedger();
     const preCheck = this.policy.evaluateWavePlan({
-      contract: preLedger.contract,
-      plan: p.plan,
+      contract: activeContract,
+      plan: activeProposal.plan,
       route: {
         action: "plan",
         reason: "",
@@ -438,10 +721,12 @@ export class RollingWaveOrchestrator {
           {
             id: "deliver",
             title:
-              preLedger.contract.milestones[0]?.title ??
-              p.plan.goal.slice(0, 128),
-            instructions: p.plan.goal,
-            writes: p.plan.areas?.length ? [...p.plan.areas] : ["README.md"],
+              activeContract.milestones[0]?.title ??
+              activeProposal.plan.goal.slice(0, 128),
+            instructions: activeProposal.plan.goal,
+            writes: activeProposal.plan.areas?.length
+              ? [...activeProposal.plan.areas]
+              : ["README.md"],
             after: [],
           },
         ],
@@ -462,141 +747,288 @@ export class RollingWaveOrchestrator {
       );
     }
 
+    let currentAttemptNo = 0;
     {
       const activeLedger = getLedger();
-      const activeWave = activeLedger.waves[waveIndex];
-      if (activeWave) {
-        activeWave.status = "executing";
-        activeWave.startedAt ??= Date.now();
-        activeLedger.status = "active";
-        activeLedger.currentWave = 0;
-        this.persistLedger(activeLedger, live);
+      if (isEpicLedgerV2(activeLedger) && activeAgreement) {
+        const started = this.startV2WaveAttempt(
+          live,
+          waveIndex,
+          activeLedger.waves[waveIndex]?.baseCommit ?? ZERO_OID,
+          activeAgreement,
+          "executing",
+        );
+        currentAttemptNo = started.attemptNo;
+      } else if (!isEpicLedgerV2(activeLedger)) {
+        const activeWave = activeLedger.waves[waveIndex];
+        if (activeWave) {
+          activeWave.status = "executing";
+          activeWave.startedAt ??= Date.now();
+          activeLedger.status = "active";
+          activeLedger.currentWave = 0;
+          this.persistV1Ledger(activeLedger, live);
+        }
       }
     }
 
     try {
-      await this.implementSingleWave(live, p, getLedger(), capOverride);
+      await this.implementSingleWave(
+        live,
+        activeProposal,
+        getLedger(),
+        capOverride,
+      );
     } catch (error) {
       const currentLedger = getLedger();
+      const singleWaveLanded = Boolean(
+        live.delivery?.view.integration.status === "applied" &&
+          live.delivery.view.integration.after,
+      );
       if (
-        live.abort.signal.aborted ||
         this.store.o.owner.state !== "idle" ||
-        (error instanceof WorkflowFailure &&
-          (error.outcome === "canceled" ||
-            error.outcome === "unknown" ||
-            error.outcome === "timeout"))
+        (error instanceof WorkflowFailure && error.outcome === "unknown")
       ) {
+        if (isEpicLedgerV2(currentLedger) && currentAttemptNo > 0) {
+          const mid = currentLedger.waves[waveIndex]?.milestoneId;
+          if (mid)
+            this.settleV2AttemptOutcome(live, mid, currentAttemptNo, "failed");
+        }
         throw error;
       }
-      if (error instanceof PolicyBreakerSignal) {
-        return await this.pauseWithBreaker(
+      if (!singleWaveLanded && live.abort.signal.aborted) {
+        if (isEpicLedgerV2(currentLedger) && currentAttemptNo > 0) {
+          const mid = currentLedger.waves[waveIndex]?.milestoneId;
+          if (mid)
+            this.settleV2AttemptOutcome(
+              live,
+              mid,
+              currentAttemptNo,
+              "canceled",
+            );
+        }
+        throw error;
+      }
+      if (
+        !singleWaveLanded &&
+        isEpicLedgerV2(currentLedger) &&
+        isPauseNowAborted(live)
+      ) {
+        return await this.pauseMidWave(
           live,
           currentLedger,
           waveIndex,
-          error.breaker,
+          currentAttemptNo,
           live.delivery?.view.worktreeRoot,
         );
       }
-      const structured = extractStructuredEscalation(error);
-      if (structured) {
-        const breaker = createCircuitBreaker({
-          id: `breaker-w${waveIndex}-${structured.reason}-${Date.now().toString(36)}`,
-          reason: structured.reason,
-          waveIndex,
-          taskId: structured.taskId,
-          summary: `${completedSummaryPrefix(currentLedger)}Wave ${waveIndex} paused (${structured.reason}): ${structured.summary}`,
-          completedWaves: completedWaveIds(currentLedger),
-          evidence: structured.evidence,
-        });
-        return await this.pauseWithBreaker(
-          live,
-          currentLedger,
-          waveIndex,
-          breaker,
-          live.delivery?.view.worktreeRoot,
-        );
+      if (
+        !singleWaveLanded &&
+        error instanceof WorkflowFailure &&
+        (error.outcome === "canceled" || error.outcome === "timeout")
+      ) {
+        if (isEpicLedgerV2(currentLedger) && currentAttemptNo > 0) {
+          const mid = currentLedger.waves[waveIndex]?.milestoneId;
+          if (mid)
+            this.settleV2AttemptOutcome(live, mid, currentAttemptNo, "failed");
+        }
+        throw error;
       }
-      const currentWave = currentLedger.waves[waveIndex];
-      if (breakerEnabled && currentWave) {
-        const breaker = this.classifyExecutionFailure(
-          currentLedger,
-          waveIndex,
-          error,
-          capOverride,
-        );
-        return await this.pauseWithBreaker(
-          live,
-          currentLedger,
-          waveIndex,
-          breaker,
-          live.delivery?.view.worktreeRoot,
-        );
+      if (!singleWaveLanded) {
+        if (error instanceof PolicyBreakerSignal) {
+          return await this.pauseWithBreaker(
+            live,
+            currentLedger,
+            waveIndex,
+            error.breaker,
+            live.delivery?.view.worktreeRoot,
+          );
+        }
+        const structured = extractStructuredEscalation(error);
+        if (structured) {
+          const breaker = createCircuitBreaker({
+            id: `breaker-w${waveIndex}-${structured.reason}-${Date.now().toString(36)}`,
+            reason: structured.reason,
+            waveIndex,
+            taskId: structured.taskId,
+            summary: `${completedSummaryPrefix(currentLedger)}Wave ${waveIndex} paused (${structured.reason}): ${structured.summary}`,
+            completedWaves: completedWaveIds(currentLedger),
+            evidence: structured.evidence,
+          });
+          return await this.pauseWithBreaker(
+            live,
+            currentLedger,
+            waveIndex,
+            breaker,
+            live.delivery?.view.worktreeRoot,
+          );
+        }
+        const currentWave = currentLedger.waves[waveIndex];
+        if (breakerEnabled && currentWave) {
+          const breaker = this.classifyExecutionFailure(
+            currentLedger,
+            waveIndex,
+            error,
+            capOverride,
+            activeContract,
+            live.waveDetail,
+          );
+          return await this.pauseWithBreaker(
+            live,
+            currentLedger,
+            waveIndex,
+            breaker,
+            live.delivery?.view.worktreeRoot,
+          );
+        }
+        if (isEpicLedgerV2(currentLedger)) {
+          const mid = currentLedger.waves[waveIndex]?.milestoneId;
+          if (mid && currentAttemptNo > 0)
+            this.settleV2AttemptOutcome(live, mid, currentAttemptNo, "failed");
+          mutateEpic(
+            this.store,
+            live.run.id,
+            { live, contract: activeContract, saveState: true },
+            (draft) => {
+              if (draft.waves[waveIndex])
+                draft.waves[waveIndex].status = "paused";
+              draft.status = "failed";
+              draft.activeExecutionId = null;
+            },
+          );
+        } else {
+          if (currentWave) currentWave.status = "blocked";
+          currentLedger.status = "failed";
+          this.persistV1Ledger(currentLedger, live);
+        }
+        throw error;
       }
-      if (currentWave) currentWave.status = "blocked";
-      currentLedger.status = "failed";
-      this.persistLedger(currentLedger, live);
-      throw error;
     }
 
-    // Mark Wave 0 completed and pin wave checkpoint ref when merged on local branch.
+    // Mark Wave 0 completed and pin wave checkpoint ref under protected
+    // settlement so post-branch-move Cancel/pause-now never loses witness (T32).
     const finalLedger = getLedger();
+    const merged = live.run.mergedCommit;
+    let checkpointRef: string | null = null;
+    if (git && merged && finalLedger.waves[waveIndex]) {
+      checkpointRef = await this.runner.gitStep(
+        live,
+        this.store.cwd,
+        "epic-checkpoint-wave-0",
+        async (runGit) =>
+          pinWaveCheckpoint(
+            this.store.cwd,
+            finalLedger.epicId,
+            0,
+            merged,
+            runGit,
+          ),
+        { protectedSettlement: true },
+      );
+    }
+    if (isEpicLedgerV2(finalLedger)) {
+      const mid = finalLedger.waves[waveIndex]?.milestoneId;
+      if (mid && currentAttemptNo > 0) {
+        this.settleV2AttemptOutcome(
+          live,
+          mid,
+          currentAttemptNo,
+          "completed",
+          merged ?? null,
+        );
+      }
+      mutateEpic(
+        this.store,
+        live.run.id,
+        { live, contract: activeContract, saveState: true },
+        (draft) => {
+          flushPendingCost(live, draft);
+          const w = draft.waves[waveIndex];
+          if (w) {
+            if (checkpointRef && merged) {
+              w.checkpointCommit = merged;
+              w.checkpointRef = checkpointRef;
+            }
+            if (live.waveDetail?.verifierVerdict) {
+              w.verdictSummary = {
+                verdict: live.waveDetail.verifierVerdict.verdict,
+                attempt: live.waveDetail.verifierVerdict.attempt,
+              };
+            }
+            w.status = "done";
+            w.settledAt = Date.now();
+          }
+          draft.currentWave = draft.waves.length;
+          draft.status = live.abort.signal.aborted ? "canceled" : "completed";
+          draft.activePause = null;
+          draft.pauseRequest = null;
+          draft.sealedCandidate = null;
+          draft.activeExecutionId = null;
+        },
+      );
+      if (live.abort.signal.aborted) {
+        throw new WorkflowFailure(
+          "canceled",
+          "Cancellation requested after wave 0 landed and checkpointed.",
+        );
+      }
+      return;
+    }
+
     const finalWave = finalLedger.waves[waveIndex];
     if (finalWave) {
-      const merged = live.run.mergedCommit;
-      if (git && merged) {
-        const checkpointRef = await this.runner.gitStep(
-          live,
-          this.store.cwd,
-          "epic-checkpoint-wave-0",
-          async (runGit) =>
-            pinWaveCheckpoint(
-              this.store.cwd,
-              finalLedger.epicId,
-              0,
-              merged,
-              runGit,
-            ),
-        );
+      if (checkpointRef && merged) {
         finalWave.checkpointCommit = merged;
         finalWave.checkpointRef = checkpointRef;
         finalWave.status = "merged";
-        this.persistLedger(finalLedger, live);
+        this.persistV1Ledger(finalLedger, live);
       }
       const settledLedger = getLedger();
-      const settledWave = settledLedger.waves[waveIndex];
-      if (settledWave) {
-        settledWave.status = "done";
-        settledWave.settledAt = Date.now();
+      if (!isEpicLedgerV2(settledLedger)) {
+        const settledWave = settledLedger.waves[waveIndex];
+        if (settledWave) {
+          settledWave.status = "done";
+          settledWave.settledAt = Date.now();
+        }
+        settledLedger.currentWave = settledLedger.waves.length;
+        settledLedger.status = "completed";
+        settledLedger.activeBreaker = null;
+        this.persistV1Ledger(settledLedger, live);
       }
-      settledLedger.currentWave = settledLedger.waves.length;
-      settledLedger.status = "completed";
-      settledLedger.activeBreaker = null;
-      this.persistLedger(settledLedger, live);
       return;
     }
     finalLedger.currentWave = finalLedger.waves.length;
     finalLedger.status = "completed";
     finalLedger.activeBreaker = null;
-    this.persistLedger(finalLedger, live);
+    this.persistV1Ledger(finalLedger, live);
   }
 
   /** Multi-wave rolling loop: executes wave `currentWave..N-1` sequentially,
    * reading target branch's latest merged HEAD before each wave, injecting only
-   * clean per-wave context, checking PolicyEvaluator, landing each wave, and
-   * pinning `refs/cadence/epics/<epicId>/wave-<n>`. */
+   * clean per-wave context, checking PolicyEvaluator, landing each wave,
+   * pinning `refs/cadence/epics/<epicId>/wave-<n>`, and cleaning temp checkpoints. */
   private async runMultiWaveEpic(
     live: Live,
     p: WorkflowProposal,
     initialLedger: EpicLedger,
   ): Promise<void> {
-    const plan = p.plan;
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
     const integration = delivery.view.worktreeRoot;
-    // Always read live.epic as the single live source of truth so mutations
-    // attached by Phase B (verifierVerdict, scopeViolations, specDispute) are
-    // preserved across persistLedger() calls and evaluated accurately.
     const getLedger = () => live.epic ?? initialLedger;
+
+    // Resolve initial agreement for worktree provisioning & baseline checks.
+    const initialAgreement = isEpicLedgerV2(initialLedger)
+      ? this.resolveWaveAgreement(
+          live,
+          initialLedger,
+          p,
+          live.resumeCandidate?.seal?.agreementRevision ??
+            initialLedger.contractRevision,
+        )
+      : undefined;
+    if (initialAgreement) live.activeAgreement = initialAgreement;
+    const bootProposal = initialAgreement?.proposal ?? p;
+    const bootPlan = bootProposal.plan;
 
     try {
       // Prepare integration worktree once for this active execution slice.
@@ -608,17 +1040,27 @@ export class RollingWaveOrchestrator {
         (run) => delivery.create(run),
       );
       await assertWorktree(this.store.cwd, integration);
-      await this.store.provisionLinks(live, integration, p, "candidate");
-      await this.store.provisionLinks(live, integration, p, "worktree");
-      await this.runner.setup(live, integration, p, "candidate");
-      await this.runner.setup(live, integration, p);
+      await this.store.provisionLinks(
+        live,
+        integration,
+        bootProposal,
+        "candidate",
+      );
+      await this.store.provisionLinks(
+        live,
+        integration,
+        bootProposal,
+        "worktree",
+      );
+      await this.runner.setup(live, integration, bootProposal, "candidate");
+      await this.runner.setup(live, integration, bootProposal);
 
       const baselineSteps: WorkflowStep[] = [];
       if (
         (await this.runner.checks(
           live,
           integration,
-          plan,
+          bootPlan,
           true,
           baselineSteps,
         )) !== "passed"
@@ -651,7 +1093,7 @@ export class RollingWaveOrchestrator {
       );
       await assertWorkflowScope(
         integration,
-        this.store.scope(live, p),
+        this.store.scope(live, bootProposal),
         this.store.confirmedLinks(live, integration),
       );
       live.knowledge.managed = await this.knowledge.storeDeliverable(
@@ -669,20 +1111,89 @@ export class RollingWaveOrchestrator {
         waveIndex++
       ) {
         this.store.assertRunning(live);
-        const startLedger = getLedger();
+        let startLedger = getLedger();
+        if (isEpicLedgerV2(startLedger)) {
+          const fresh = readEpicLedger(this.store, live.run.id);
+          if (fresh && isEpicLedgerV2(fresh)) {
+            live.epic = fresh;
+            startLedger = fresh;
+          }
+        }
         const startWave = startLedger.waves[waveIndex];
         // Never re-execute waves that already merged/completed!
         if (startWave.status === "done" || startWave.status === "merged")
           continue;
 
-        const capOverride =
-          startWave.breaker?.reason === "budget-or-wave-cap" &&
-          startWave.breaker.resolution?.action === "resume";
+        // Clean between-wave control boundary: honor graceful `pause-after-wave`
+        // requests and `milestoneId`-bound wave breakpoints BEFORE starting the
+        // next wave, keeping the next wave cleanly `pending` without retries or seals.
+        if (isEpicLedgerV2(startLedger)) {
+          const targetMid = startLedger.waves[waveIndex].milestoneId;
+          if (startLedger.pauseRequest?.mode === "after-wave") {
+            return await this.pauseBetweenWaves(
+              live,
+              startLedger,
+              waveIndex,
+              "user-pause",
+              "pause-after-wave",
+              integration,
+            );
+          }
+          if (startLedger.breakpoints.includes(targetMid)) {
+            return await this.pauseBetweenWaves(
+              live,
+              startLedger,
+              waveIndex,
+              "breakpoint",
+              "breakpoint-hit",
+              integration,
+            );
+          }
+        }
+
+        // Bind this wave's effective agreement (supports R1 resumed seal
+        // coexisting with R2 Epic contract, with subsequent waves picking up R2).
+        let waveBaseProposal = p;
+        let waveContract: GoalContract;
+        if (isEpicLedgerV2(startLedger)) {
+          const targetRev =
+            live.resumeCandidate?.seal?.agreementRevision ??
+            startLedger.contractRevision;
+          const agreement = this.resolveWaveAgreement(
+            live,
+            startLedger,
+            p,
+            targetRev,
+          );
+          live.activeAgreement = agreement;
+          waveBaseProposal = agreement.proposal;
+          waveContract = agreement.contract;
+        } else {
+          waveContract = startLedger.contract;
+        }
+
+        const capOverride = isEpicLedgerV2(startLedger)
+          ? live.capOverrideWaveIndex === waveIndex
+          : Boolean(
+              (startWave as WaveRecord).breaker?.reason ===
+                "budget-or-wave-cap" &&
+                (startWave as WaveRecord).breaker?.resolution?.action ===
+                  "resume",
+            );
 
         // Pre-wave PolicyEvaluator check (wave cap, budget cap, pre-existing violation limits).
+        const preWaveDetail = isEpicLedgerV2(startLedger)
+          ? readWaveDetail(
+              this.store,
+              live.run.id,
+              startLedger.waves[waveIndex].milestoneId,
+            )
+          : undefined;
         const preTransition = this.policy.evaluateWaveTransition({
-          ledger: startLedger,
+          ledger: ledgerWithPendingCost(live, startLedger),
           waveIndex,
+          contract: waveContract,
+          waveDetail: preWaveDetail,
           capOverride,
         });
         if (!preTransition.approved) {
@@ -725,25 +1236,59 @@ export class RollingWaveOrchestrator {
           baselineResidue,
         );
 
+        let currentAttemptNo = 0;
         {
           const planningLedger = getLedger();
-          const planningWave = planningLedger.waves[waveIndex];
-          planningWave.baseCommit = latestHead;
-          planningWave.status = "planning";
-          planningWave.startedAt ??= Date.now();
-          planningLedger.currentWave = waveIndex;
-          planningLedger.status = "active";
-          this.persistLedger(planningLedger, live);
+          if (isEpicLedgerV2(planningLedger) && live.activeAgreement) {
+            const started = this.startV2WaveAttempt(
+              live,
+              waveIndex,
+              latestHead,
+              live.activeAgreement,
+              "planning",
+            );
+            currentAttemptNo = started.attemptNo;
+          } else if (!isEpicLedgerV2(planningLedger)) {
+            const planningWave = planningLedger.waves[waveIndex];
+            planningWave.baseCommit = latestHead;
+            planningWave.status = "planning";
+            planningWave.startedAt ??= Date.now();
+            planningLedger.currentWave = waveIndex;
+            planningLedger.status = "active";
+            this.persistV1Ledger(planningLedger, live);
+          }
+        }
+
+        // Load latest completed wave's detail once for context summary (v2).
+        let latestDoneDetail: WaveDetailV2 | undefined;
+        if (isEpicLedgerV2(getLedger())) {
+          const doneWaves = getLedger().waves.filter(
+            (w) => w.status === "done",
+          );
+          const lastDone = doneWaves.at(-1);
+          if (lastDone && "milestoneId" in lastDone) {
+            try {
+              latestDoneDetail = readWaveDetail(
+                this.store,
+                live.run.id,
+                lastDone.milestoneId,
+              );
+            } catch {
+              latestDoneDetail = undefined;
+            }
+          }
         }
 
         // Bounded wave execution & retry loop.
         for (;;) {
           this.store.assertRunning(live);
           const waveProposal = buildWaveProposal(
-            p,
+            waveBaseProposal,
             getLedger(),
             waveIndex,
             latestHead,
+            waveContract,
+            latestDoneDetail,
           );
           try {
             await withWaveProposal(live, waveProposal, async () => {
@@ -774,13 +1319,14 @@ export class RollingWaveOrchestrator {
               // 2. Deterministic PolicyEvaluator gate on the planned wave.
               const evalLedger = getLedger();
               const planEval = this.policy.evaluateWavePlan({
-                contract: evalLedger.contract,
+                contract: waveContract,
                 plan: waveProposal.plan,
                 route,
                 waveIndex,
                 completedWaves: completedWaveIds(evalLedger),
                 targetBranch: evalLedger.targetBranch,
-                spentBudgetUsd: evalLedger.spentBudgetUsd,
+                spentBudgetUsd: ledgerWithPendingCost(live, evalLedger)
+                  .spentBudgetUsd,
                 capOverride,
               });
               if (!planEval.approved) {
@@ -789,46 +1335,72 @@ export class RollingWaveOrchestrator {
 
               // Preserve completed task evidence on seal recovery. Only a new
               // plan creates new pending tasks.
-              const execWave = evalLedger.waves[waveIndex];
               if (!live.resumeCandidate) {
-                const priorTasks =
-                  execWave.retries > 0
-                    ? new Map(execWave.tasks.map((prev) => [prev.id, prev]))
-                    : undefined;
-                execWave.planDigest = hash(canonicalJson(route));
-                execWave.tasks = route.tasks.map((task): WaveTaskLedger => {
-                  const prev = priorTasks?.get(task.id);
-                  return {
-                    id: task.id,
-                    title: task.title,
-                    stage: task.stage ?? 1,
-                    after: [...task.after],
-                    writeScope: task.writeScope
-                      ? {
-                          allow: [...task.writeScope.allow],
-                          ...(task.writeScope.denyHotspots
-                            ? {
-                                denyHotspots: [...task.writeScope.denyHotspots],
-                              }
-                            : {}),
-                        }
-                      : {
-                          allow: [...task.writes],
-                          ...(task.denyHotspots
-                            ? { denyHotspots: [...task.denyHotspots] }
-                            : {}),
-                        },
-                    ...(task.acceptance
-                      ? { acceptance: structuredClone(task.acceptance) }
-                      : {}),
-                    state: "pending",
-                    retries: prev ? prev.retries : 0,
-                    scopeViolations: prev ? prev.scopeViolations : 0,
-                    evidence: prev ? [...prev.evidence] : [],
-                  };
-                });
-                execWave.status = "executing";
-                this.persistLedger(evalLedger, live);
+                const buildTasks = (
+                  prevTasks: readonly WaveTaskLedger[],
+                  retries: number,
+                ): WaveTaskLedger[] => {
+                  const priorTasks =
+                    retries > 0
+                      ? new Map(prevTasks.map((prev) => [prev.id, prev]))
+                      : undefined;
+                  return route.tasks.map((task): WaveTaskLedger => {
+                    const prev = priorTasks?.get(task.id);
+                    return {
+                      id: task.id,
+                      title: task.title,
+                      stage: task.stage ?? 1,
+                      after: [...task.after],
+                      writeScope: task.writeScope
+                        ? {
+                            allow: [...task.writeScope.allow],
+                            ...(task.writeScope.denyHotspots
+                              ? {
+                                  denyHotspots: [
+                                    ...task.writeScope.denyHotspots,
+                                  ],
+                                }
+                              : {}),
+                          }
+                        : {
+                            allow: [...task.writes],
+                            ...(task.denyHotspots
+                              ? { denyHotspots: [...task.denyHotspots] }
+                              : {}),
+                          },
+                      ...(task.acceptance
+                        ? { acceptance: structuredClone(task.acceptance) }
+                        : {}),
+                      state: "pending",
+                      retries: prev ? prev.retries : 0,
+                      scopeViolations: prev ? prev.scopeViolations : 0,
+                      evidence: prev ? [...prev.evidence] : [],
+                    };
+                  });
+                };
+
+                const planDigest = hash(canonicalJson(route));
+                if (isEpicLedgerV2(evalLedger)) {
+                  const wSummary = evalLedger.waves[waveIndex];
+                  const detail = ensureWaveDetail(
+                    this.store,
+                    live.run.id,
+                    wSummary.milestoneId,
+                    live.waveDetail,
+                  );
+                  detail.planDigest = planDigest;
+                  detail.tasks = buildTasks(detail.tasks, wSummary.retries);
+                  saveWaveDetail(this.store, live.run.id, detail, live);
+                  wSummary.status = "executing";
+                  wSummary.taskCount = detail.tasks.length;
+                  wSummary.completedTaskCount = 0;
+                } else {
+                  const execWave = evalLedger.waves[waveIndex];
+                  execWave.planDigest = planDigest;
+                  execWave.tasks = buildTasks(execWave.tasks, execWave.retries);
+                  execWave.status = "executing";
+                  this.persistV1Ledger(evalLedger, live);
+                }
 
                 // 4. Execute & verify the current wave.
                 live.run.stage = "Implement";
@@ -842,19 +1414,28 @@ export class RollingWaveOrchestrator {
                 );
               }
 
-              // Re-read live.epic so verifierVerdict / scopeViolations / specDispute
-              // attached during assignments/verification are preserved and checked.
+              // Re-read live.epic & live.waveDetail so verifierVerdict /
+              // scopeViolations / specDispute attached during assignments /
+              // verification are preserved and checked.
               const postLedger = getLedger();
-              postLedger.waves[waveIndex].status = "integrating";
-              this.persistLedger(postLedger, live);
+              if (isEpicLedgerV2(postLedger)) {
+                if (postLedger.waves[waveIndex]) {
+                  postLedger.waves[waveIndex].status = "integrating";
+                }
+              } else {
+                postLedger.waves[waveIndex].status = "integrating";
+                this.persistV1Ledger(postLedger, live);
+              }
 
               // 5. Post-execution policy check (catches verifier escalation,
               // scope violation counters, or spec disputes attached by Phase B).
               // Skip wave/budget caps here so an already-verified wave lands first;
               // the next wave's preTransition enforces caps before spending more.
               const postEval = this.policy.evaluateWaveTransition({
-                ledger: getLedger(),
+                ledger: ledgerWithPendingCost(live, getLedger()),
                 waveIndex,
+                contract: waveContract,
+                waveDetail: live.waveDetail,
                 capOverride,
                 enforceCaps: false,
               });
@@ -870,15 +1451,79 @@ export class RollingWaveOrchestrator {
             break;
           } catch (error) {
             const errLedger = getLedger();
+            const waveAlreadyLanded = Boolean(
+              live.delivery?.view.integration.status === "applied" &&
+                live.delivery.view.integration.after,
+            );
+            // Quarantine or unknown process closure NEVER converts to paused (T20).
             if (
-              live.abort.signal.aborted ||
               this.store.o.owner.state !== "idle" ||
-              (error instanceof WorkflowFailure &&
-                (error.outcome === "canceled" ||
-                  error.outcome === "unknown" ||
-                  error.outcome === "timeout"))
+              (error instanceof WorkflowFailure && error.outcome === "unknown")
             ) {
               live.run.mergedCommit ??= latestCompletedWaveCommit(errLedger);
+              if (isEpicLedgerV2(errLedger) && currentAttemptNo > 0) {
+                const mid = errLedger.waves[waveIndex]?.milestoneId;
+                if (mid)
+                  this.settleV2AttemptOutcome(
+                    live,
+                    mid,
+                    currentAttemptNo,
+                    "failed",
+                  );
+              }
+              throw error;
+            }
+            // If target branch ALREADY moved, break to protected post-move
+            // checkpointing even when terminal Cancel or pause-now fired (T17, T32).
+            if (
+              waveAlreadyLanded &&
+              (live.abort.signal.aborted || isPauseNowAborted(live))
+            ) {
+              break;
+            }
+            // Terminal Cancel ALWAYS takes precedence over pause-now (T18).
+            if (live.abort.signal.aborted) {
+              live.run.mergedCommit ??= latestCompletedWaveCommit(errLedger);
+              if (isEpicLedgerV2(errLedger) && currentAttemptNo > 0) {
+                const mid = errLedger.waves[waveIndex]?.milestoneId;
+                if (mid)
+                  this.settleV2AttemptOutcome(
+                    live,
+                    mid,
+                    currentAttemptNo,
+                    "canceled",
+                  );
+              }
+              throw error;
+            }
+            // Mid-wave immediate pause (`pause-now`): converge cleanly without
+            // retry penalty, preserving any verified immutable seal (T15, T16).
+            // Checked BEFORE `WorkflowFailure("canceled")` because interrupted
+            // workers/checks legitimately settle with outcome `"canceled"`.
+            if (isEpicLedgerV2(errLedger) && isPauseNowAborted(live)) {
+              return await this.pauseMidWave(
+                live,
+                errLedger,
+                waveIndex,
+                currentAttemptNo,
+                integration,
+              );
+            }
+            if (
+              error instanceof WorkflowFailure &&
+              (error.outcome === "canceled" || error.outcome === "timeout")
+            ) {
+              live.run.mergedCommit ??= latestCompletedWaveCommit(errLedger);
+              if (isEpicLedgerV2(errLedger) && currentAttemptNo > 0) {
+                const mid = errLedger.waves[waveIndex]?.milestoneId;
+                if (mid)
+                  this.settleV2AttemptOutcome(
+                    live,
+                    mid,
+                    currentAttemptNo,
+                    "failed",
+                  );
+              }
               throw error;
             }
             if (error instanceof PolicyBreakerSignal) {
@@ -922,6 +1567,8 @@ export class RollingWaveOrchestrator {
                 waveIndex,
                 error,
                 capOverride,
+                waveContract,
+                live.waveDetail,
               );
               return await this.pauseWithBreaker(
                 live,
@@ -933,19 +1580,59 @@ export class RollingWaveOrchestrator {
             }
 
             // Retryable verification/execution failure: increment retry counter and check PolicyEvaluator.
-            const errWave = errLedger.waves[waveIndex];
-            errWave.retries += 1;
-            for (const task of errWave.tasks) {
-              const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
-              if (runTask?.state === "failed" || task.state === "failed") {
-                task.state = "failed";
-                task.retries += 1;
+            if (isEpicLedgerV2(errLedger)) {
+              const mid = errLedger.waves[waveIndex].milestoneId;
+              const detail = ensureWaveDetail(
+                this.store,
+                live.run.id,
+                mid,
+                live.waveDetail,
+              );
+              for (const task of detail.tasks) {
+                const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
+                if (runTask?.state === "failed" || task.state === "failed") {
+                  task.state = "failed";
+                  task.retries += 1;
+                }
               }
+              if (currentAttemptNo > 0) {
+                const entry = [...detail.attemptHistory]
+                  .reverse()
+                  .find((a) => a.attemptNo === currentAttemptNo);
+                if (entry) {
+                  entry.outcome = "failed";
+                  entry.settledAt = Date.now();
+                }
+              }
+              saveWaveDetail(this.store, live.run.id, detail, live);
+              mutateEpic(
+                this.store,
+                live.run.id,
+                { live, contract: waveContract },
+                (draft) => {
+                  flushPendingCost(live, draft);
+                  const target = draft.waves[waveIndex];
+                  if (target) target.retries += 1;
+                },
+              );
+            } else {
+              const errWave = errLedger.waves[waveIndex];
+              errWave.retries += 1;
+              for (const task of errWave.tasks) {
+                const runTask = live.run.tasks?.find((rt) => rt.id === task.id);
+                if (runTask?.state === "failed" || task.state === "failed") {
+                  task.state = "failed";
+                  task.retries += 1;
+                }
+              }
+              this.persistV1Ledger(errLedger, live);
             }
-            this.persistLedger(errLedger, live);
+
             const retryEval = this.policy.evaluateWaveTransition({
               ledger: getLedger(),
               waveIndex,
+              contract: waveContract,
+              waveDetail: live.waveDetail,
               capOverride,
               evidence: [describeError(error)],
             });
@@ -959,13 +1646,23 @@ export class RollingWaveOrchestrator {
               );
             }
 
-            // Retry wave cleanly from latestHead.
+            // Retry wave cleanly from latestHead (allocating a fresh monotonic attemptNo on v2!).
             await this.alignWaveWorktree(
               live,
               integration,
               latestHead,
               baselineResidue,
             );
+            if (isEpicLedgerV2(getLedger()) && live.activeAgreement) {
+              const restarted = this.startV2WaveAttempt(
+                live,
+                waveIndex,
+                latestHead,
+                live.activeAgreement,
+                "planning",
+              );
+              currentAttemptNo = restarted.attemptNo;
+            }
           }
         }
 
@@ -983,6 +1680,8 @@ export class RollingWaveOrchestrator {
             : null;
         if (!landedCommit) throw new ContractError("quarantine");
         const mergedLedger = getLedger();
+        // Post-branch-move wave checkpoint runs under protectedSettlement so
+        // pause-now or terminal Cancel never orphans a landed commit (T17, T32).
         const checkpointRef = await this.runner.gitStep(
           live,
           this.store.cwd,
@@ -995,26 +1694,16 @@ export class RollingWaveOrchestrator {
               landedCommit,
               runGit,
             ),
+          { protectedSettlement: true },
         );
-        const mergedWave = mergedLedger.waves[waveIndex];
-        mergedWave.checkpointCommit = landedCommit;
-        mergedWave.checkpointRef = checkpointRef;
-        mergedWave.status = "merged";
-        this.persistLedger(mergedLedger, live);
 
-        const doneLedger = getLedger();
-        const doneWave = doneLedger.waves[waveIndex];
-        for (const task of doneWave.tasks) {
-          if (task.state !== "completed") task.state = "completed";
-          task.commit ??= landedCommit;
-        }
         const landed = await committedPaths(
           integration,
           latestHead,
           landedCommit,
         );
         for (const path of landed) deliveredAll.add(path);
-        if (waveIndex + 1 < doneLedger.waves.length) {
+        if (waveIndex + 1 < mergedLedger.waves.length) {
           previousFiles = [];
           const secrets = this.store.secrets();
           for (const path of landed) {
@@ -1028,31 +1717,215 @@ export class RollingWaveOrchestrator {
               previousFiles.push(path);
           }
         }
-        doneWave.status = "done";
-        doneWave.settledAt = Date.now();
-        doneLedger.currentWave = waveIndex + 1;
-        this.persistLedger(doneLedger, live);
+
+        let waveMilestoneLabel: string;
+        if (isEpicLedgerV2(mergedLedger)) {
+          const mid = mergedLedger.waves[waveIndex].milestoneId;
+          waveMilestoneLabel = mid;
+          const detail = ensureWaveDetail(
+            this.store,
+            live.run.id,
+            mid,
+            live.waveDetail,
+          );
+          for (const task of detail.tasks) {
+            if (task.state !== "completed") task.state = "completed";
+            task.commit ??= landedCommit;
+          }
+          if (currentAttemptNo > 0) {
+            const entry = [...detail.attemptHistory]
+              .reverse()
+              .find((a) => a.attemptNo === currentAttemptNo);
+            if (entry) {
+              entry.outcome = "completed";
+              entry.settledAt = Date.now();
+              entry.checkpointCommit = landedCommit;
+            }
+          }
+          const savedDetail = saveWaveDetail(
+            this.store,
+            live.run.id,
+            detail,
+            live,
+          );
+          live.latestDoneWaveDetail = savedDetail;
+          mutateEpic(
+            this.store,
+            live.run.id,
+            { live, contract: waveContract },
+            (draft) => {
+              flushPendingCost(live, draft);
+              const w = draft.waves[waveIndex];
+              if (w) {
+                w.checkpointCommit = landedCommit;
+                w.checkpointRef = checkpointRef;
+                w.status = "done";
+                w.settledAt = Date.now();
+                w.taskCount = savedDetail.tasks.length;
+                w.completedTaskCount = savedDetail.tasks.filter(
+                  (t) => t.state === "completed",
+                ).length;
+                if (savedDetail.verifierVerdict) {
+                  w.verdictSummary = {
+                    verdict: savedDetail.verifierVerdict.verdict,
+                    attempt: savedDetail.verifierVerdict.attempt,
+                  };
+                }
+              }
+              draft.currentWave = waveIndex + 1;
+              draft.sealedCandidate = null;
+            },
+          );
+          // Clear one-wave resume note & cap override once the wave succeeds.
+          delete live.resumeNote;
+          if (live.capOverrideWaveIndex === waveIndex) {
+            delete live.capOverrideWaveIndex;
+          }
+          // Bound checkpoints.json across 64 waves: once accumulated temp refs
+          // exceed a small window, clean them under repo lease without creating
+          // a redundant WorkflowStep on every wave.
+          if (delivery.confirmedCheckpoints().length >= 8) {
+            await delivery.resetWaveCheckpoints({
+              deleteCheckpointRefs: async (refs) => {
+                const deleted: string[] = [];
+                await this.runner.withGitLease(
+                  live,
+                  async () => {
+                    for (const { ref, oid } of refs) {
+                      const res = await gitRun(this.store.cwd, [
+                        "update-ref",
+                        "-d",
+                        ref,
+                        oid,
+                      ]);
+                      if (res.code === 0) deleted.push(ref);
+                    }
+                  },
+                  { protectedSettlement: true },
+                );
+                return deleted;
+              },
+            });
+          }
+        } else {
+          const mergedWave = mergedLedger.waves[waveIndex];
+          mergedWave.checkpointCommit = landedCommit;
+          mergedWave.checkpointRef = checkpointRef;
+          mergedWave.status = "merged";
+          this.persistV1Ledger(mergedLedger, live);
+
+          const doneLedger = getLedger();
+          if (!isEpicLedgerV2(doneLedger)) {
+            const doneWave = doneLedger.waves[waveIndex];
+            waveMilestoneLabel = doneWave.milestoneIds.join(", ");
+            for (const task of doneWave.tasks) {
+              if (task.state !== "completed") task.state = "completed";
+              task.commit ??= landedCommit;
+            }
+            doneWave.status = "done";
+            doneWave.settledAt = Date.now();
+            doneLedger.currentWave = waveIndex + 1;
+            this.persistV1Ledger(doneLedger, live);
+          } else {
+            waveMilestoneLabel = "";
+          }
+        }
         this.runner.checkpoint(
           live,
           `epic-wave-${waveIndex}-done`,
-          `Wave ${waveIndex} (${doneWave.milestoneIds.join(", ")}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).`,
+          `Wave ${waveIndex} (${waveMilestoneLabel}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).`,
         );
+
+        // Post-wave settlement gate: honor terminal Cancel (T32) or pause-now
+        // that arrived during uninterruptible landing/checkpointing (T17).
+        if (this.store.o.owner.state !== "idle") {
+          throw new WorkflowFailure(
+            "unknown",
+            "Owner left idle state while settling landed wave.",
+          );
+        }
+        if (live.abort.signal.aborted) {
+          throw new WorkflowFailure(
+            "canceled",
+            `Cancellation requested while wave ${waveIndex} was landing; landed commit ${landedCommit.slice(0, 12)} and checkpoint ${checkpointRef} were preserved.`,
+          );
+        }
+        const postDoneLedger = getLedger();
+        if (
+          isEpicLedgerV2(postDoneLedger) &&
+          isPauseNowAborted(live) &&
+          waveIndex + 1 < postDoneLedger.waves.length
+        ) {
+          return await this.pauseBetweenWaves(
+            live,
+            postDoneLedger,
+            waveIndex + 1,
+            "user-pause",
+            "pause-now",
+            integration,
+          );
+        }
       }
 
       // All waves completed!
+      if (live.abort.signal.aborted) {
+        throw new WorkflowFailure(
+          "canceled",
+          "Cancellation requested before final Epic completion settled.",
+        );
+      }
       const completedLedger = getLedger();
-      completedLedger.status = "completed";
-      completedLedger.activeBreaker = null;
-      this.persistLedger(completedLedger, live);
+      const finalPlan = live.activeAgreement?.proposal.plan ?? bootPlan;
+      if (isEpicLedgerV2(completedLedger)) {
+        mutateEpic(
+          this.store,
+          live.run.id,
+          { live, contract: live.activeAgreement?.contract, saveState: true },
+          (draft) => {
+            draft.status = "completed";
+            draft.activePause = null;
+            draft.pauseRequest = null;
+            draft.sealedCandidate = null;
+            draft.activeExecutionId = null;
+          },
+        );
+      } else {
+        completedLedger.status = "completed";
+        completedLedger.activeBreaker = null;
+        this.persistV1Ledger(completedLedger, live);
+      }
       this.store.recordDelivered(live, [...deliveredAll].sort());
-      this.store.assertRunning(live);
-      await this.cleanupMergedDelivery(live, integration);
+      this.store.assertOwnerForSettlement(live);
+      await this.cleanupMergedDelivery(live, integration, {
+        protectedSettlement: isPauseNowAborted(live),
+      });
       this.store.writePrivateReport(
         live,
-        plan,
+        finalPlan,
         [...live.delivered].sort(),
         true,
       );
+    } catch (error) {
+      // Catch pause-now arriving during initial worktree provisioning / baseline
+      // checks before entering the wave loop.
+      const latest = getLedger();
+      if (
+        !(error instanceof EpicPaused) &&
+        isEpicLedgerV2(latest) &&
+        isPauseNowAborted(live) &&
+        !live.abort.signal.aborted &&
+        this.store.o.owner.state === "idle" &&
+        !(error instanceof WorkflowFailure && error.outcome === "unknown")
+      ) {
+        return await this.pauseMidWave(
+          live,
+          latest,
+          Math.min(latest.currentWave, Math.max(0, latest.waves.length - 1)),
+          0,
+          integration,
+        );
+      }
+      throw error;
     } finally {
       live.run.mergedCommit ??= latestCompletedWaveCommit(getLedger());
     }
@@ -1090,13 +1963,33 @@ export class RollingWaveOrchestrator {
       },
     );
     const runner = observeRunner(this.store, live, live, cwd, p);
-    const previous = readAcceptanceBaseline(
-      this.store,
-      live.run.id,
-      p.digest,
-      runner,
-      "resume",
-    );
+    // For v2 seals, prefer the immutable baseline stored inside waves/seal-*.json
+    // so overwrites of acceptance-baseline.json on earlier/later waves never corrupt resume.
+    let previous: RecordedBaseline;
+    if (sealed.seal?.baseline) {
+      const stored = sealed.seal.baseline as RecordedBaseline;
+      const recomputed = recordBaseline(
+        p.digest,
+        stored.runner,
+        stored.tests,
+        stored.frozenFiles,
+      );
+      if (
+        recomputed.digest !== stored.digest ||
+        canonicalJson(stored.runner) !== canonicalJson(runner)
+      ) {
+        throw new ContractError("stale");
+      }
+      previous = stored;
+    } else {
+      previous = readAcceptanceBaseline(
+        this.store,
+        live.run.id,
+        p.digest,
+        runner,
+        "resume",
+      );
+    }
     assertInputs(cwd, previous.frozenFiles);
     live.routing.acceptance = recordBaseline(
       p.digest,
@@ -1178,6 +2071,7 @@ export class RollingWaveOrchestrator {
     live.verification.integrationRepair = false;
     live.verification.conflictRepair = false;
     live.verification.accepted = undefined;
+    delete live.waveDetail;
     delete live.run.tasks;
     delete live.run.scope;
     delete live.run.verification;
@@ -1189,6 +2083,8 @@ export class RollingWaveOrchestrator {
     waveIndex: number,
     error: unknown,
     capOverride: boolean,
+    contract?: GoalContract,
+    waveDetail?: WaveDetailV2,
   ): CircuitBreakerRecord {
     const detail = describeError(error);
     if (
@@ -1198,6 +2094,8 @@ export class RollingWaveOrchestrator {
       const ev = this.policy.evaluateWaveTransition({
         ledger,
         waveIndex,
+        contract,
+        waveDetail,
         capOverride,
         outOfContractDetail: error.message,
         evidence: error.step ? [error.step] : [],
@@ -1216,6 +2114,8 @@ export class RollingWaveOrchestrator {
       const ev = this.policy.evaluateWaveTransition({
         ledger,
         waveIndex,
+        contract,
+        waveDetail,
         capOverride,
         conflictDetail: detail,
       });
@@ -1239,6 +2139,298 @@ export class RollingWaveOrchestrator {
     });
   }
 
+  /** Capture an immutable v2 seal file when pausing in `Finish` with a
+   * confirmed delivery checkpoint (independent of mutable `run.scope` or
+   * `acceptance-baseline.json`). */
+  private captureV2SealOnPause(
+    live: Live,
+    ledger: EpicLedgerV2,
+    waveIndex: number,
+  ) {
+    const d = live.delivery;
+    const wave = ledger.waves[waveIndex];
+    const agreement = live.activeAgreement;
+    if (
+      !d ||
+      !wave ||
+      !agreement ||
+      (live.run.stage !== "Finish" && live.run.stage !== "Deliver") ||
+      !d.view.candidate ||
+      d.view.integration.status !== "pending" ||
+      !d.view.workspace?.candidateBase ||
+      d.view.candidate === d.view.workspace.candidateBase ||
+      d.view.workspace.head !== d.view.candidate
+    ) {
+      return null;
+    }
+    const checkpoint = d.lastConfirmedDeliveryCheckpoint();
+    if (!checkpoint || checkpoint.oid !== d.view.candidate) return null;
+    const attemptNo = Math.max(1, wave.attemptNo);
+    const { pointer } = writeSealedCandidate(this.store, live.run.id, {
+      milestoneId: wave.milestoneId,
+      attemptNo,
+      checkpointSeq: checkpoint.seq,
+      checkpointRef: checkpoint.ref,
+      oid: d.view.candidate,
+      base: d.view.workspace.candidateBase,
+      agreementRevision: agreement.revision,
+      agreementDigest: agreement.agreementDigest,
+      contractDigest: agreement.contractDigest,
+      scope: [...(live.run.scope ?? [])],
+      ...(live.routing.planned ? { route: live.routing.planned } : {}),
+      ...(live.routing.acceptance ? { baseline: live.routing.acceptance } : {}),
+    });
+    return pointer;
+  }
+
+  /** Pause cleanly between completed wave `waveIndex - 1` and pending wave
+   * `waveIndex` on user graceful pause, post-landing immediate pause, or
+   * breakpoint hit. Leaves the next wave strictly `"pending"` with zero
+   * retries, zero budget penalty, and no seal. */
+  private async pauseBetweenWaves(
+    live: Live,
+    ledger: EpicLedgerV2,
+    waveIndex: number,
+    kind: "user-pause" | "breakpoint",
+    reason: "pause-after-wave" | "pause-now" | "breakpoint-hit",
+    integration: string,
+  ): Promise<never> {
+    // Between waves, the previous wave is already merged & checkpointed and the
+    // next wave has not started — remove the clean integration worktree now so
+    // pause/resume cycles never leak detached worktrees across slices.
+    if (live.delivery?.view.integration.status === "applied") {
+      await this.cleanupMergedDelivery(live, integration, {
+        protectedSettlement: isPauseNowAborted(live),
+      });
+    }
+    const wave = ledger.waves[waveIndex];
+    const completed = completedWaveIds(ledger);
+    const options: PauseState["options"] = completed.length
+      ? ["resume", "rollback-wave", "abort"]
+      : ["resume", "abort"];
+    const summary =
+      kind === "breakpoint"
+        ? `${completedSummaryPrefix(ledger)}Paused at breakpoint before wave ${waveIndex} (${wave.milestoneId}: ${wave.title}).`
+        : reason === "pause-now"
+          ? `${completedSummaryPrefix(ledger)}Paused before wave ${waveIndex} (${wave.milestoneId}: ${wave.title}) after completing the in-progress landing.`
+          : `${completedSummaryPrefix(ledger)}Paused before wave ${waveIndex} (${wave.milestoneId}: ${wave.title}) per user pause-after-wave request.`;
+    const evidence =
+      kind === "breakpoint"
+        ? [`breakpoint=${wave.milestoneId}`, `nextWave=${waveIndex}`]
+        : [
+            `pauseRequest=${ledger.pauseRequest?.commandId ?? "user"}`,
+            `mode=${reason}`,
+            `nextWave=${waveIndex}`,
+          ];
+    const pauseState = createPauseState({
+      id: `${kind === "breakpoint" ? "breakpoint" : "pause"}-w${waveIndex}-${Date.now().toString(36)}`,
+      kind,
+      reason,
+      waveMilestoneId: wave.milestoneId,
+      waveIndex,
+      summary,
+      completedWaves: completed,
+      evidence,
+      options,
+    });
+    const updated = mutateEpic(
+      this.store,
+      live.run.id,
+      { live, contract: live.activeAgreement?.contract, saveState: true },
+      (draft) => {
+        flushPendingCost(live, draft);
+        draft.status = "paused";
+        draft.currentWave = waveIndex;
+        draft.activePause = pauseState;
+        draft.pauseRequest = null;
+        draft.sealedCandidate = null;
+        draft.activeExecutionId = null;
+        if (kind === "breakpoint") {
+          draft.breakpoints = draft.breakpoints.filter(
+            (id) => id !== wave.milestoneId,
+          );
+        }
+        const target = draft.waves[waveIndex];
+        if (target && target.status !== "done") {
+          target.status = "pending";
+        }
+      },
+    );
+    throw new EpicPaused(pauseStateToBreaker(pauseState), updated, pauseState);
+  }
+
+  /** Converge cleanly to `paused` after mid-wave `pause-now` once all started
+   * workers have closed with confirmed identity. Never increments retries,
+   * never grants capOverride, preserves any already-sealed verified candidate,
+   * and cleans temporary worktrees without deleting active seal refs. */
+  private async pauseMidWave(
+    live: Live,
+    ledger: EpicLedgerV2,
+    waveIndex: number,
+    currentAttemptNo: number,
+    integration?: string,
+  ): Promise<never> {
+    if (this.store.o.owner.state !== "idle") {
+      throw new WorkflowFailure(
+        "unknown",
+        "Owner is no longer idle while converging pause-now.",
+      );
+    }
+    if (live.abort.signal.aborted) {
+      throw new WorkflowFailure(
+        "canceled",
+        "Terminal cancellation arrived before pause-now converged.",
+      );
+    }
+    live.run.mergedCommit ??= latestCompletedWaveCommit(ledger);
+    const wave = ledger.waves[waveIndex];
+    const milestoneId = wave?.milestoneId ?? "m1";
+    const sealPointer = this.captureV2SealOnPause(live, ledger, waveIndex);
+    if (currentAttemptNo > 0) {
+      this.settleV2AttemptOutcome(
+        live,
+        milestoneId,
+        currentAttemptNo,
+        "paused",
+      );
+    }
+
+    // Remove temporary child & interrupted integration worktrees cleanly under
+    // protected settlement while keeping any active sealed checkpoint ref pinned.
+    // Fall back to `.cadence-retain` only if removal cannot be confirmed.
+    let worktreeCleaned = false;
+    if (integration && live.delivery?.view.workspace?.state === "ready") {
+      try {
+        await this.cleanupChildWorktrees(live, integration, {
+          protectedSettlement: true,
+        });
+        worktreeCleaned = await live.delivery.cleanupPausedWorktree(
+          async (path) => {
+            await this.runner.withGitLease(
+              live,
+              async () => {
+                await this.runner.recordGitStep(
+                  live,
+                  this.store.cwd,
+                  "cleanup-paused-worktree",
+                  async (git) => {
+                    await git(["worktree", "remove", "--force", path]);
+                  },
+                  undefined,
+                  true,
+                );
+              },
+              { protectedSettlement: true },
+            );
+          },
+          {
+            prepareCleanup: () => this.store.unlinkLinks(live, integration),
+            retainRef: sealPointer?.checkpointRef ?? null,
+            deleteCheckpointRefs: async (refs) => {
+              const deleted: string[] = [];
+              await this.runner.withGitLease(
+                live,
+                async () => {
+                  for (const { ref, oid } of refs) {
+                    const res = await gitRun(this.store.cwd, [
+                      "update-ref",
+                      "-d",
+                      ref,
+                      oid,
+                    ]);
+                    if (res.code === 0) deleted.push(ref);
+                  }
+                },
+                { protectedSettlement: true },
+              );
+              return deleted;
+            },
+          },
+        );
+      } catch {
+        worktreeCleaned = false;
+      }
+      if (!worktreeCleaned) {
+        live.delivery.view.cleanup = {
+          status: "retained",
+          reason:
+            "Paused worktree retained because immediate cleanup was not confirmed.",
+        };
+        const home = dirname(integration);
+        const marker = join(home, ".cadence-retain");
+        if (
+          dirname(home) === this.store.worktreeRoot &&
+          safeDirectory(home) &&
+          !existsSync(marker)
+        ) {
+          try {
+            writeFileSync(marker, live.run.id, { flag: "wx", mode: 0o600 });
+          } catch {
+            /* Best-effort retention marker. */
+          }
+        }
+      }
+    }
+
+    // Re-check raw owner/abort signals after async cleanup (T18, T20).
+    if (this.store.o.owner.state !== "idle") {
+      throw new WorkflowFailure(
+        "unknown",
+        "Owner left idle state during pause-now worktree settlement.",
+      );
+    }
+    if (live.abort.signal.aborted) {
+      throw new WorkflowFailure(
+        "canceled",
+        "Terminal cancellation arrived while settling pause-now.",
+      );
+    }
+
+    const completed = completedWaveIds(ledger);
+    const options: PauseState["options"] = completed.length
+      ? ["resume", "rollback-wave", "abort"]
+      : ["resume", "abort"];
+    const pauseState = createPauseState({
+      id: `pause-now-w${waveIndex}-${Date.now().toString(36)}`,
+      kind: "user-pause",
+      reason: "pause-now",
+      waveMilestoneId: milestoneId,
+      waveIndex,
+      summary: `${completedSummaryPrefix(ledger)}Paused immediately during wave ${waveIndex} (${milestoneId}: ${wave?.title ?? ""}) per user request.${sealPointer ? " Verified candidate seal preserved." : ""}`,
+      completedWaves: completed,
+      evidence: [
+        `pauseRequest=${ledger.pauseRequest?.commandId ?? "user"}`,
+        "mode=pause-now",
+        ...(sealPointer ? [`seal=${sealPointer.oid.slice(0, 12)}`] : []),
+      ],
+      options,
+    });
+    const updated = mutateEpic(
+      this.store,
+      live.run.id,
+      {
+        bumpControlRevision: true,
+        live,
+        contract: live.activeAgreement?.contract,
+        saveState: true,
+      },
+      (draft) => {
+        flushPendingCost(live, draft);
+        draft.status = "paused";
+        draft.currentWave = waveIndex;
+        draft.activePause = pauseState;
+        draft.pauseRequest = null;
+        draft.activeExecutionId = null;
+        draft.sealedCandidate = sealPointer;
+        const target = draft.waves[waveIndex];
+        if (target && target.status !== "done") {
+          target.status = currentAttemptNo > 0 ? "paused" : "pending";
+        }
+      },
+    );
+    throw new EpicPaused(pauseStateToBreaker(pauseState), updated, pauseState);
+  }
+
   /** Pause retains unreported edits. Settlement releases ownership, not files. */
   private async pauseWithBreaker(
     live: Live,
@@ -1246,7 +2438,82 @@ export class RollingWaveOrchestrator {
     waveIndex: number,
     breaker: CircuitBreakerRecord,
     integration?: string,
+    pauseKind: PauseKind = "breaker",
   ): Promise<never> {
+    live.run.mergedCommit ??= latestCompletedWaveCommit(ledger);
+
+    // Mark the retained worktree home BEFORE throwing EpicPaused so self-heal
+    // never sweeps a paused worktree if the process exits before state.json writes.
+    if (integration && live.delivery?.view.workspace?.state === "ready") {
+      live.delivery.view.cleanup = {
+        status: "retained",
+        reason:
+          "Paused worktree retained for diagnosis. Resume uses the sealed candidate, not unreported edits.",
+      };
+      const home = dirname(integration);
+      const marker = join(home, ".cadence-retain");
+      if (
+        dirname(home) === this.store.worktreeRoot &&
+        safeDirectory(home) &&
+        !existsSync(marker)
+      ) {
+        try {
+          writeFileSync(marker, live.run.id, { flag: "wx", mode: 0o600 });
+        } catch {
+          /* Best-effort early marker; state.json also marks cleanup retained. */
+        }
+      }
+    }
+
+    if (isEpicLedgerV2(ledger)) {
+      const wave = ledger.waves[waveIndex];
+      const milestoneId = wave?.milestoneId ?? "m1";
+      const pauseState = breakerToPauseState(breaker, milestoneId, pauseKind);
+      const sealPointer = this.captureV2SealOnPause(live, ledger, waveIndex);
+      if (wave && wave.attemptNo > 0) {
+        this.settleV2AttemptOutcome(
+          live,
+          milestoneId,
+          wave.attemptNo,
+          "paused",
+        );
+      }
+      const saved = mutateEpic(
+        this.store,
+        live.run.id,
+        {
+          bumpControlRevision: true,
+          live,
+          contract: live.activeAgreement?.contract,
+        },
+        (draft) => {
+          flushPendingCost(live, draft);
+          const target = draft.waves[waveIndex];
+          if (target && target.status !== "done") {
+            target.status =
+              pauseKind === "user-pause" || pauseKind === "breakpoint"
+                ? "pending"
+                : "paused";
+          }
+          if (target && live.waveDetail?.verifierVerdict) {
+            target.verdictSummary = {
+              verdict: live.waveDetail.verifierVerdict.verdict,
+              attempt: live.waveDetail.verifierVerdict.attempt,
+            };
+          }
+          draft.status = "paused";
+          draft.currentWave = waveIndex;
+          draft.activeExecutionId = null;
+          draft.pauseRequest = null;
+          draft.activePause = pauseState;
+          if (sealPointer) {
+            draft.sealedCandidate = sealPointer;
+          }
+        },
+      );
+      throw new EpicPaused(breaker, saved, pauseState);
+    }
+
     const wave: WaveRecord | undefined = ledger.waves[waveIndex];
     if (wave && wave.status !== "done" && wave.status !== "merged") {
       wave.status = "blocked";
@@ -1255,41 +2522,39 @@ export class RollingWaveOrchestrator {
     ledger.status = "blocked";
     ledger.currentWave = waveIndex;
     ledger.activeBreaker = breaker;
-    live.run.mergedCommit ??= latestCompletedWaveCommit(ledger);
-    const saved = this.persistLedger(ledger, live);
-
-    if (integration && live.delivery?.view.workspace?.state === "ready") {
-      live.delivery.view.cleanup = {
-        status: "retained",
-        reason:
-          "Paused worktree retained for diagnosis. Resume uses the sealed candidate, not unreported edits.",
-      };
-    }
-
+    const saved = this.persistV1Ledger(ledger, live);
     throw new EpicPaused(breaker, saved);
   }
 
   private async cleanupChildWorktrees(
     live: Live,
     _integration: string,
+    options: { protectedSettlement?: boolean } = {},
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery?.view.artifacts?.length) return;
+    const protectedSettlement = Boolean(options.protectedSettlement);
     for (const artifact of [...delivery.view.artifacts]) {
       if (artifact.state === "removed") continue;
       await delivery.forceRemoveChild(
         artifact.path,
         async (path) => {
-          await this.runner.withGitLease(live, async () => {
-            await this.runner.recordGitStep(
-              live,
-              this.store.cwd,
-              `cleanup-wave-child-${artifact.id}`,
-              async (git) => {
-                await git(["worktree", "remove", "--force", path]);
-              },
-            );
-          });
+          await this.runner.withGitLease(
+            live,
+            async () => {
+              await this.runner.recordGitStep(
+                live,
+                this.store.cwd,
+                `cleanup-wave-child-${artifact.id}`,
+                async (git) => {
+                  await git(["worktree", "remove", "--force", path]);
+                },
+                undefined,
+                protectedSettlement,
+              );
+            },
+            { protectedSettlement },
+          );
         },
         {
           prepareCleanup: () => this.store.unlinkLinks(live, artifact.path),
@@ -1301,24 +2566,34 @@ export class RollingWaveOrchestrator {
   private async cleanupMergedDelivery(
     live: Live,
     integration: string,
+    options: { protectedSettlement?: boolean } = {},
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("invalid");
+    const protectedSettlement = Boolean(options.protectedSettlement);
     await delivery.cleanup(
       (path, check) =>
-        this.runner.withGitLease(live, async () => {
-          this.store.assertRunning(live);
-          await check();
-          this.store.assertRunning(live);
-          await this.runner.recordGitStep(
-            live,
-            this.store.cwd,
-            "remove-merged-worktree",
-            async (git) => {
-              await git(["worktree", "remove", path]);
-            },
-          );
-        }),
+        this.runner.withGitLease(
+          live,
+          async () => {
+            if (protectedSettlement) this.store.assertOwnerForSettlement(live);
+            else this.store.assertRunning(live);
+            await check();
+            if (protectedSettlement) this.store.assertOwnerForSettlement(live);
+            else this.store.assertRunning(live);
+            await this.runner.recordGitStep(
+              live,
+              this.store.cwd,
+              "remove-merged-worktree",
+              async (git) => {
+                await git(["worktree", "remove", path]);
+              },
+              undefined,
+              protectedSettlement,
+            );
+          },
+          { protectedSettlement },
+        ),
       {
         prepareCleanup: () => this.store.unlinkLinks(live, integration),
         secrets: () => this.store.secrets(),
@@ -1330,10 +2605,15 @@ export class RollingWaveOrchestrator {
             "cleanup-checkpoint-refs",
             async (git) => {
               for (const { ref, oid } of refs) {
-                await git(["update-ref", "-d", ref, oid]);
-                deleted.push(ref);
+                try {
+                  await git(["update-ref", "-d", ref, oid]);
+                  deleted.push(ref);
+                } catch {
+                  /* Retain refs if exact-OID deletion fails. */
+                }
               }
             },
+            { protectedSettlement },
           );
           return deleted;
         },
@@ -1415,8 +2695,13 @@ export class RollingWaveOrchestrator {
       else await this.planner.planRoute(live, integration, p);
       if (ledger && live.routing.planned) {
         const latestLedger = live.epic ?? ledger;
+        const evalContract = activeContractOf(
+          live,
+          latestLedger,
+          plan.contract,
+        );
         const evalResult = this.policy.evaluateWavePlan({
-          contract: latestLedger.contract,
+          contract: evalContract,
           plan,
           route: live.routing.planned,
           waveIndex: 0,
@@ -1437,10 +2722,16 @@ export class RollingWaveOrchestrator {
       await this.planner.assignments(live, integration, p);
     }
     if (live.epic) {
-      const postLedger = this.persistLedger(live.epic, live);
+      const latestLedger = live.epic;
+      const evalContract = activeContractOf(live, latestLedger, plan.contract);
+      const postLedger = isEpicLedgerV2(latestLedger)
+        ? latestLedger
+        : this.persistV1Ledger(latestLedger, live);
       const postEval = this.policy.evaluateWaveTransition({
         ledger: postLedger,
         waveIndex: 0,
+        contract: evalContract,
+        waveDetail: live.waveDetail,
         capOverride,
         enforceCaps: false,
       });
@@ -1496,8 +2787,15 @@ export class RollingWaveOrchestrator {
       live,
       await committedPaths(integration, delivery.candidateBase(), candidate),
     );
-    this.store.assertRunning(live);
-    await this.cleanupMergedDelivery(live, integration);
+    if (live.abort.signal.aborted) {
+      throw new WorkflowFailure(
+        "canceled",
+        "Delivery canceled during landing; landed commit preserved.",
+      );
+    }
+    await this.cleanupMergedDelivery(live, integration, {
+      protectedSettlement: isPauseNowAborted(live),
+    });
     this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
   }
 }

@@ -9,6 +9,7 @@ import type {
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, truncateToWidth } from "@earendil-works/pi-tui";
+import { formatCompactDuration } from "./compact-duration.ts";
 import { isCadenceTheme } from "./tui-theme.ts";
 
 type ToolRenderContext = Parameters<
@@ -18,14 +19,6 @@ type ToolRenderContext = Parameters<
 const FRAMELESS_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const EXEC_TOOLS = new Set(["bash", "powershell"]);
 const PREVIEW_OUTPUT_LINES = 8;
-
-function formatDuration(ms: number | undefined): string {
-  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)}s`;
-  return `${Math.floor(s / 60)}m${Math.round(s % 60)}s`;
-}
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: sanitize single-line summaries
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]+/gu;
@@ -137,7 +130,7 @@ function buildFramelessRenderer(toolName: string): ToolRenderers {
     renderCall(args: unknown, theme: Theme, context: ToolRenderContext) {
       const pad = " ".repeat(Math.max(0, context.outputPad));
       const { icon, label, target } = framelessCallSummary(toolName, args);
-      const dur = formatDuration(context.durationMs);
+      const dur = formatCompactDuration(context.durationMs);
       const statusColor = context.isError
         ? "error"
         : context.isPartial
@@ -194,7 +187,7 @@ function buildExecRenderer(toolName: string): ToolRenderers {
       const pad = " ".repeat(Math.max(0, context.outputPad));
       const a = asRecord(args);
       const cmd = typeof a.command === "string" ? oneLine(a.command) : toolName;
-      const dur = formatDuration(context.durationMs);
+      const dur = formatCompactDuration(context.durationMs);
       const railColor = context.isError
         ? "error"
         : context.isPartial
@@ -304,7 +297,7 @@ function buildCadenceToolRenderer(toolName: string): ToolRenderers {
     renderCall(args: unknown, theme: Theme, context: ToolRenderContext) {
       const pad = " ".repeat(Math.max(0, context.outputPad));
       const target = cadenceSummaryTarget(toolName, args);
-      const dur = formatDuration(context.durationMs);
+      const dur = formatCompactDuration(context.durationMs);
       const railColor = context.isError
         ? "error"
         : context.isPartial

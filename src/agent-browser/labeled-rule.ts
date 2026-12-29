@@ -28,6 +28,8 @@ export function labeledRule(
   left: readonly string[],
   right: readonly string[] = [],
 ): string {
+  if (width <= 0) return "";
+  if (width < LEAD.length + 2) return paint(DASH.repeat(width));
   for (const leftLabel of left) {
     for (const rightLabel of [...right, undefined]) {
       if (fits(width, leftLabel, rightLabel))

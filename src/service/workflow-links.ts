@@ -261,7 +261,7 @@ function ensurePlainParent(
 ): { dev: number; ino: number } {
   const realRoot = realpathSync(root);
   const rel = relative(realRoot, dir);
-  if (rel.startsWith("..") || rel.includes("\0"))
+  if (!withinWorkspace(realRoot, dir) || rel.includes("\0"))
     throw new ContractError("forbidden");
   if (!safeDirectory(dir, true)) throw new ContractError("forbidden");
   let current = realRoot;

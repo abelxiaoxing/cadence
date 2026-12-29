@@ -8,7 +8,16 @@ import {
   stepToolInput,
 } from "./coordinator-status.ts";
 import { normalizeDesignToolInput } from "./service/contracts/design.ts";
-import { EPIC_LIMIT_BOUNDS } from "./service/contracts/epic.ts";
+import {
+  type AmendmentOperation,
+  decodeAmendmentOperation,
+  EPIC_LIMIT_BOUNDS,
+  EPIC_MAX_WAVES,
+} from "./service/contracts/epic.ts";
+import {
+  decodeWorkflowCheck,
+  type WorkflowCheck,
+} from "./service/contracts/workflow.ts";
 import { closed, decodeId, knowledgeFields, LIMITS } from "./worker-public.ts";
 
 /** Sampling is an optimization, never required for validation. Only applied to
@@ -55,6 +64,11 @@ const DELIVER_CHECK = Type.Object(
     command: Type.String({
       description: "Executable shell verification command.",
     }),
+    timeoutMs: Type.Optional(
+      Type.Integer({
+        description: "Optional check timeout in milliseconds (100–2147483647).",
+      }),
+    ),
     tier: Type.Optional(
       Type.Union(
         [
@@ -123,7 +137,7 @@ const DELIVER_LIMITS = Type.Object(
   },
   {
     description:
-      "Optional execution bounds (e.g. maxWaves 1–32 for multi-wave Epics, maxParallel 1–16 for parallel worktree delivery). Omit for standard single-wave delivery.",
+      "Optional execution bounds (e.g. maxWaves 1–64 for multi-wave Epics — auto-defaults to milestone count when omitted; maxParallel 1–16 for parallel worktree delivery). Omit for standard single-wave delivery.",
   },
 );
 
@@ -390,6 +404,331 @@ export function prepareResearchArguments(input: unknown): unknown {
   return input;
 }
 
+const AMEND_MILESTONE_INPUT = Type.Object(
+  {
+    id: Type.String({
+      description:
+        "Stable unique milestone ID (letters, digits, '.', '-', '_'; never reuse an already-executed milestoneId).",
+    }),
+    title: Type.String({ description: "Short milestone title." }),
+    acceptance: Type.String({
+      description: "Observable acceptance criteria for this wave.",
+    }),
+    dependsOn: Type.Optional(
+      Type.Array(Type.String(), {
+        description: "Optional earlier milestone IDs this wave depends on.",
+      }),
+    ),
+  },
+  { description: "Milestone definition for an insert operation." },
+);
+
+const AMEND_OPERATION = Type.Union(
+  [
+    Type.Object({
+      op: Type.Literal("insert"),
+      before: Type.Optional(
+        Type.String({
+          description: "Insert immediately before this milestone ID.",
+        }),
+      ),
+      after: Type.Optional(
+        Type.String({
+          description: "Insert immediately after this milestone ID.",
+        }),
+      ),
+      milestone: AMEND_MILESTONE_INPUT,
+    }),
+    Type.Object({
+      op: Type.Literal("update"),
+      id: Type.String({
+        description: "Uncompleted milestone ID to update.",
+      }),
+      changes: Type.Object({
+        title: Type.Optional(Type.String()),
+        acceptance: Type.Optional(Type.String()),
+        dependsOn: Type.Optional(Type.Array(Type.String())),
+      }),
+    }),
+    Type.Object({
+      op: Type.Literal("remove"),
+      id: Type.String({
+        description: "Uncompleted milestone ID to remove.",
+      }),
+    }),
+    Type.Object({
+      op: Type.Literal("move"),
+      id: Type.String({
+        description: "Uncompleted milestone ID to reorder.",
+      }),
+      before: Type.Optional(
+        Type.String({
+          description: "Move immediately before this milestone ID.",
+        }),
+      ),
+      after: Type.Optional(
+        Type.String({
+          description: "Move immediately after this milestone ID.",
+        }),
+      ),
+    }),
+  ],
+  {
+    description:
+      "Incremental wave operation by stable milestoneId (never by numeric index). Completed waves are immutable.",
+  },
+);
+
+export const AMEND_EPIC_PARAMETERS: TSchema = Type.Object({
+  runId: Type.Optional(
+    Type.String({
+      description:
+        "Optional paused Epic runId. Omit to target this conversation's paused Epic automatically.",
+    }),
+  ),
+  summary: Type.String({
+    description:
+      "Concise summary of the proposed plan amendment shown on the user's AmendmentCard.",
+  }),
+  operations: Type.Optional(
+    Type.Array(AMEND_OPERATION, {
+      description:
+        "Ordered incremental milestone operations (insert/update/remove/move by milestoneId).",
+    }),
+  ),
+  goal: Type.Optional(
+    Type.String({ description: "Optional updated top-level goal." }),
+  ),
+  globalSpec: Type.Optional(
+    Type.String({
+      description:
+        "Optional updated global specification outside the Milestones list (max 32 KiB).",
+    }),
+  ),
+  nonGoals: Type.Optional(
+    Type.Array(Type.String(), {
+      description: "Optional replacement list of Non-Goals.",
+    }),
+  ),
+  checks: Type.Optional(
+    Type.Array(Type.Union([Type.String(), DELIVER_CHECK]), {
+      description:
+        "Optional replacement verification checks. Keep repository gates from .cadence/config.json first, in their original order with every field unchanged. New or modified commands are highlighted for user confirmation.",
+    }),
+  ),
+  installs: Type.Optional(
+    Type.Boolean({
+      description:
+        "Optional updated installs permission (true highlights elevated permission on AmendmentCard).",
+    }),
+  ),
+  limits: Type.Optional(DELIVER_LIMITS),
+});
+
+export interface PreparedAmendEpicInput {
+  runId?: string;
+  summary: string;
+  operations?: AmendmentOperation[];
+  goal?: string;
+  globalSpec?: string;
+  nonGoals?: string[];
+  checks?: WorkflowCheck[];
+  installs?: boolean;
+  limits?: Record<string, number>;
+}
+
+const AMEND_FORBIDDEN_FIELDS: Record<string, string> = {
+  delivery: "delivery mode cannot be changed by an amendment",
+  targetBranch: "targetBranch cannot be changed by an amendment",
+  cwd: "cwd cannot be changed by an amendment",
+  allowAutoPush: "allowAutoPush is permanently false and cannot be amended",
+  testFile: "testFile is owner-bound and cannot be amended",
+  testFiles: "testFiles is owner-bound and cannot be amended",
+  runnerInputs: "runnerInputs is owner-bound and cannot be amended",
+  baseRevision: "omit baseRevision; the owner binds the current revision",
+  baseContractDigest:
+    "omit baseContractDigest; the owner binds the current contract digest",
+};
+
+const AMEND_ALLOWED_KEYS = new Set([
+  "runId",
+  "summary",
+  "operations",
+  "goal",
+  "globalSpec",
+  "nonGoals",
+  "checks",
+  "installs",
+  "limits",
+]);
+
+function deriveAmendCheckName(cmd: string, used: Set<string>, index: number) {
+  const slug = cmd
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 32);
+  let name = slug || `check-${index + 1}`;
+  let suffix = 2;
+  while (used.has(name)) {
+    name = `${slug.slice(0, 26) || "check"}-${suffix++}`;
+  }
+  used.add(name);
+  return name;
+}
+
+/** Validate and normalize inbound `cadence_amend_epic` arguments before sending
+ * to the Owner. Names the exact field at fault so CoordinatorGuard self-corrects. */
+export function prepareAmendEpicArguments(
+  input: unknown,
+): PreparedAmendEpicInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error(
+      "cadence_amend_epic: expected an object with summary and operations or top-level changes",
+    );
+  }
+  const raw = input as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (AMEND_FORBIDDEN_FIELDS[key]) {
+      throw new Error(`${key}: ${AMEND_FORBIDDEN_FIELDS[key]}`);
+    }
+    if (!AMEND_ALLOWED_KEYS.has(key)) {
+      throw new Error(
+        `${JSON.stringify(key.slice(0, 64))}: unknown field; omit it`,
+      );
+    }
+  }
+  if (typeof raw.summary !== "string" || !raw.summary.trim()) {
+    throw new Error("summary: must be non-empty text summarizing the changes");
+  }
+  const out: PreparedAmendEpicInput = {
+    summary: raw.summary.trim(),
+  };
+  if (raw.runId !== undefined && raw.runId !== null && raw.runId !== "") {
+    if (typeof raw.runId !== "string") {
+      throw new Error("runId: must be a UUID string or omitted");
+    }
+    try {
+      out.runId = decodeId(raw.runId.trim());
+    } catch {
+      throw new Error("runId: must be a valid workflow UUID");
+    }
+  }
+  if (raw.operations !== undefined && raw.operations !== null) {
+    if (!Array.isArray(raw.operations)) {
+      throw new Error("operations: must be an array of amendment operations");
+    }
+    if (raw.operations.length > EPIC_MAX_WAVES * 2) {
+      throw new Error(
+        `operations: at most ${EPIC_MAX_WAVES * 2} operations per amendment`,
+      );
+    }
+    if (raw.operations.length > 0) {
+      out.operations = raw.operations.map((op, i) => {
+        try {
+          return decodeAmendmentOperation(op);
+        } catch {
+          throw new Error(
+            `operations[${i}]: invalid operation; use insert/update/remove/move with valid milestoneId fields`,
+          );
+        }
+      });
+    }
+  }
+  if (raw.goal !== undefined && raw.goal !== null && raw.goal !== "") {
+    if (typeof raw.goal !== "string" || !raw.goal.trim()) {
+      throw new Error("goal: must be non-empty text");
+    }
+    out.goal = raw.goal.trim();
+  }
+  if (raw.globalSpec !== undefined && raw.globalSpec !== null) {
+    if (typeof raw.globalSpec !== "string") {
+      throw new Error("globalSpec: must be text");
+    }
+    out.globalSpec = raw.globalSpec;
+  }
+  if (raw.nonGoals !== undefined && raw.nonGoals !== null) {
+    if (
+      !Array.isArray(raw.nonGoals) ||
+      !raw.nonGoals.every((n) => typeof n === "string" && n.trim().length > 0)
+    ) {
+      throw new Error("nonGoals: must be an array of non-empty strings");
+    }
+    out.nonGoals = raw.nonGoals.map((n) => (n as string).trim());
+  }
+  if (raw.checks !== undefined && raw.checks !== null) {
+    if (!Array.isArray(raw.checks) || raw.checks.length === 0) {
+      throw new Error("checks: must be a non-empty array of check commands");
+    }
+    const usedNames = new Set<string>();
+    out.checks = raw.checks.map((item, i) => {
+      if (typeof item === "string") {
+        const command = item.trim();
+        if (!command) throw new Error(`checks[${i}]: must not be empty`);
+        return decodeWorkflowCheck(
+          { name: deriveAmendCheckName(command, usedNames, i), command },
+          `checks[${i}]`,
+        );
+      }
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const obj = { ...(item as Record<string, unknown>) };
+        if (typeof obj.command !== "string" || !obj.command.trim()) {
+          throw new Error(`checks[${i}].command: must be non-empty text`);
+        }
+        if (typeof obj.name !== "string" || !obj.name.trim()) {
+          obj.name = deriveAmendCheckName(obj.command, usedNames, i);
+        } else {
+          usedNames.add(obj.name.trim());
+        }
+        return decodeWorkflowCheck(obj, `checks[${i}]`, true);
+      }
+      throw new Error(`checks[${i}]: must be a command string or check object`);
+    });
+  }
+  if (raw.installs !== undefined && raw.installs !== null) {
+    if (typeof raw.installs !== "boolean") {
+      throw new Error("installs: must be true or false");
+    }
+    out.installs = raw.installs;
+  }
+  if (raw.limits !== undefined && raw.limits !== null) {
+    if (typeof raw.limits !== "object" || Array.isArray(raw.limits)) {
+      throw new Error("limits: must be an object of numeric limit fields");
+    }
+    const limits: Record<string, number> = {};
+    for (const [k, v] of Object.entries(
+      raw.limits as Record<string, unknown>,
+    )) {
+      if (!(k in EPIC_LIMIT_BOUNDS)) {
+        throw new Error(`limits.${k}: unknown limit field`);
+      }
+      if (v === undefined || v === null || v === 0) continue;
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        throw new Error(`limits.${k}: must be a finite number`);
+      }
+      limits[k] = v;
+    }
+    if (Object.keys(limits).length > 0) out.limits = limits;
+  }
+
+  const hasChange = Boolean(
+    out.operations?.length ||
+      out.goal !== undefined ||
+      out.globalSpec !== undefined ||
+      out.nonGoals !== undefined ||
+      out.checks !== undefined ||
+      out.installs !== undefined ||
+      out.limits !== undefined,
+  );
+  if (!hasChange) {
+    throw new Error(
+      "cadence_amend_epic: supply at least one operation or top-level change (goal, globalSpec, nonGoals, checks, installs, limits)",
+    );
+  }
+  return out;
+}
+
 /** Normalize inbound `cadence_deliver` arguments before Pi schema validation,
  * preserving semantic and security-boundary refusals. */
 export function preparePlanArguments(input: unknown): Record<string, unknown> {
@@ -557,6 +896,14 @@ export function createCoordinatorTools(
       parameters: deliverParameters({ continuable }),
       prepareArguments: (raw) =>
         guard.prepare("cadence_deliver", raw, preparePlanArguments),
+    },
+    {
+      name: "cadence_amend_epic",
+      description:
+        "Stage an immutable plan amendment draft for a paused cadence-epic/2 run (never applies or starts execution directly; the user confirms once on the AmendmentCard). Use incremental operations (insert/update/remove/move by stable milestoneId) and/or top-level changes (goal, globalSpec, nonGoals, checks, installs, limits). Omit runId to target this conversation's paused Epic automatically. Completed waves and repository-protected gates cannot be modified. After staging, summarize the owner-computed diff and any permission/candidate impacts, then end your turn.",
+      parameters: AMEND_EPIC_PARAMETERS,
+      prepareArguments: (raw) =>
+        guard.prepare("cadence_amend_epic", raw, prepareAmendEpicArguments),
     },
     {
       name: "cadence_status",

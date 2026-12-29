@@ -15,11 +15,11 @@ Anchors: `src/worker-model.ts#WORKER_POLICY`, `src/service/conversation-workflow
 
 ### Workflow, coordinator and gateway ceilings
 
-`WORKFLOW_LIMITS` bounds plan shape, context, history pages and roster replies, not the number of live runs.
-A research run can bound its own parallel questions without limiting other conversations.
-Coordinator memory has its own byte budget, and gateway preparation separately bounds concurrent cold starts on Send.
+`WORKFLOW_LIMITS` bounds plan shape (320 KiB `WorkflowPlan`, 192 KiB raw Markdown spec, 32 KiB global spec, up to 64 waves), context, history pages and roster replies, not live run count.
+Large agreements paginate via `workflow-agreement` (192 KiB/page); `epic.json` holds lightweight wave summaries and 32 command receipts, while `waves/<hash>.json` holds wave details (`workflow-wave`).
+Research bounds its own parallel questions; coordinator memory and gateway cold starts enforce separate ceilings.
 
-Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/workflows/research.ts#this.maxParallel`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`, `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`
+Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/contracts/epic.ts#EPIC_MAX_WAVES`, `src/service/workflows/reader.ts#WorkflowReader`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`
 
 ### Long conversation inputs are not control documents
 

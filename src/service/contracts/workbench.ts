@@ -33,9 +33,23 @@ import {
 } from "./design.ts";
 import { decodeModelSelector, type ModelSelector } from "./domain.ts";
 import {
+  AMENDMENT_DECISIONS,
+  type AmendmentDecision,
   CIRCUIT_BREAKER_DECISIONS,
   type CircuitBreakerDecision,
+  type CommandReceipt,
+  decodeCommandReceipt,
   decodeEpicEntityId,
+  decodeMilestoneId,
+  decodeWorkflowAmendmentView,
+  decodeWorkflowRevisionsView,
+  decodeWorkflowWaveView,
+  EPIC_MAX_WAVES,
+  PAUSE_MODES,
+  type PauseMode,
+  type WorkflowAmendmentView,
+  type WorkflowRevisionsView,
+  type WorkflowWaveView,
 } from "./epic.ts";
 import {
   type ChoiceVersion,
@@ -57,6 +71,7 @@ import {
   workflowRoles,
 } from "./models.ts";
 import {
+  decodeWorkflowCheck,
   decodeWorkflowProposal,
   decodeWorkflowRequest,
   decodeWorkflowResponse,
@@ -90,6 +105,9 @@ export interface CadenceConversation {
   enabled: boolean;
   head: string | null;
   runs: string[];
+  /** Active or paused delivery main-line run owned by this conversation
+   * (persisted across restarts and long pauses beyond the 200-run history window). */
+  activeDeliveryRunId?: string;
   /** Present only in a read projection of an unusable retained record: every
    * command for that conversation refuses; nothing is inferred or repaired.
    * Never persisted. */
@@ -106,6 +124,7 @@ export function decodeCadenceConversation(v: unknown): CadenceConversation {
     "enabled",
     "head",
     "runs",
+    ...(hasKey("activeDeliveryRunId") ? ["activeDeliveryRunId"] : []),
     ...(degraded ? ["notice"] : []),
     ...(hasKey("design") ? ["design"] : []),
     ...(hasKey("archivedProposal") ? ["archivedProposal"] : []),
@@ -135,12 +154,17 @@ export function decodeCadenceConversation(v: unknown): CadenceConversation {
           return rest;
         })()
       : decodedDesign;
+  const activeDeliveryRunId =
+    o.activeDeliveryRunId === undefined
+      ? undefined
+      : decodeId(o.activeDeliveryRunId);
   return {
     id: decodeSessionId(o.id),
     revision: integer(o.revision, 0),
     enabled: bool(o.enabled),
     head: nullable(o.head, decodeId),
     runs: list(o.runs, 200, decodeId),
+    ...(activeDeliveryRunId ? { activeDeliveryRunId } : {}),
     ...(design === undefined ? {} : { design }),
     ...(archived ? { archivedProposal: archived } : {}),
     ...(degraded ? { notice: text(o.notice, 1024, true) } : {}),
@@ -310,7 +334,20 @@ export type WorkbenchRead =
       page?: number;
       pageSize?: number;
     }
-  | { kind: "workflow-agreement"; id: string }
+  | {
+      kind: "workflow-agreement";
+      id: string;
+      revision?: number;
+      page?: number;
+    }
+  | { kind: "workflow-wave"; id: string; milestoneId: string }
+  | {
+      kind: "workflow-revisions";
+      id: string;
+      page?: number;
+      pageSize?: number;
+    }
+  | { kind: "workflow-amendment"; id: string }
   | { kind: "workflow-transcript"; id: string; stepId: string; page?: number }
   | { kind: "workflow"; id: string; before?: number }
   | { kind: "conversation-active" }
@@ -512,7 +549,13 @@ export type WorkbenchCommand =
       confirmed: true;
       choice: ModelSelector | null;
     }
-  | { kind: "workflow-cancel"; commandId: string; epoch: string; runId: string }
+  | {
+      kind: "workflow-cancel";
+      commandId: string;
+      epoch: string;
+      runId: string;
+      executionId?: string;
+    }
   | {
       kind: "workflow-resume";
       commandId: string;
@@ -521,6 +564,7 @@ export type WorkbenchCommand =
       breakerId: string;
       decision: CircuitBreakerDecision;
       note?: string;
+      controlRevision?: number;
     }
   | {
       kind: "workflow-rollback";
@@ -528,6 +572,34 @@ export type WorkbenchCommand =
       epoch?: string;
       runId: string;
       waveIndex: number;
+      controlRevision?: number;
+    }
+  | {
+      kind: "workflow-pause";
+      commandId: string;
+      epoch?: string;
+      runId: string;
+      mode: PauseMode;
+      executionId?: string;
+      controlRevision?: number;
+    }
+  | {
+      kind: "workflow-breakpoints";
+      commandId: string;
+      epoch?: string;
+      runId: string;
+      breakpoints: string[];
+      controlRevision?: number;
+    }
+  | {
+      kind: "workflow-amend-decision";
+      commandId: string;
+      epoch?: string;
+      runId: string;
+      draftDigest: string;
+      decision: AmendmentDecision;
+      controlRevision?: number;
+      note?: string;
     }
   | {
       kind: "workflow";
@@ -895,6 +967,21 @@ export type WorkbenchResult =
       stepId: string;
       turn: ChatTurn | null;
     }
+  | {
+      kind: "workflow-wave";
+      runId: string;
+      wave: WorkflowWaveView;
+    }
+  | {
+      kind: "workflow-revisions";
+      runId: string;
+      revisions: WorkflowRevisionsView;
+    }
+  | {
+      kind: "workflow-amendment";
+      runId: string;
+      amendment: WorkflowAmendmentView;
+    }
   | { kind: "cadence-conversation"; state: CadenceConversation }
   | {
       kind: "cadence-mode";
@@ -922,7 +1009,12 @@ export type WorkbenchResult =
       /** At most one link per listed run; set by the workbench composition. */
       links?: WorkflowLink[];
     }
-  | { kind: "workflow"; commandId: string | null; response: WorkflowResponse }
+  | {
+      kind: "workflow";
+      commandId: string | null;
+      response: WorkflowResponse;
+      receipt?: CommandReceipt;
+    }
   | { kind: "conversation-active"; entries: ChatSummary[] }
   | { kind: "conversations"; entries: ChatSummary[]; next: ChatCursor | null }
   | {
@@ -1173,6 +1265,46 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
       };
     }
     case "workflow-agreement": {
+      const hasRevision = Object.hasOwn(v as object, "revision");
+      const hasPage = Object.hasOwn(v as object, "page");
+      const o = closed(v, [
+        "kind",
+        "id",
+        ...(hasRevision ? ["revision"] : []),
+        ...(hasPage ? ["page"] : []),
+      ]);
+      return {
+        kind,
+        id: decodeId(o.id),
+        ...(hasRevision ? { revision: integer(o.revision, 1, 10_000) } : {}),
+        ...(hasPage ? { page: integer(o.page, 1, 10_000) } : {}),
+      };
+    }
+    case "workflow-wave": {
+      const o = closed(v, ["kind", "id", "milestoneId"]);
+      return {
+        kind,
+        id: decodeId(o.id),
+        milestoneId: decodeMilestoneId(o.milestoneId),
+      };
+    }
+    case "workflow-revisions": {
+      const hasPage = Object.hasOwn(v as object, "page");
+      const hasPageSize = Object.hasOwn(v as object, "pageSize");
+      const o = closed(v, [
+        "kind",
+        "id",
+        ...(hasPage ? ["page"] : []),
+        ...(hasPageSize ? ["pageSize"] : []),
+      ]);
+      return {
+        kind,
+        id: decodeId(o.id),
+        ...(hasPage ? { page: integer(o.page, 1, 10_000) } : {}),
+        ...(hasPageSize ? { pageSize: integer(o.pageSize, 1, 64) } : {}),
+      };
+    }
+    case "workflow-amendment": {
       const o = closed(v, ["kind", "id"]);
       return { kind, id: decodeId(o.id) };
     }
@@ -1395,6 +1527,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
   if (kind === "workflow-resume") {
     const hasEpoch = Object.hasOwn(v ?? {}, "epoch");
     const hasNote = Object.hasOwn(v ?? {}, "note");
+    const hasControlRev = Object.hasOwn(v ?? {}, "controlRevision");
     const o = closed(v, [
       "kind",
       "commandId",
@@ -1403,6 +1536,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "decision",
       ...(hasEpoch ? ["epoch"] : []),
       ...(hasNote ? ["note"] : []),
+      ...(hasControlRev ? ["controlRevision"] : []),
     ]);
     return {
       kind,
@@ -1412,16 +1546,21 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       breakerId: decodeEpicEntityId(o.breakerId),
       decision: oneOf(o.decision, CIRCUIT_BREAKER_DECISIONS),
       ...(hasNote ? { note: text(o.note, 2048) } : {}),
+      ...(hasControlRev
+        ? { controlRevision: integer(o.controlRevision, 0, 100_000_000) }
+        : {}),
     };
   }
   if (kind === "workflow-rollback") {
     const hasEpoch = Object.hasOwn(v ?? {}, "epoch");
+    const hasControlRev = Object.hasOwn(v ?? {}, "controlRevision");
     const o = closed(v, [
       "kind",
       "commandId",
       "runId",
       "waveIndex",
       ...(hasEpoch ? ["epoch"] : []),
+      ...(hasControlRev ? ["controlRevision"] : []),
     ]);
     return {
       kind,
@@ -1429,6 +1568,76 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       ...(hasEpoch ? { epoch: decodeId(o.epoch) } : {}),
       runId: decodeId(o.runId),
       waveIndex: integer(o.waveIndex, 0, 1024),
+      ...(hasControlRev
+        ? { controlRevision: integer(o.controlRevision, 0, 100_000_000) }
+        : {}),
+    };
+  }
+  if (kind === "workflow-pause") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "runId",
+      "mode",
+      ...["epoch", "executionId", "controlRevision"].filter((k) =>
+        Object.hasOwn(v ?? {}, k),
+      ),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(o.epoch === undefined ? {} : { epoch: decodeId(o.epoch) }),
+      runId: decodeId(o.runId),
+      mode: oneOf(o.mode, PAUSE_MODES),
+      ...(o.executionId === undefined
+        ? {}
+        : { executionId: decodeId(o.executionId) }),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+    };
+  }
+  if (kind === "workflow-breakpoints") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "runId",
+      "breakpoints",
+      ...["epoch", "controlRevision"].filter((k) => Object.hasOwn(v ?? {}, k)),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(o.epoch === undefined ? {} : { epoch: decodeId(o.epoch) }),
+      runId: decodeId(o.runId),
+      breakpoints: list(o.breakpoints, EPIC_MAX_WAVES, decodeMilestoneId),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+    };
+  }
+  if (kind === "workflow-amend-decision") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "runId",
+      "draftDigest",
+      "decision",
+      ...["epoch", "controlRevision", "note"].filter((k) =>
+        Object.hasOwn(v ?? {}, k),
+      ),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(o.epoch === undefined ? {} : { epoch: decodeId(o.epoch) }),
+      runId: decodeId(o.runId),
+      draftDigest: decodeHash(o.draftDigest),
+      decision: oneOf(o.decision, AMENDMENT_DECISIONS),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+      ...(o.note === undefined ? {} : { note: text(o.note, 2048) }),
     };
   }
   if (kind === "restore-model" || kind === "workflow-cancel") {
@@ -1445,7 +1654,13 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
               ? ["expected", "choice"]
               : []),
           ]
-        : ["kind", "commandId", "epoch", "runId"],
+        : [
+            "kind",
+            "commandId",
+            "epoch",
+            "runId",
+            ...(Object.hasOwn(v ?? {}, "executionId") ? ["executionId"] : []),
+          ],
     );
     if (
       (o.expected !== undefined || o.choice !== undefined) &&
@@ -1469,7 +1684,14 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
               }
             : {}),
         }
-      : { kind, ...base, runId: decodeId(o.runId) };
+      : {
+          kind,
+          ...base,
+          runId: decodeId(o.runId),
+          ...(o.executionId === undefined
+            ? {}
+            : { executionId: decodeId(o.executionId) }),
+        };
   }
   if (kind === "cadence-exit") {
     const o = closed(v, [
@@ -2286,6 +2508,30 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       turn: nullable(o.turn, decodeChatTurn),
     };
   }
+  if (k === "workflow-wave") {
+    const o = closed(v, ["kind", "runId", "wave"]);
+    return {
+      kind: k,
+      runId: decodeId(o.runId),
+      wave: decodeWorkflowWaveView(o.wave),
+    };
+  }
+  if (k === "workflow-revisions") {
+    const o = closed(v, ["kind", "runId", "revisions"]);
+    return {
+      kind: k,
+      runId: decodeId(o.runId),
+      revisions: decodeWorkflowRevisionsView(o.revisions),
+    };
+  }
+  if (k === "workflow-amendment") {
+    const o = closed(v, ["kind", "runId", "amendment"]);
+    return {
+      kind: k,
+      runId: decodeId(o.runId),
+      amendment: decodeWorkflowAmendmentView(o.amendment, decodeWorkflowCheck),
+    };
+  }
   if (k === "cadence-conversation") {
     const o = closed(v, ["kind", "state"]);
     return { kind: k, state: decodeCadenceConversation(o.state) };
@@ -2352,11 +2598,19 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
   // A complete finite reply fits the existing page ceiling. No arbitrary file body.
   const kind = Object.getOwnPropertyDescriptor(v ?? {}, "kind")?.value;
   if (kind === "workflow") {
-    const o = closed(v, ["kind", "commandId", "response"]);
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "response",
+      ...(Object.hasOwn(v ?? {}, "receipt") ? ["receipt"] : []),
+    ]);
     return {
       kind,
       commandId: nullable(o.commandId, decodeId),
       response: decodeWorkflowResponse(o.response),
+      ...(o.receipt === undefined
+        ? {}
+        : { receipt: decodeCommandReceipt(o.receipt) }),
     };
   }
 

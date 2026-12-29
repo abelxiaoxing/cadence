@@ -4,6 +4,7 @@
 import { useState } from "react";
 import {
   FiAlertTriangle,
+  FiPauseCircle,
   FiPlay,
   FiRefreshCw,
   FiRotateCcw,
@@ -43,16 +44,19 @@ export function CircuitBreakerPanel({
   onChanged,
 }: CircuitBreakerPanelProps) {
   const { t, tx } = useT();
+  const pause = run.epic?.activePause ?? null;
   const breaker = run.epic?.activeBreaker ?? null;
+  const active = breaker ?? pause;
+  const hasPendingDraft = Boolean(run.epic?.pendingDraft);
   const paused = run.status === "paused";
   const [pending, setPending] = useState<CircuitBreakerDecision | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  if (!breaker && !paused) return null;
+  if (!active && !paused) return null;
 
-  if (!breaker) {
+  if (!active) {
     return (
       <section className="epic-breaker" aria-label={t("Circuit breaker")}>
         <header className="epic-breaker-head">
@@ -64,9 +68,12 @@ export function CircuitBreakerPanel({
     );
   }
 
+  const pauseKind = pause?.kind ?? "breaker";
+  const isIntentionalPause =
+    pauseKind === "user-pause" || pauseKind === "breakpoint";
   const disabled = busy || (canAct ? !canAct(run) : false);
-  const completedWaves = breaker.completedWaves.length
-    ? breaker.completedWaves
+  const completedWaves = active.completedWaves.length
+    ? active.completedWaves
         .map((idx) => t("Wave {index}", { index: idx + 1 }))
         .join(", ")
     : t("None");
@@ -78,7 +85,7 @@ export function CircuitBreakerPanel({
     const code = await resumeWorkflow(
       client,
       run,
-      { breakerId: breaker.id, decision: pending, note },
+      { breakerId: active.id, decision: pending, note },
       canAct,
     );
     setBusy(false);
@@ -92,31 +99,45 @@ export function CircuitBreakerPanel({
   };
 
   return (
-    <section className="epic-breaker" aria-label={t("Circuit breaker")}>
+    <section
+      className={`epic-breaker${isIntentionalPause ? " epic-pause-neutral" : ""}`}
+      data-pause-kind={pauseKind}
+      aria-label={
+        isIntentionalPause ? t("Paused workflow") : t("Circuit breaker")
+      }
+    >
       <header className="epic-breaker-head">
-        <FiAlertTriangle aria-hidden="true" />
+        {isIntentionalPause ? (
+          <FiPauseCircle aria-hidden="true" />
+        ) : (
+          <FiAlertTriangle aria-hidden="true" />
+        )}
         <strong>
-          {t("Circuit breaker paused Wave {index}", {
-            index: breaker.waveIndex + 1,
-          })}
+          {isIntentionalPause
+            ? t("Paused before Wave {index}", {
+                index: active.waveIndex + 1,
+              })
+            : t("Circuit breaker paused Wave {index}", {
+                index: active.waveIndex + 1,
+              })}
         </strong>
-        <span className="epic-breaker-reason">{tx(breaker.reason)}</span>
-        {breaker.taskId && (
+        <span className="epic-breaker-reason">{tx(active.reason)}</span>
+        {active.taskId && (
           <code className="epic-meta">
-            {t("Task {id}", { id: breaker.taskId })}
+            {t("Task {id}", { id: active.taskId })}
           </code>
         )}
       </header>
-      <p className="epic-breaker-summary">{breaker.summary}</p>
+      <p className="epic-breaker-summary">{active.summary}</p>
       <dl className="epic-breaker-facts">
         <dt>{t("Completed waves preserved")}</dt>
         <dd>{completedWaves}</dd>
-        {breaker.evidence.length > 0 && (
+        {active.evidence.length > 0 && (
           <>
             <dt>{t("Evidence")}</dt>
             <dd>
               <ul className="epic-breaker-evidence">
-                {breaker.evidence.map((item) => (
+                {active.evidence.map((item) => (
                   <li key={item}>
                     <code>{item}</code>
                   </li>
@@ -126,14 +147,21 @@ export function CircuitBreakerPanel({
           </>
         )}
       </dl>
+      {hasPendingDraft && (
+        <p className="epic-meta">
+          {t(
+            "Confirm or dismiss the pending plan amendment above before resuming.",
+          )}
+        </p>
+      )}
       {client && !pending && (
         <div className="epic-breaker-actions">
-          {breaker.options.map((decision) => (
+          {active.options.map((decision) => (
             <button
               key={decision}
               type="button"
               className={decision === "abort" ? "danger" : "ghost"}
-              disabled={disabled}
+              disabled={disabled || (hasPendingDraft && decision !== "abort")}
               data-breaker-decision={decision}
               onClick={() => {
                 setError("");
@@ -151,7 +179,7 @@ export function CircuitBreakerPanel({
           <p>
             {t("Confirm {action} for Wave {index}?", {
               action: t(DECISION_LABEL[pending]),
-              index: breaker.waveIndex + 1,
+              index: active.waveIndex + 1,
             })}
           </p>
           <input

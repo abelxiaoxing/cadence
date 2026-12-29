@@ -14,6 +14,8 @@ import { useT } from "../../../i18n/locale";
 import type { FileMenuTarget } from "./file-menu";
 import { InlineNameForm } from "./InlineNameForm";
 
+const preloadFilePreview = () => LazyFilePreviewLayer.preload().catch(() => {});
+
 export function FileDirectoryList({
   listing,
   visibleEntries,
@@ -96,16 +98,8 @@ export function FileDirectoryList({
               className="file-main"
               aria-current={selected === entry.path ? "true" : undefined}
               title={entry.path}
-              onMouseEnter={
-                entry.directory
-                  ? undefined
-                  : () => void LazyFilePreviewLayer.preload()
-              }
-              onFocus={
-                entry.directory
-                  ? undefined
-                  : () => void LazyFilePreviewLayer.preload()
-              }
+              onMouseEnter={entry.directory ? undefined : preloadFilePreview}
+              onFocus={entry.directory ? undefined : preloadFilePreview}
               onClick={() => {
                 if (entry.directory) onNavigate(entry.path);
                 else onOpenFile(entry.path);

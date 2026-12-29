@@ -1,6 +1,7 @@
 /** Language-neutral acceptance: files and process observations, never model verdicts. */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, resolve, sep } from "node:path";
+import { withinWorkspace } from "../workspace.ts";
 import { canonicalJson } from "./contracts/core.ts";
 import {
   deliveryOutcomes,
@@ -220,13 +221,10 @@ export function runnerInputs(
     }
     const dir = join(cwd, root),
       base = realpathSync(dir),
-      target = realpathSync(file),
-      inside = relative(base, target);
+      target = realpathSync(file);
     if (
       (base !== dir && !confirmed.includes(root)) ||
-      !inside ||
-      inside.startsWith("..") ||
-      isAbsolute(inside) ||
+      !withinWorkspace(base, target) ||
       !lstatSync(target).isFile()
     )
       throw new AcceptanceInputError("Invalid installed runner entry: " + path);

@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerActivity } from "../src/activity.ts";
-import { ACTIVITY_RENEW_MS } from "../src/service/activity-files.ts";
+import {
+  ACTIVITY_RENEW_MS,
+  type NativeActivity,
+} from "../src/service/activity-files.ts";
+import { ContractError } from "../src/service/contracts/core.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -16,12 +21,16 @@ function fixture(mode = "tui") {
   const pi = {
     on: (event: string, handler: any) => handlers.set(event, handler),
   };
-  const reports: any[] = [];
+  const reports: NativeActivity[] = [];
   const store = {
     scope: "f".repeat(64),
-    publish: vi.fn((record) => {
+    publish: vi.fn((record: NativeActivity, _previous?: unknown) => {
       reports.push(structuredClone(record));
-      return { identity: "saved" };
+      return {
+        identity: `saved-${reports.length}`,
+        bytes: Buffer.alloc(0),
+        stamp: "test",
+      };
     }),
     withdraw: vi.fn(),
     retireDead: vi.fn(),
@@ -38,13 +47,18 @@ function fixture(mode = "tui") {
       getLeafId: () => "abcdef12",
     },
   };
-  registerActivity(pi as any, {
-    store: create as any,
-    canonical: (cwd) => cwd,
+  const canonical = vi.fn(
+    (cwd: string, _signal: AbortSignal): string | Promise<string> => cwd,
+  );
+  // The fake emitter only implements the registration surface used by Pi hooks.
+  const api = pi as unknown as Parameters<typeof registerActivity>[0];
+  const handle = registerActivity(api, {
+    store: create,
+    canonical,
   });
   const emit = (event: string, context = ctx) =>
     handlers.get(event)?.({}, context);
-  return { emit, store, reports, create, ctx, handlers };
+  return { emit, store, reports, create, ctx, handlers, canonical, handle };
 }
 it("idle startup, mode entry and tree navigation create no files or renewal timers; panel-off does not disable real reports", () => {
   vi.stubEnv("CADENCE_AGENT_PANEL", "off");
@@ -144,9 +158,12 @@ it("publication/withdraw failures never escape or schedule an idle retry", () =>
   expect(() => {
     f.emit("agent_start");
     vi.advanceTimersByTime(0);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
     f.emit("agent_settled");
   }).not.toThrow();
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS * 2);
+  expect(f.store.publish).toHaveBeenCalledTimes(1);
+  expect(f.store.withdraw).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
   f.emit("agent_start");
   vi.advanceTimersByTime(0);
@@ -154,6 +171,124 @@ it("publication/withdraw failures never escape or schedule an idle retry", () =>
     throw new Error("unsafe replacement");
   });
   expect(() => f.emit("agent_settled")).not.toThrow();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("retries incomplete initialization only on the active renewal clock", async () => {
+  const f = fixture();
+  const startedAt = Date.now();
+  f.create.mockImplementationOnce(() => {
+    throw new Error("state unavailable");
+  });
+  f.canonical.mockImplementationOnce(async () => {
+    throw new Error("workspace busy");
+  });
+  f.store.retireDead.mockImplementationOnce(() => {
+    throw new Error("scan unavailable");
+  });
+  f.emit("agent_start");
+  await vi.advanceTimersByTimeAsync(0);
+  for (const title of ["one", "two", "latest"]) {
+    f.emit("agent_start");
+    f.handle.notifyTitle(f.ctx.sessionManager.getSessionId(), title);
+    await vi.advanceTimersByTimeAsync(ACTIVITY_RENEW_MS - 1);
+    expect(f.store.publish).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(f.reports).toEqual([
+    expect.objectContaining({
+      startedAt,
+      renewedAt: startedAt + ACTIVITY_RENEW_MS * 3,
+      title: "latest",
+      cwd: f.ctx.cwd,
+    }),
+  ]);
+  f.emit("session_shutdown");
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("failed first writes and renewals preserve the turn and last acknowledged snapshot", () => {
+  const f = fixture();
+  const failed: NativeActivity[] = [];
+  const fail = (record: NativeActivity) => {
+    failed.push(structuredClone(record));
+    throw new Error("transient write failure");
+  };
+  f.store.publish.mockImplementationOnce(fail);
+  f.emit("agent_start");
+  vi.advanceTimersByTime(0);
+  f.emit("agent_start");
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS);
+  expect(f.reports[0]).toEqual({ ...failed[0], renewedAt: Date.now() });
+  expect(f.store.publish.mock.calls[1][1]).toBeUndefined();
+  const saved = f.store.publish.mock.results[1].value;
+  f.store.publish.mockImplementationOnce(fail);
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS);
+  f.ctx.sessionManager.getLeafId = () => "changed";
+  const id = f.ctx.sessionManager.getSessionId();
+  f.handle.notifyTitle(id, "first");
+  f.handle.notifyTitle(id, "second");
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS - 1);
+  expect(f.store.publish).toHaveBeenCalledTimes(3);
+  vi.advanceTimersByTime(1);
+  expect(f.store.publish.mock.calls[3][1]).toBe(saved);
+  expect(f.reports[1]).toEqual({
+    ...f.reports[0],
+    leaf: "changed",
+    title: "second",
+    renewedAt: Date.now(),
+  });
+  f.handle.notifyTitle(id, "healthy");
+  vi.advanceTimersByTime(0);
+  expect(f.reports[2].title).toBe("healthy");
+  f.emit("agent_settled");
+  expect(f.store.withdraw).toHaveBeenCalledWith(
+    f.reports[0].instance,
+    f.store.publish.mock.results[4].value,
+  );
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("a lost snapshot fences the uncertain report and gives the next turn a fresh path", () => {
+  const f = fixture();
+  f.emit("agent_start");
+  vi.advanceTimersByTime(0);
+  f.store.publish.mockImplementationOnce(() => {
+    throw new ContractError("conflict");
+  });
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS);
+  f.emit("agent_start");
+  f.handle.notifyTitle(f.ctx.sessionManager.getSessionId(), "late");
+  vi.advanceTimersByTime(ACTIVITY_RENEW_MS * 3);
+  expect(f.store.publish).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+  f.emit("agent_settled");
+  expect(f.store.withdraw).not.toHaveBeenCalled();
+  f.emit("agent_start");
+  vi.advanceTimersByTime(0);
+  expect(f.reports[1].instance).not.toBe(f.reports[0].instance);
+  expect(f.reports[1].activity).not.toBe(f.reports[0].activity);
+  f.emit("agent_settled");
+  expect(f.store.withdraw).toHaveBeenCalledTimes(1);
+});
+it("a late failed resolution cannot reschedule over its replacement", async () => {
+  const f = fixture();
+  f.canonical.mockImplementationOnce(async (_cwd, signal) => {
+    await once(signal, "abort");
+    throw new Error("aborted");
+  });
+  f.emit("agent_start");
+  await vi.advanceTimersByTimeAsync(0);
+  f.handle.notifyTitle(f.ctx.sessionManager.getSessionId(), "old");
+  await vi.advanceTimersByTimeAsync(ACTIVITY_RENEW_MS * 2);
+  expect(f.canonical).toHaveBeenCalledTimes(1);
+  const next = fixture().ctx;
+  f.emit("agent_start", next);
+  expect(f.canonical.mock.calls[0][1].aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(ACTIVITY_RENEW_MS);
+  expect(f.reports.map((r) => r.sessionId)).toEqual([
+    next.sessionManager.getSessionId(),
+    next.sessionManager.getSessionId(),
+  ]);
+  f.emit("session_shutdown", next);
   expect(vi.getTimerCount()).toBe(0);
 });
 it("late async cwd resolution cannot publish after settlement or move into a resumed context", async () => {

@@ -36,6 +36,8 @@ Treat non-zero exits and invalid result shapes as failed research.
 
 The CLI selects the project `.pi/cadence/.env` as a whole file when present, otherwise `~/.pi/agent/cadence/.env`.
 `GROK_API_URL` and `GROK_API_KEY` are required.
+Both provider URLs must be HTTP(S) bases without credentials, query or fragment.
+Blank extraction results trigger the same fallback as an unavailable extract.
 Cadence shows the selected configuration path and missing fields on every extension load in TUI/RPC, without network verification.
 If configuration is missing, direct the user to edit that local file (prefer the user file when no project file exists); never ask them to paste a key in chat.
 The CLI does not read shell API variables.

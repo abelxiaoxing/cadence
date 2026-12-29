@@ -43,6 +43,7 @@ import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   CONFLICT_BYTES,
+  dispatchSignal,
   type GitCommand,
   type Landed,
   type Live,
@@ -131,7 +132,7 @@ export class WorkflowMerge {
       lane,
       live.run.id,
       live.landing.ticket,
-      live.abort.signal,
+      dispatchSignal(live),
       { live, proposal },
     );
     if ("carried" in entered) return entered.carried;

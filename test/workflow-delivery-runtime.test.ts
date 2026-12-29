@@ -377,6 +377,7 @@ function fixture(
   store.assertRunning = () => {
     if (live.abort.signal.aborted) throw new Error("canceled");
   };
+  store.current = () => owner.lease.assert();
   store.save = () => {
     expect(decodeDeliveryObservation(d)).toEqual(d);
   };
@@ -798,6 +799,59 @@ it("a zero-change delivery whose branch moved stands on the frontier without a r
     after: frontier,
   });
   expect(f.d.cleanup.status).toBe("removed");
+});
+
+it("does not fall back to branch delivery when a joint attempt and its restoration both fail", async () => {
+  const first = fixture("code-only");
+  const second = fixture("code-only", { queue: first.engine.merge.queue });
+  const { live, engine, d, root } = first;
+  await engine.runner.gitStep(live, root, "worktree-integration", (git) =>
+    live.delivery!.create(git),
+  );
+  const own = d.binding.target.head;
+  d.candidate = own;
+  d.acceptance = {
+    candidate: own,
+    tree: "a".repeat(40),
+    planDigest: live.proposal!.digest,
+    contextDigest: "a".repeat(64),
+    checks: ["c1"],
+    review: "r1",
+  };
+  live.verification.accepted = {
+    candidate: own,
+    base: own,
+    record: d.acceptance,
+  };
+  const cleanup = vi
+    .spyOn(engine.store, "cleanAddedResidue")
+    .mockRejectedValueOnce(new Error("residue still present"));
+  const attempt = vi
+    .spyOn(engine.lander as any, "takeAlong")
+    .mockRejectedValueOnce(new Error("group formation failed"));
+  try {
+    const joint = (engine.lander as any).tryJointLanding(
+      live,
+      d.worktreeRoot,
+      live.proposal,
+      [{ live: second.live, proposal: second.live.proposal }],
+      live.delivery,
+    );
+    await expect(joint).rejects.toMatchObject({
+      outcome: "unknown",
+      message: expect.stringMatching(
+        /restore.*residue still present.*group formation failed/s,
+      ),
+    });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(d.cleanup.status).toBe("retained");
+    expect(d.acceptance).toBeNull();
+    expect(live.verification.accepted).toBeUndefined();
+    expect(seam.refs.get(BRANCH)).toBe(first.base);
+  } finally {
+    cleanup.mockRestore();
+    attempt.mockRestore();
+  }
 });
 
 it("a zero-change follower is taken along without a cherry-pick, and nothing of it is left to commit", async () => {

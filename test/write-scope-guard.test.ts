@@ -6,7 +6,7 @@ import type { OwnerFeedback } from "../src/route-session.ts";
 import {
   buildGoalContract,
   EPIC_SCHEMA,
-  type EpicLedger,
+  type EpicLedgerV1,
 } from "../src/service/contracts/epic.ts";
 import type { WorkflowTask } from "../src/service/contracts/workflow.ts";
 import {
@@ -36,7 +36,7 @@ function makeEpicLedger(
   runId: string,
   baseCommit: string,
   maxScopeViolations = 2,
-): EpicLedger {
+): EpicLedgerV1 {
   const contract = buildGoalContract({
     goal: "Deliver modular 3-stage wave",
     spec: "# Milestones\n- M1: Build feature A and B with shared wiring\n# Non-Goals\n- Do not touch CI\n",
@@ -366,7 +366,9 @@ describe("Scenario 4: real Git worktrees, programmatic write-scope guard, and 3-
     expect(esc.violationCount).toBe(3);
     expect(esc.limit).toBe(2);
     expect(attempts).toBe(3);
-    expect(d2.live.epic.waves[0].tasks[0].scopeViolations).toBe(3);
+    expect(
+      (d2.live.epic as EpicLedgerV1).waves[0].tasks[0].scopeViolations,
+    ).toBe(3);
   });
 
   it("enforces strict Phase 0 (serial) -> Phase 1 (parallel disjoint) -> Phase 2 (serial integration) order and skips integration-only checks in child worktrees", async () => {

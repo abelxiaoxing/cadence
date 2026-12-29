@@ -2562,3 +2562,168 @@
   color: var(--red-text);
   font-size: var(--workspace-meta-size);
 }
+.epic-pause-neutral {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
+}
+.epic-amendment {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
+}
+.epic-amendment-elevated {
+  border-color: color-mix(in srgb, var(--red-text) 55%, var(--border-soft));
+  background: color-mix(in srgb, var(--red-text) 6%, var(--bg-elev));
+}
+.epic-amendment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: var(--workspace-control-size);
+}
+.epic-amendment-icon {
+  flex: none;
+  color: var(--accent-text);
+}
+.epic-amendment-elevated .epic-amendment-icon {
+  color: var(--red-text);
+}
+.epic-amendment-rev {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  font-size: var(--workspace-meta-size);
+  font-family: var(--mono);
+  color: var(--text-secondary);
+}
+.epic-amendment-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--red-text) 16%, transparent);
+  color: var(--red-text);
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+}
+.epic-amendment-summary {
+  margin: 0;
+  font-size: var(--workspace-control-size);
+  color: var(--text);
+}
+.epic-amendment-details {
+  display: grid;
+  gap: 8px;
+}
+.epic-amendment-value {
+  display: block;
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
+.epic-amendment-section h5,
+.epic-amendment-risk-box h5 {
+  margin: 0 0 4px;
+  font-size: var(--workspace-meta-size);
+  color: var(--text-secondary);
+}
+.epic-amendment-list {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font-size: var(--workspace-meta-size);
+}
+.epic-amendment-op {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  list-style: none;
+  margin-left: -16px;
+}
+.epic-amendment-op-tag {
+  font-family: var(--mono);
+  font-weight: 700;
+  width: 14px;
+  text-align: center;
+}
+.epic-amendment-op.op-insert .epic-amendment-op-tag {
+  color: var(--agent-success);
+}
+.epic-amendment-op.op-remove .epic-amendment-op-tag {
+  color: var(--red-text);
+}
+.epic-amendment-op.op-update .epic-amendment-op-tag,
+.epic-amendment-op.op-move .epic-amendment-op-tag {
+  color: var(--accent-text);
+}
+.epic-amendment-danger-box {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--red-text) 40%, transparent);
+  background: color-mix(in srgb, var(--red-text) 7%, var(--bg));
+}
+.epic-amendment-check,
+.epic-amendment-cmd-rm,
+.epic-amendment-permission-line {
+  color: var(--red-text);
+  font-size: var(--workspace-meta-size);
+  margin: 0;
+}
+.epic-amendment-seal-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--agent-warning) 10%, var(--bg));
+  font-size: var(--workspace-meta-size);
+  color: var(--text);
+}
+.epic-amendment-risk-box {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--red-text) 35%, transparent);
+  background: color-mix(in srgb, var(--red-text) 5%, var(--bg));
+  color: var(--red-text);
+}
+.epic-amendment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.epic-wave-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.epic-rev-pill,
+.epic-pause-btn,
+.epic-breakpoint-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: var(--workspace-meta-size);
+}
+.epic-pause-btn.active,
+.epic-breakpoint-btn.active {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.epic-revisions-panel {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg);
+}

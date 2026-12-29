@@ -162,6 +162,7 @@ it("coordinators expose readonly observation tools and their owner bridge withou
     "cadence_design",
     "cadence_research",
     "cadence_deliver",
+    "cadence_amend_epic",
     "cadence_status",
     "cadence_step",
   ]);
@@ -190,6 +191,7 @@ it("coordinators expose readonly observation tools and their owner bridge withou
     "cadence_design",
     "cadence_research",
     "cadence_deliver",
+    "cadence_amend_epic",
     "cadence_status",
     "cadence_step",
   ]);

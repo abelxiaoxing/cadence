@@ -22,7 +22,7 @@
       "upstreamPath": "packages/pi-subagents/src/ui/labeled-rule.ts",
       "upstreamSha256": "13666f8b9a30292afdfd8a5a732e075d027432ff7ec882dc05a6b35a850a2151",
       "localPaths": ["src/agent-browser/labeled-rule.ts"],
-      "changes": "Relative imports/formatting only; preserve upstream label fitting."
+      "changes": "Preserve upstream label fitting where the frame fits; render a plain rule within the available columns on extremely narrow terminals."
     }
   ],
   "integration": "Cadence supplies readonly roster/transcript snapshots on the existing subagent bus. No upstream manager, executor, persisted-run reader, settings or commands are shipped."

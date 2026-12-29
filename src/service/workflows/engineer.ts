@@ -9,7 +9,7 @@ import { AttemptFailure, ConflictRepair } from "../workflow-controller.ts";
 import { implementationReport } from "../workflow-report.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import type { Live } from "./types.ts";
+import { isDispatchAborted, type Live } from "./types.ts";
 
 export const MAX_WARM_FEEDBACK_ROUNDS = 4;
 export const MAX_SPEC_AMENDMENT_ROUNDS = 4;
@@ -84,7 +84,7 @@ export class EngineerSession {
             error instanceof AcceptanceInputError
           ) ||
           error instanceof ConflictRepair ||
-          live.abort.signal.aborted
+          isDispatchAborted(live)
         ) {
           failure = { error };
           return null;

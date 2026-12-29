@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   loadConfig,
   selectConfigPath,
+  validApiBase,
 } from "../skills/_shared/load-config.mjs";
 
 export const STARTUP_CARD_KEY = "cadence-configuration";
@@ -13,15 +14,6 @@ export const CONFIG_MISSING =
 // models, parser errors or credentials from the configuration file.
 function displayPath(value: string): string {
   return JSON.stringify(value).slice(1, -1);
-}
-
-function validUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
 }
 
 export function startupCardLines(options: {
@@ -38,7 +30,7 @@ export function startupCardLines(options: {
   try {
     selectedPath = selectConfigPath(options);
     const { values } = loadConfig({ ...options, allowMissing: true });
-    const context7UrlValid = validUrl(
+    const context7UrlValid = validApiBase(
       values.CONTEXT7_API_URL || "https://context7.com/api/v2",
     );
     const context7 = !context7UrlValid
@@ -49,23 +41,22 @@ export function startupCardLines(options: {
     const missing = ["GROK_API_URL", "GROK_API_KEY"].filter(
       (name) => !values[name],
     );
-    const grokUrlValid = !missing.length && validUrl(values.GROK_API_URL);
+    const grokUrlValid = !missing.length && validApiBase(values.GROK_API_URL);
     const grok = missing.length
       ? `待配置 ${missing.join("、")}`
       : !grokUrlValid
         ? "GROK_API_URL 格式无效"
         : "已配置";
-    const tavilyUrlValid = validUrl(
+    const tavilyUrlValid = validApiBase(
       values.TAVILY_API_URL || "https://api.tavily.com",
     );
-    const tavily =
-      values.TAVILY_ENABLED === "false"
+    const tavily = !tavilyUrlValid
+      ? "TAVILY_API_URL 格式无效"
+      : values.TAVILY_ENABLED === "false"
         ? "已关闭"
         : !values.TAVILY_API_KEY
           ? "未配置（可选）"
-          : !tavilyUrlValid
-            ? "TAVILY_API_URL 格式无效"
-            : "已配置";
+          : "已配置";
     lines.push(`Context7：${context7}｜Grok：${grok}｜Tavily：${tavily}`);
   } catch {
     lines.push("研究配置无法读取或解析：请检查配置文件；未回退到其他配置。");

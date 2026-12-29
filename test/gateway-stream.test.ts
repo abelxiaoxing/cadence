@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { ActivityDiscoveryReader } from "../src/service/activity-discovery.ts";
+import type { NativeActivity } from "../src/service/activity-files.ts";
 import type { ActivityDiscovery } from "../src/service/contracts/activity.ts";
 import {
   decodeGatewaySocketInput,
   GatewayStreamHub,
 } from "../src/service/gateway-stream.ts";
+import { selfMark } from "../src/service/liveness.ts";
 import { WorkbenchStreamHub } from "../src/service/workbench-stream.ts";
 import { decodeSocketOutput } from "../src/service-wire.ts";
 
@@ -246,6 +248,77 @@ describe("GatewayStreamHub & ActivityDiscoveryReader.refresh()", () => {
     expect(second.completeness).toBe("partial");
     expect(second.projects[0]?.activities[0]?.freshness).toBe("unknown");
     realReader.close();
+  });
+
+  it("broadcasts real activity changes, not reversed native project and member completion order", async () => {
+    vi.useFakeTimers();
+    const repo = mkdtempSync(join(tmpdir(), "cadence-gw-repo-"));
+    const state = mkdtempSync(join(tmpdir(), "cadence-gw-state-"));
+    dirs.push(repo, state);
+    const epoch = randomUUID();
+    const records: NativeActivity[] = ["a", "b", "a"].map((name, i) => ({
+      schema: "cadence-pi-activity/1",
+      instance: randomUUID(),
+      activity: randomUUID(),
+      sessionId: randomUUID(),
+      scope: "f".repeat(64),
+      sessionScope: "e".repeat(64),
+      process: selfMark(),
+      cwd: join(repo, name, String(i)),
+      leaf: null,
+      startedAt: Date.now(),
+      renewedAt: Date.now(),
+    }));
+    for (const { cwd } of records) mkdirSync(cwd, { recursive: true });
+    let delayed = records[0].cwd;
+    const activity = new ActivityDiscoveryReader({
+      stateHome: state,
+      agentDir: state,
+      epoch,
+      candidates: () => [],
+      readOwner: vi.fn(),
+      secrets: () => [],
+      probe: () => ({ state: "live", reboot: false }),
+      native: () => ({ records, unavailable: 0 }),
+      resolve: async (cwd) => {
+        if (cwd === delayed) await Promise.resolve();
+        return { cwd, root: join(cwd, "..") };
+      },
+    });
+    const hub = new GatewayStreamHub({
+      stateHome: state,
+      agentDir: state,
+      epoch: () => epoch,
+      activity,
+      assertCaller: () => {},
+      assertHealthy: () => {},
+      relays: new Set(),
+      watchDirs: false,
+      idleSweepMs: 4000,
+      activeSweepMs: 4000,
+      staleMs: 30000,
+    });
+    hubs.push(hub);
+    const socket = new FakeSocket();
+    hub.attach(socket as unknown as WebSocket, {} as never);
+    await vi.advanceTimersByTimeAsync(4000);
+    const first = await activity.read();
+    expect(first.projects.map((p) => p.path)).toEqual([
+      join(repo, "a"),
+      join(repo, "b"),
+    ]);
+    expect(first.projects[0].activities.map((a) => a.instance)).toEqual(
+      [records[0].instance, records[2].instance].sort(),
+    );
+    delayed = records[2].cwd;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(socket.sent.filter((s) => s.includes("gateway-dirty"))).toEqual([]);
+    records[0].leaf = "changed";
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(socket.sent.filter((s) => s.includes("gateway-dirty"))).toHaveLength(
+      1,
+    );
+    activity.close();
   });
 
   it("supports workflow-transcript dirty topic with runId/stepId and 150ms coalescing", () => {

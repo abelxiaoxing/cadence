@@ -18,7 +18,9 @@ import type {
 } from "../src/service/contracts/domain.ts";
 import {
   buildGoalContract,
+  type EpicLedgerV1,
   epicCheckpointRef,
+  isEpicLedgerV2,
 } from "../src/service/contracts/epic.ts";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
@@ -50,6 +52,17 @@ const GIT_IDENTITY = [
   "-c",
   "core.hooksPath=/dev/null",
 ];
+
+function readV1Ledger(
+  store: Parameters<typeof readEpicLedger>[0],
+  runId: string,
+): EpicLedgerV1 {
+  const ledger = readEpicLedger(store, runId);
+  if (!ledger || isEpicLedgerV2(ledger)) {
+    throw new Error(`Expected cadence-epic/1 ledger for ${runId}`);
+  }
+  return ledger;
+}
 
 const OK_RESULT = {
   outcome: "completed" as const,
@@ -546,7 +559,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       expect(recoveredRun.phase).toBe("finished");
       expect(recoveredRun.mergedCommit).toBe(repo.wave0Commit);
 
-      const recoveredLedger = readEpicLedger(restarted.workflows.store, runId)!;
+      const recoveredLedger = readV1Ledger(restarted.workflows.store, runId);
       expect(recoveredLedger.status).toBe("blocked");
       expect(recoveredLedger.currentWave).toBe(1);
       expect(recoveredLedger.waves[0].status).toBe("done");
@@ -630,7 +643,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
         restarted.workflows.command(randomUUID(), restarted.epoch, resume),
       ).toThrow("model unavailable");
       expect(
-        readEpicLedger(restarted.workflows.store, runId)?.activeBreaker?.id,
+        readV1Ledger(restarted.workflows.store, runId).activeBreaker?.id,
       ).toBe(resume.breakerId);
       restarted.setUnavailable("");
       restarted.workflows.command(randomUUID(), restarted.epoch, resume);
@@ -648,7 +661,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       await restarted.workflows.join(runId);
 
       expect(executedWaves).toEqual([1]);
-      const completedLedger = readEpicLedger(restarted.workflows.store, runId)!;
+      const completedLedger = readV1Ledger(restarted.workflows.store, runId);
       expect(completedLedger.status).toBe("completed");
       const wave1Commit = completedLedger.waves[1].checkpointCommit!;
       const wave1Ref = completedLedger.waves[1].checkpointRef!;
@@ -671,7 +684,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       expect(repo.git("rev-parse", wave0Ref)).toBe(repo.wave0Commit);
       expect(() => repo.git("rev-parse", "--verify", wave1Ref)).toThrow();
 
-      const rolledLedger = readEpicLedger(restarted.workflows.store, runId)!;
+      const rolledLedger = readV1Ledger(restarted.workflows.store, runId);
       expect(rolledLedger.currentWave).toBe(1);
       expect(rolledLedger.waves[0].status).toBe("done");
       expect(rolledLedger.waves[0].checkpointCommit).toBe(repo.wave0Commit);
@@ -693,7 +706,7 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
       await restarted.workflows.join(runId);
 
       expect(executedWaves).toEqual([1, 1]); // Wave 1 ran twice (post-crash + post-rollback); Wave 0 NEVER ran
-      const reCompleted = readEpicLedger(restarted.workflows.store, runId)!;
+      const reCompleted = readV1Ledger(restarted.workflows.store, runId);
       expect(reCompleted.status).toBe("completed");
       expect(reCompleted.activeBreaker).toBeNull();
       expect(reCompleted.waves[1].status).toBe("done");
@@ -798,6 +811,55 @@ describe("Epic crash recovery, orphan wave worktree self-heal, and per-wave roll
     expect(readFileSync(join(retainedWt, "partial-work.ts"), "utf8")).toBe(
       "export const wip = 1;\n",
     );
+  });
+
+  it("refuses a legacy merged wave whose second parent would disappear on rollback", async () => {
+    const repo = initGitRepo();
+    const owner = createWorkflows(repo.coordination, repo.root, 31484);
+    try {
+      repo.git("switch", "-c", "sibling");
+      writeFileSync(join(repo.root, "sibling.txt"), "sibling work\n");
+      repo.git("add", "sibling.txt");
+      repo.git("commit", "-qm", "sibling delivery");
+      repo.git("switch", "main");
+      repo.git("merge", "--no-ff", "-qm", "merged wave", "sibling");
+      const merge = repo.git("rev-parse", "HEAD");
+      const runId = randomUUID();
+      const targetBranch = "refs/heads/main";
+      const ledger = createInitialEpicLedger({
+        runId,
+        contract: buildGoalContract({
+          goal: "Keep sibling work",
+          spec: "## Milestones\n- [m1] W0 — ok\n- [m2] W1 — ok",
+          delivery: "local-merge",
+          targetBranch,
+        }),
+        targetBranch,
+        baseCommit: repo.baseCommit,
+      });
+      for (const wave of ledger.waves) {
+        const commit = wave.index === 0 ? repo.wave0Commit : merge;
+        wave.status = wave.index === 0 ? "done" : "merged";
+        wave.checkpointCommit = commit;
+        wave.checkpointRef = await pinWaveCheckpoint(
+          repo.root,
+          ledger.epicId,
+          wave.index,
+          commit,
+        );
+      }
+      saveEpicLedger(owner.workflows.store, ledger);
+      await expect(
+        rollbackWave(owner.workflows.store, runId, 0),
+      ).rejects.toThrow("conflict");
+      expect(repo.git("rev-parse", targetBranch)).toBe(merge);
+      expect(repo.git("rev-parse", ledger.waves[1].checkpointRef!)).toBe(merge);
+      expect(readFileSync(join(repo.root, "sibling.txt"), "utf8")).toBe(
+        "sibling work\n",
+      );
+    } finally {
+      owner.lease.release();
+    }
   });
 
   it("refuses orphan cleanup on live owners or tampered checkpoint refs, and refuses rollback on dirty checkout or tampered checkpoint", async () => {

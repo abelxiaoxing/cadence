@@ -259,6 +259,18 @@ export class MaintenanceRecord {
     if (current) this.store.files.replace(this.path, current, bytes);
     else this.store.files.create(this.path, bytes);
   }
+  /** Publish before spawning so a fast child can report its own result. A
+   * refused launch or a malformed definition must not leave a running job. */
+  launch(s: AutostartSystem, job: MaintenanceJob, confirmedWork: string): void {
+    this.write(job);
+    let launched = false;
+    try {
+      launched = launchJob(s, job, confirmedWork, this.store);
+      if (!launched) throw new ContractError("unavailable");
+    } finally {
+      if (!launched) this.finish(job.id, "failed", "refused", job.from);
+    }
+  }
   /** Settles only the job it names; a newer request is never overwritten. */
   finish(
     id: string,

@@ -34,13 +34,16 @@ import {
 } from "../workflow-landing.ts";
 import { assertBaseline } from "./acceptance.ts";
 import type { WorkflowCarryOver } from "./carryover.ts";
-
+import { waveLandingWitness } from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   describeError,
+  dispatchSignal,
   gone,
+  isDispatchAborted,
+  isPauseNowAborted,
   LANDING_WAIT,
   type LandingOutcome,
   type LandingSync,
@@ -179,7 +182,9 @@ export class WorkflowLander {
       live.landing.together &&
       first.reason.includes("are still being edited")
     ) {
-      await delay(SETTLE_DEBOUNCE_MS, undefined, { signal: live.abort.signal });
+      await delay(SETTLE_DEBOUNCE_MS, undefined, {
+        signal: dispatchSignal(live),
+      });
       return attempt();
     }
     return first;
@@ -196,15 +201,21 @@ export class WorkflowLander {
     let moved = false;
     if (!live.abort.signal.aborted) {
       try {
-        await this.runner.gitStep(live, cwd, "follow-landing", async (git) => {
-          await git(["checkout", "--detach", carried.commit]);
-        });
+        await this.runner.gitStep(
+          live,
+          cwd,
+          "follow-landing",
+          async (git) => {
+            await git(["checkout", "--detach", carried.commit]);
+          },
+          isPauseNowAborted(live) ? { protectedSettlement: true } : false,
+        );
         moved = true;
       } catch (error) {
         if (
           !(
             error instanceof WorkflowFailure ||
-            (error instanceof ContractError && live.abort.signal.aborted)
+            (error instanceof ContractError && isDispatchAborted(live))
           )
         )
           throw error;
@@ -263,7 +274,7 @@ export class WorkflowLander {
         !view?.acceptance ||
         view.acceptance.candidate !== view.candidate ||
         offer.live.landing.merging ||
-        offer.live.abort.signal.aborted ||
+        isDispatchAborted(offer.live) ||
         !offer.live.routing.acceptance ||
         offer.live.run.deviations?.length ||
         environment(offer.live, offer.proposal.plan) !== mine ||
@@ -335,10 +346,17 @@ export class WorkflowLander {
      * landing that already moved the branch keeps what it recorded: only
      * the worktree goes back, never the landed acceptance record. */
     const leave = async () => {
+      this.store.assertOwnerForSettlement(live);
       if ((await gitHead(cwd)) !== own)
-        await this.runner.gitStep(live, cwd, "own-commit", async (git) => {
-          await git(["checkout", "--force", "--detach", own]);
-        });
+        await this.runner.gitStep(
+          live,
+          cwd,
+          "own-commit",
+          async (git) => {
+            await git(["checkout", "--force", "--detach", own]);
+          },
+          { protectedSettlement: true },
+        );
       await this.store.cleanAddedResidue(live, cwd, baselineResidue);
       // update() clears the record: hold onto the one that stands.
       const settled =
@@ -351,6 +369,8 @@ export class WorkflowLander {
       delivery.view.acceptance = settled;
       this.store.save(live);
     };
+    let result: LandingOutcome | undefined;
+    let failure: { error: unknown } | undefined;
     try {
       for (const offer of offers) {
         const parent = members[members.length - 1].commit;
@@ -371,14 +391,32 @@ export class WorkflowLander {
           members.slice(0, size),
         );
         if (!outcome) continue;
-        if (outcome.kind !== "landed") await leave();
-        return outcome;
+        if (outcome.kind === "landed") return outcome;
+        result = outcome;
+        break;
       }
     } catch (error) {
-      await leave().catch(() => {});
-      throw error;
+      failure = { error };
     }
-    await leave();
+    try {
+      await leave();
+    } catch (cleanup) {
+      // A speculative tip is neither an individual acceptance nor a
+      // recoverable seal. Do not retry, repair, or deliver it on a branch.
+      const detail = this.store.notice(
+        "Grouped landing could not restore its individual worktree. Retained for inspection.",
+        describeError(cleanup),
+        failure ? `Original failure: ${describeError(failure.error)}` : "",
+      );
+      delivery.view.cleanup = { status: "retained", reason: detail };
+      if (delivery.view.integration.status !== "applied") {
+        delivery.view.acceptance = null;
+        live.verification.accepted = undefined;
+      }
+      throw new WorkflowFailure("unknown", detail);
+    }
+    if (failure) throw failure.error;
+    return result;
   }
 
   /** Puts one follower's delivery onto the last commit of the group, in this
@@ -659,7 +697,7 @@ export class WorkflowLander {
     if (
       !delivery ||
       !accepted ||
-      live.abort.signal.aborted ||
+      isDispatchAborted(live) ||
       this.store.o.owner.state !== "idle" ||
       (error instanceof WorkflowFailure && error.outcome !== "failed") ||
       !["pending", "blocked"].includes(delivery.view.integration.status)
@@ -694,9 +732,9 @@ export class WorkflowLander {
     return true;
   }
 
-  /** Looks away for a while; a cancellation ends it at once. */
+  /** Looks away for a while; a cancellation or pause-now ends it at once. */
   pause(live: Live, ms: number): Promise<void> {
-    return delay(ms, undefined, { signal: live.abort.signal });
+    return delay(ms, undefined, { signal: dispatchSignal(live) });
   }
 
   /** One attempt to put the accepted candidate on its target branch. Under
@@ -716,12 +754,16 @@ export class WorkflowLander {
     // checked out: that checkout is held first, in the same order as a start.
     const holder = (await observeTarget(this.store.cwd, target.branch)).holder;
     const permit = holder
-      ? await this.store.o.gate.acquire(holder, live.run.id, live.abort.signal)
+      ? await this.store.o.gate.acquire(
+          holder,
+          live.run.id,
+          dispatchSignal(live),
+        )
       : undefined;
     try {
       return await delivery.resources.mutate(
         target.repository,
-        live.abort.signal,
+        dispatchSignal(live),
         async () => {
           this.store.assertRunning(live);
           const candidate = await delivery.assertAccepted(
@@ -807,11 +849,26 @@ export class WorkflowLander {
           });
           this.store.assertRunning(live);
           const before = delivery.candidateBase();
+          const groupMembers = live.landing.together?.members ?? [];
           this.store.persist(this.store.path(live.run.id, "landing.json"), {
             branch: target.branch,
             before,
             after: candidate,
             worktree: landing.kind === "ref" ? null : landing.worktree,
+            ...waveLandingWitness(
+              live,
+              groupMembers[0]?.commit ?? candidate,
+              candidate,
+            ),
+            ...(groupMembers.length > 1
+              ? {
+                  members: groupMembers.map((m) => ({
+                    runId: m.live.run.id,
+                    commit: m.commit,
+                    parent: m.parent,
+                  })),
+                }
+              : {}),
             status: "intent",
           });
           delivery.view.integration = {
@@ -896,6 +953,40 @@ export class WorkflowLander {
       });
       return "moved";
     }
+    // Persist pre-move participation witness for EVERY grouped follower before
+    // moving the branch so crash recovery can verify each follower's ownCommit
+    // and groupTip independently of leader in-memory state.
+    const memberSummary =
+      members.length > 1
+        ? members.map((m) => ({
+            runId: m.live.run.id,
+            commit: m.commit,
+            parent: m.parent,
+          }))
+        : undefined;
+    for (const member of followers) {
+      try {
+        this.store.persist(
+          this.store.path(member.live.run.id, "landing.json"),
+          {
+            branch: target.branch,
+            before: member.parent,
+            after: member.commit,
+            ownCommit: member.commit,
+            groupTip: candidate,
+            worktree,
+            ...waveLandingWitness(member.live, member.commit, candidate),
+            ...(memberSummary ? { members: memberSummary } : {}),
+            ...(record.backup
+              ? { backup: record.backup, wipPending: true }
+              : {}),
+            status: "intent",
+          },
+        );
+      } catch {
+        /* A storage failure has already quarantined the owner. */
+      }
+    }
     const sync: LandingSync = {
       mode: worktree ? "fast-forward" : "ref",
       worktree,
@@ -943,6 +1034,7 @@ export class WorkflowLander {
           before,
           after: candidate,
           worktree,
+          ...waveLandingWitness(live, live.run.mergedCommit, candidate),
           ...record,
         });
         // What landed for each follower is on its own record before it is
@@ -958,6 +1050,19 @@ export class WorkflowLander {
               sync,
             };
           try {
+            this.store.persist(
+              this.store.path(member.live.run.id, "landing.json"),
+              {
+                branch: target.branch,
+                before: member.parent,
+                after: member.commit,
+                ownCommit: member.commit,
+                groupTip: candidate,
+                worktree,
+                ...waveLandingWitness(member.live, member.commit, candidate),
+                ...record,
+              },
+            );
             this.store.save(member.live);
           } catch {
             /* A storage failure has already quarantined the owner. */
@@ -979,6 +1084,22 @@ export class WorkflowLander {
           worktree,
           status: "abandoned",
         });
+        for (const member of followers) {
+          try {
+            this.store.persist(
+              this.store.path(member.live.run.id, "landing.json"),
+              {
+                branch: target.branch,
+                before: member.parent,
+                after: member.commit,
+                worktree,
+                status: "abandoned",
+              },
+            );
+          } catch {
+            /* Owner already quarantined on storage failure. */
+          }
+        }
       }
       if (result)
         this.runner.finishStep(

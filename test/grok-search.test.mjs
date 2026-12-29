@@ -9,19 +9,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-const missingSync = (name) => () => {
-  throw new Error(`${name} is not implemented`);
-};
-const missingAsync = (name) => async () => {
-  throw new Error(`${name} is not implemented`);
-};
-const grokModule = await import("../skills/grok-search/grok-search.mjs").catch(
-  () => ({}),
-);
-const loadGrokConfig =
-  grokModule.loadGrokConfig ?? missingSync("loadGrokConfig");
-const mergeSources = grokModule.mergeSources ?? missingSync("mergeSources");
-const runGrokSearch = grokModule.runGrokSearch ?? missingAsync("runGrokSearch");
+import {
+  loadGrokConfig,
+  mergeSources,
+  runGrokSearch,
+} from "../skills/grok-search/grok-search.mjs";
 
 const roots = [];
 const makeConfig = ({ tavilyEnabled, tavilyKey = "", extra = "" } = {}) => {
@@ -58,6 +50,40 @@ afterEach(() => {
 });
 
 describe("Grok and Tavily configuration", () => {
+  it.each(["GROK_API_URL", "TAVILY_API_URL"])(
+    "does not report an invalid %s as configured or execute it",
+    async (name) => {
+      for (const url of [
+        "ftp://example.org",
+        "bad url",
+        "http://api.test/path?secret=1",
+        "https://api.test/#bad",
+        "https://name:secret@api.test",
+      ]) {
+        const config = makeConfig({ extra: `${name}=${url}` });
+        const error = `${name} must be an HTTP or HTTPS base URL without credentials, query or fragment`;
+        await expect(
+          runGrokSearch({ ...config, argv: ["get_config_info"] }),
+        ).rejects.toThrow(new Error(error));
+      }
+    },
+  );
+
+  it.each(["title", "description", "content"])(
+    "rejects whitespace-only result %s",
+    async (field) => {
+      const row = { ...searchResults[0], [field]: "  \t\n" };
+      if (field === "content") delete row.description;
+      await expect(
+        runGrokSearch({
+          ...makeConfig(),
+          argv: ["web_search", "--query", "q"],
+          fetchImpl: async () => chatResponse(JSON.stringify([row])),
+        }),
+      ).rejects.toThrow(/Invalid search result contract/);
+    },
+  );
+
   it("defaults Tavily to enabled when a key is configured", () => {
     const { cwd, home, configPath } = makeConfig({
       tavilyKey: "tavily-secret",
@@ -353,6 +379,33 @@ describe("web_search", () => {
 });
 
 describe("web_fetch and web_map", () => {
+  it.each(["  \n\t", { body: "invalid" }])(
+    "discards unusable Tavily content and saves the real fallback: %j",
+    async (content) => {
+      const config = makeConfig({ tavilyKey: "tavily-secret" });
+      const out = path.join(config.root, "article.md");
+      const calls = [],
+        warnings = [];
+      await runGrokSearch({
+        ...config,
+        argv: ["web_fetch", "--url", "https://page.example", "--out", out],
+        warn: (msg) => warnings.push(msg),
+        fetchImpl: async (url) => {
+          calls.push(String(url));
+          return calls.length === 1
+            ? Response.json({ results: [{ raw_content: content }] })
+            : chatResponse("# Article\n");
+        },
+      });
+      expect(calls).toEqual([
+        "https://tavily.example/extract",
+        "https://grok.example/v1/chat/completions",
+      ]);
+      expect(warnings).toHaveLength(1);
+      expect(readFileSync(out, "utf8")).toBe("# Article\n");
+    },
+  );
+
   it("returns Tavily Markdown without Grok when extract succeeds", async () => {
     const { cwd, home } = makeConfig({
       tavilyEnabled: true,

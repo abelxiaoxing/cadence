@@ -141,8 +141,8 @@ async function detailQuantum(
     if (inline?.kind === "text" && inline.inline) {
       const bytes = Buffer.from(inline.text);
       if (
-        cursor.offset >= bytes.length ||
-        (bytes[cursor.offset] & 0xc0) === 0x80
+        cursor.offset > bytes.length ||
+        (cursor.offset < bytes.length && (bytes[cursor.offset] & 0xc0) === 0x80)
       )
         bad();
       scan.traversal?.assertCurrent();
@@ -150,7 +150,9 @@ async function detailQuantum(
       return decodeDetailReadResult({
         cursor,
         content: inline.content,
-        range: { start: cursor.offset, end: bytes.length },
+        range: bytes.length
+          ? { start: cursor.offset, end: bytes.length }
+          : null,
         text: bytes.subarray(cursor.offset).toString("utf8"),
         next: null,
         coverage: inline.coverage,
@@ -176,6 +178,7 @@ async function detailQuantum(
               item.detail.content.field !== cursor.field
             )
               bad();
+            scan.traversal?.assertCurrent();
             completion.validate();
             return decodeDetailReadResult({
               cursor,
@@ -198,10 +201,17 @@ async function detailQuantum(
           )
             bad();
           const body = Buffer.from(item.text),
-            from = cursor.offset - item.start;
-          if (from >= body.length) continue;
-          if (from < 0 || (body[from] & 0xc0) === 0x80) bad();
-          const end = item.start + body.length;
+            from = cursor.offset - item.start,
+            end = item.start + body.length;
+          // A chunk boundary belongs to the next chunk unless it is the
+          // verified end of this exact field (including empty inline text).
+          if (
+            from > body.length ||
+            (from === body.length && end < item.content.bytes)
+          )
+            continue;
+          if (from < 0 || (from < body.length && (body[from] & 0xc0) === 0x80))
+            bad();
           p.event = scan.advance(row, p.event);
           const next =
             end < item.content.bytes
@@ -214,7 +224,7 @@ async function detailQuantum(
           return decodeDetailReadResult({
             cursor,
             content: item.content,
-            range: { start: cursor.offset, end },
+            range: item.content.bytes ? { start: cursor.offset, end } : null,
             text: body.subarray(from).toString("utf8"),
             next,
             coverage: item.coverage,

@@ -17,12 +17,13 @@ import {
   type Stats,
 } from "node:fs";
 import { lstat, open, readdir, readlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   gitArguments,
   gitEnvironment,
   readBounded,
   safeDirectory,
+  withinWorkspace,
 } from "../workspace.ts";
 
 import { ContractError } from "./contracts/core.ts";
@@ -128,21 +129,14 @@ export async function gitText(
 export async function gitHead(cwd: string): Promise<string> {
   return (await gitText(cwd, ["rev-parse", "--verify", "HEAD"])).trim();
 }
-function contains(root: string, path: string): boolean {
-  const within = relative(root, path);
-  return (
-    !within ||
-    (!within.startsWith(`..${sep}`) && within !== ".." && !isAbsolute(within))
-  );
-}
 /** Either directory containing the other: worktrees never nest with the checkout. */
 export function nested(a: string, b: string): boolean {
-  return contains(a, b) || contains(b, a);
+  return withinWorkspace(a, b) || withinWorkspace(b, a);
 }
 export function safeWorkflowFile(cwd: string, name: string): string {
   workflowPath(name);
   const p = resolve(cwd, name);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   safeDirectory(dirname(p));
   try {
     const st = lstatSync(p);
@@ -161,7 +155,7 @@ export function safeWorkflowDirectory(
 ): string {
   workflowPath(name);
   const p = resolve(cwd, name);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   if (!safeDirectory(p) && requireExists) throw new ContractError("forbidden");
   return p;
 }
@@ -169,7 +163,7 @@ export function safeWorkflowDirectory(
 function declaredTarget(cwd: string, name: string): void {
   workflowPath(name);
   const p = resolve(cwd, name);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   safeDirectory(dirname(p));
   try {
     const st = lstatSync(p);
@@ -338,7 +332,7 @@ export function pathIdentity(
   walk = true,
 ): string | null {
   const p = resolve(cwd, name);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   let st: Stats;
   try {
     st = lstatSync(p);
@@ -357,7 +351,7 @@ export async function pathIdentityAsync(
 ): Promise<string | null> {
   if (signal?.aborted) throw new ContractError("stale");
   const p = resolve(cwd, name);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   let st: Stats;
   try {
     st = await lstat(p);
@@ -699,7 +693,7 @@ async function recordSnapshotPath(
   const clean = name.replace(/\/+$/u, "");
   const dirKey = clean === "." ? "" : clean;
   const p = resolve(cwd, clean);
-  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!withinWorkspace(cwd, p)) throw new ContractError("forbidden");
   let st: Stats;
   try {
     st = await lstat(p);

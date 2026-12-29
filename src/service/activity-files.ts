@@ -1,11 +1,12 @@
 /** Short-lived, single-writer Pi activity metadata. Readers never repair or delete. */
 import { randomUUID } from "node:crypto";
-import { opendirSync, renameSync } from "node:fs";
+import { type BigIntStats, lstatSync, opendirSync, renameSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { canonicalAmbientRoot, defaultStateHome } from "../workspace.ts";
 import { ACTIVITY_TITLE_CHARS } from "./contracts/activity.ts";
 import {
+  ContractError,
   closed,
   decodeHash,
   decodeId,
@@ -205,15 +206,32 @@ export class ActivityFiles {
     const path = join(this.directory, `${record.instance}.json`);
     const bytes = encoded(decodeNativeActivity(record));
     if (previous) return this.files.replace(path, previous, bytes);
-    // Publish the first report atomically too. A failed temporary is preserved,
-    // not interpreted as an idle terminal or silently deleted by a reader.
-    this.files.directory(this.directory, true);
-    const temporary = join(this.directory, `pending-${record.instance}.json`);
-    this.files.create(temporary, bytes);
-    this.files.assert(path, undefined);
-    renameSync(temporary, path);
+    // An interrupted create can leave uncertain bytes. Never reuse their name
+    // or let a reader clean them up. Only this attempt owns its exact snapshot.
+    const temporary = join(this.directory, `pending-${randomUUID()}.json`);
+    const pending = this.files.create(temporary, bytes);
+    let written: BigIntStats;
+    try {
+      written = lstatSync(temporary, { bigint: true });
+      this.files.assert(temporary, pending);
+      this.files.assert(path, undefined);
+      renameSync(temporary, path);
+    } catch (error) {
+      try {
+        this.files.remove(temporary, pending);
+      } catch {
+        /* Lost identity or failed cleanup: leave the bytes untouched. */
+      }
+      throw error;
+    }
+    // Rename can change ctime, so the full staging stamp cannot be reused.
+    // Equal bytes at a different inode are not a receipt for this writer.
     const saved = this.files.read(path);
-    if (!saved) throw new Error("activity-unavailable");
+    if (saved?.identity !== pending.identity)
+      throw new ContractError("conflict");
+    const committed = lstatSync(path, { bigint: true });
+    if (written.dev !== committed.dev || written.ino !== committed.ino)
+      throw new ContractError("conflict");
     return saved;
   }
   withdraw(instance: string, previous: FileSnapshot): void {

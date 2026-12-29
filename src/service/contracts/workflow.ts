@@ -17,21 +17,31 @@ import {
 import { decodeModelSelector, type ModelSelector } from "./domain.ts";
 import {
   type AcceptanceSpec,
+  AMENDMENT_DECISIONS,
+  type AmendmentDecision,
+  type AmendmentOperation,
   buildGoalContract,
   CIRCUIT_BREAKER_DECISIONS,
   type CircuitBreakerDecision,
   DEFAULT_EPIC_LIMITS,
+  decodeAmendmentOperation,
   decodeEpicEntityId,
   decodeEpicLimits,
   decodeEpicProjection,
   decodeGoalContract,
+  decodeMilestoneId,
   decodeWorkflowCheckOutputAssertions,
   EPIC_LIMIT_BOUNDS,
+  EPIC_MAX_WAVES,
+  EPIC_RAW_SPEC_BYTES,
   type EpicLimits,
   type EpicProjection,
   type GoalContract,
   normalizeEpicLimits,
+  PAUSE_MODES,
+  type PauseMode,
   parseSpecMarkdown,
+  SpecParseError,
   type SubmittedDesignSnapshot,
   type WorkflowCheckOutputAssertions,
   type WriteScope,
@@ -62,7 +72,8 @@ export const WORKFLOW_LIMITS = {
   checks: 16,
   builds: 8,
   links: 8,
-  bytes: 256 * 1024,
+  bytes: 320 * 1024,
+  rawSpecBytes: EPIC_RAW_SPEC_BYTES,
   /** All agreement terms, including outcome-specific limits: every
    * worker of the delivery is given them, inside its 32KiB context. */
   context: 32768,
@@ -211,6 +222,8 @@ export interface WorkflowPlan {
 /** Only the owner seals a version. Older agreements predate this marker. */
 interface StoredWorkflowPlan extends WorkflowPlan {
   agreementVersion?: 1;
+  /** Number of immutable repository gates at the start of checks, sealed at admission. */
+  repositoryCheckCount?: number;
   verificationMode?: "verify-green" | "red-green";
 }
 /** Owner-selected Git placement, not a model's permission to pick refs. */
@@ -407,6 +420,10 @@ export interface WorkflowStep {
   live?: WorkflowStepLive;
   /** Zero-based Epic wave index recorded by the owner when running under an Epic. */
   waveIndex?: number;
+  /** Stable milestoneId recorded by the owner for v2 Epic steps. */
+  milestoneId?: string;
+  /** Monotonic per-milestone attempt counter recorded by the owner for v2 Epic steps. */
+  attemptNo?: number;
   /** The owner observed a failing test command; native status remains failed. */
   expectedRed?: true;
   model?: ModelSelector;
@@ -647,15 +664,57 @@ export type WorkflowRequest =
       model: ChoiceVersion;
     }
   | { action: "deliver"; plan: ProposalInput; model: ChoiceVersion }
-  | { action: "cancel"; runId: string }
+  | { action: "cancel"; runId: string; executionId?: string }
   | {
       action: "resume";
       runId: string;
       breakerId: string;
       decision: CircuitBreakerDecision;
       note?: string;
+      controlRevision?: number;
     }
-  | { action: "rollback-wave"; runId: string; waveIndex: number };
+  | {
+      action: "rollback-wave";
+      runId: string;
+      waveIndex: number;
+      controlRevision?: number;
+    }
+  | {
+      action: "pause";
+      runId: string;
+      mode: PauseMode;
+      executionId?: string;
+      controlRevision?: number;
+    }
+  | {
+      action: "breakpoints";
+      runId: string;
+      breakpoints: string[];
+      controlRevision?: number;
+    }
+  | {
+      action: "amend-draft";
+      runId: string;
+      baseRevision: number;
+      baseContractDigest: string;
+      summary: string;
+      operations?: AmendmentOperation[];
+      goal?: string;
+      globalSpec?: string;
+      nonGoals?: string[];
+      checks?: WorkflowCheck[];
+      installs?: boolean;
+      limits?: Partial<EpicLimits>;
+      conversationId?: string;
+    }
+  | {
+      action: "amend-decision";
+      runId: string;
+      draftDigest: string;
+      decision: AmendmentDecision;
+      controlRevision?: number;
+      note?: string;
+    };
 /** Historical pre-redesign accepted requests stay strictly readonly for
  * decoding existing `accepted.json` files and are never admitted live. */
 export type HistoricalWorkflowRequest =
@@ -1183,6 +1242,11 @@ export function workflowProposalInput(
 export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
   return decodePlan(v, false);
 }
+export function decodeStoredWorkflowPlan(v: unknown): WorkflowPlan {
+  const plan = decodePlan(v, true);
+  if (isArchivedPlan(plan)) throw new ContractError("corrupt-selected");
+  return plan;
+}
 function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
   try {
     canonicalJson(v, WORKFLOW_LIMITS.bytes);
@@ -1215,7 +1279,9 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
     [
       "outcomes",
       "acceptanceKind",
-      ...(stored ? ["agreementVersion", "verificationMode"] : []),
+      ...(stored
+        ? ["agreementVersion", "verificationMode", "repositoryCheckCount"]
+        : []),
       "build",
       "links",
       "testFile",
@@ -1421,7 +1487,9 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
     ...(links === undefined ? {} : { links }),
     ...(o.spec === undefined
       ? {}
-      : { spec: words("spec", o.spec, 32768, true) }),
+      : {
+          spec: o.spec === "" ? "" : words("spec", o.spec, 32768, true),
+        }),
     ...(o.contract === undefined
       ? {}
       : { contract: at("contract", () => decodeGoalContract(o.contract)) }),
@@ -1462,6 +1530,12 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
       }
     }),
   };
+  if (o.repositoryCheckCount !== undefined)
+    result.repositoryCheckCount = integer(
+      o.repositoryCheckCount,
+      0,
+      checks.length,
+    );
   if (o.agreementVersion !== undefined) {
     if (o.agreementVersion !== 1 || o.verificationMode !== undefined)
       throw new ContractError("invalid");
@@ -1692,10 +1766,12 @@ const EPIC_INT_LIMIT_KEYS = [
 
 /** Validate optional coordinator `limits` overrides with exact subfield names
  * and bounds, absorbing zero-value placeholders (`0`/`null`) on strictly
- * positive optional caps (`maxBudgetUsd`, `maxWaves`, `maxParallel`). */
-function decodeEpicLimitsInput(v: unknown): EpicLimits {
+ * positive optional caps (`maxBudgetUsd`, `maxWaves`, `maxParallel`).
+ * Returns ONLY explicitly supplied fields so omitted `maxWaves` can default
+ * from `milestones.length` after Markdown parsing. */
+function decodeEpicLimitsInput(v: unknown): Partial<EpicLimits> {
   const o = fields("limits", v, [], [...EPIC_INT_LIMIT_KEYS, "maxBudgetUsd"]);
-  const merged: Record<string, unknown> = { ...DEFAULT_EPIC_LIMITS };
+  const partial: Partial<EpicLimits> = {};
   for (const key of EPIC_INT_LIMIT_KEYS) {
     const raw = o[key];
     if (raw === undefined || raw === null) continue;
@@ -1708,7 +1784,7 @@ function decodeEpicLimitsInput(v: unknown): EpicLimits {
       raw > max
     )
       issue(`limits.${key}`, `must be an integer between ${min} and ${max}`);
-    merged[key] = raw;
+    partial[key] = raw;
   }
   const budget = o.maxBudgetUsd;
   if (budget !== undefined && budget !== null && budget !== 0) {
@@ -1723,9 +1799,10 @@ function decodeEpicLimitsInput(v: unknown): EpicLimits {
         "limits.maxBudgetUsd",
         `must be a positive number up to ${max} USD, or omit (or use 0/null) for no budget cap`,
       );
-    merged.maxBudgetUsd = budget;
+    partial.maxBudgetUsd = Number(budget.toFixed(6));
   }
-  return at("limits", () => normalizeEpicLimits(merged));
+  at("limits", () => normalizeEpicLimits(partial));
+  return partial;
 }
 
 /** Complete omitted coordinator fields, then validate the same agreement that
@@ -1807,13 +1884,27 @@ export function workflowPlanInput(
       ? rawLimits.maxParallel
       : undefined;
   const hasSpec = Object.hasOwn(plan, "spec");
+  let explicitLimits: Partial<EpicLimits> | undefined;
   if (plan.limits !== undefined) {
-    plan.limits = decodeEpicLimitsInput(plan.limits);
+    explicitLimits = decodeEpicLimitsInput(plan.limits);
+    delete plan.limits;
   }
+  let rawSpecForContract: string | undefined;
+  let parsedSpec: ReturnType<typeof parseSpecMarkdown> | undefined;
   if (hasSpec) {
-    const specText = words("spec", plan.spec, 32768, true);
+    const specText = words("spec", plan.spec, EPIC_RAW_SPEC_BYTES, true);
     const goalText = words("goal", plan.goal, 8192, true);
-    const parsed = parseSpecMarkdown(specText);
+    rawSpecForContract = specText;
+    try {
+      parsedSpec = parseSpecMarkdown(specText, {
+        strict: true,
+        maxMilestones: EPIC_MAX_WAVES,
+      });
+    } catch (error) {
+      if (error instanceof SpecParseError) issue(error.field, error.detail);
+      throw error;
+    }
+    const parsed = parsedSpec;
     if (plan.delivery === undefined) plan.delivery = "local-merge";
     if (!Object.hasOwn(v, "decisions") && parsed.nonGoals.length) {
       plan.decisions = clipUtf8Bytes(parsed.nonGoals.join("\n"), 4096);
@@ -1822,17 +1913,15 @@ export function workflowPlanInput(
       plan.acceptance = clipUtf8Bytes(parsed.acceptance || goalText, 4096);
     }
     if (plan.design === undefined) {
-      const overhead =
-        utf8Bytes(goalText) +
-        utf8Bytes(typeof plan.decisions === "string" ? plan.decisions : "") +
-        utf8Bytes(
-          typeof plan.assumptions === "string" ? plan.assumptions : "",
-        ) +
-        utf8Bytes(typeof plan.acceptance === "string" ? plan.acceptance : "") +
-        512;
-      const designBudget = Math.max(1024, WORKFLOW_LIMITS.context - overhead);
-      plan.design = clipUtf8Bytes(parsed.design || specText, designBudget);
+      const summaryBase = parsed.design || parsed.globalSpec || goalText;
+      plan.design = clipUtf8Bytes(summaryBase, 4096);
     }
+    // Single authoritative spec lives inside `plan.contract.spec` (stripped of
+    // `## Milestones`); drop redundant `plan.spec` so 64-wave plans never copy
+    // the full Markdown twice.
+    delete plan.spec;
+  } else if (explicitLimits !== undefined) {
+    plan.limits = normalizeEpicLimits(explicitLimits);
   }
   if (
     plan.continueFrom === undefined &&
@@ -1990,7 +2079,11 @@ export function workflowPlanInput(
     );
     plan.checks = handoff.projectChecks(extra);
   }
-  if (hasSpec && plan.contract === undefined) {
+  if (
+    hasSpec &&
+    plan.contract === undefined &&
+    rawSpecForContract !== undefined
+  ) {
     const delivery = at("delivery", () => {
       try {
         return oneOf(plan.delivery, ["local-merge", "working-copy"] as const);
@@ -2005,21 +2098,30 @@ export function workflowPlanInput(
       typeof (plan.policy as { installs?: unknown }).installs === "boolean"
         ? (plan.policy as { installs: boolean }).installs
         : false;
-    plan.contract = at("contract", () =>
-      buildGoalContract({
-        goal: plan.goal as string,
-        spec: plan.spec as string,
-        delivery,
-        installs,
-        ...(handoff.targetBranch === undefined
-          ? {}
-          : { targetBranch: handoff.targetBranch }),
-        ...(plan.limits === undefined
-          ? {}
-          : { limits: plan.limits as Partial<EpicLimits> }),
-        ...(submittedDesign === undefined ? {} : { submittedDesign }),
-      }),
-    );
+    const builtContract = at("contract", () => {
+      try {
+        return buildGoalContract({
+          goal: plan.goal as string,
+          spec: rawSpecForContract!,
+          delivery,
+          installs,
+          ...(handoff.targetBranch === undefined
+            ? {}
+            : { targetBranch: handoff.targetBranch }),
+          ...(explicitLimits === undefined ? {} : { limits: explicitLimits }),
+          ...(submittedDesign === undefined ? {} : { submittedDesign }),
+          strict: true,
+          stripMilestones: true,
+        });
+      } catch (error) {
+        if (error instanceof SpecParseError) issue(error.field, error.detail);
+        throw error;
+      }
+    });
+    plan.contract = builtContract;
+    if (explicitLimits !== undefined || builtContract.milestones.length > 1) {
+      plan.limits = builtContract.limits;
+    }
   }
   return decodeWorkflowPlan(plan);
 }
@@ -2401,7 +2503,12 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
                 throw new Error("Inconsistent delivery evidence");
               const b = carried ? closed(s.backup, ["ref", "oid"]) : undefined;
               const ref = b ? text(b.ref, 128, true) : "";
-              if (b && !/^refs\/cadence\/wip-backup\/[0-9a-f-]{36}$/u.test(ref))
+              if (
+                b &&
+                !/^refs\/cadence\/wip-backup\/[0-9a-f-]{36}(?:--[0-9a-f-]{36})?$/u.test(
+                  ref,
+                )
+              )
                 throw new Error("Inconsistent delivery evidence");
               return {
                 mode,
@@ -2690,7 +2797,7 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
       "runId",
       "breakerId",
       "decision",
-      ...(Object.hasOwn(v ?? {}, "note") ? ["note"] : []),
+      ...["note", "controlRevision"].filter((k) => Object.hasOwn(v ?? {}, k)),
     ]);
     return {
       action,
@@ -2698,18 +2805,151 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
       breakerId: decodeEpicEntityId(o.breakerId),
       decision: oneOf(o.decision, CIRCUIT_BREAKER_DECISIONS),
       ...(o.note === undefined ? {} : { note: text(o.note, 2048) }),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
     };
   }
   if (action === "rollback-wave") {
-    const o = closed(v, ["action", "runId", "waveIndex"]);
+    const o = closed(v, [
+      "action",
+      "runId",
+      "waveIndex",
+      ...(Object.hasOwn(v ?? {}, "controlRevision") ? ["controlRevision"] : []),
+    ]);
     return {
       action,
       runId: decodeId(o.runId),
       waveIndex: integer(o.waveIndex, 0, 1024),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
     };
   }
-  const o = closed(v, ["action", "runId"]);
-  return { action: oneOf(o.action, ["cancel"]), runId: decodeId(o.runId) };
+  if (action === "pause") {
+    const o = closed(v, [
+      "action",
+      "runId",
+      "mode",
+      ...["executionId", "controlRevision"].filter((k) =>
+        Object.hasOwn(v ?? {}, k),
+      ),
+    ]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      mode: oneOf(o.mode, PAUSE_MODES),
+      ...(o.executionId === undefined
+        ? {}
+        : { executionId: decodeId(o.executionId) }),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+    };
+  }
+  if (action === "breakpoints") {
+    const o = closed(v, [
+      "action",
+      "runId",
+      "breakpoints",
+      ...(Object.hasOwn(v ?? {}, "controlRevision") ? ["controlRevision"] : []),
+    ]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      breakpoints: list(o.breakpoints, EPIC_MAX_WAVES, decodeMilestoneId),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+    };
+  }
+  if (action === "amend-draft") {
+    const o = closed(v, [
+      "action",
+      "runId",
+      "baseRevision",
+      "baseContractDigest",
+      "summary",
+      ...[
+        "operations",
+        "goal",
+        "globalSpec",
+        "nonGoals",
+        "checks",
+        "installs",
+        "limits",
+        "conversationId",
+      ].filter((k) => Object.hasOwn(v ?? {}, k)),
+    ]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      baseRevision: integer(o.baseRevision, 1, 10_000),
+      baseContractDigest: decodeHash(o.baseContractDigest),
+      summary: text(o.summary, 2048, true),
+      ...(o.operations === undefined
+        ? {}
+        : {
+            operations: list(
+              o.operations,
+              EPIC_MAX_WAVES * 2,
+              decodeAmendmentOperation,
+            ),
+          }),
+      ...(o.goal === undefined ? {} : { goal: text(o.goal, 8192, true) }),
+      ...(o.globalSpec === undefined
+        ? {}
+        : { globalSpec: text(o.globalSpec, 32768) }),
+      ...(o.nonGoals === undefined
+        ? {}
+        : { nonGoals: list(o.nonGoals, 32, (n) => text(n, 1024, true)) }),
+      ...(o.checks === undefined
+        ? {}
+        : {
+            checks: list(o.checks, WORKFLOW_LIMITS.checks, (c) =>
+              decodeWorkflowCheck(c, "checks", true),
+            ),
+          }),
+      ...(o.installs === undefined ? {} : { installs: bool(o.installs) }),
+      ...(o.limits === undefined
+        ? {}
+        : { limits: decodeEpicLimitsInput(o.limits) }),
+      ...(o.conversationId === undefined
+        ? {}
+        : { conversationId: text(o.conversationId, 128, true) }),
+    };
+  }
+  if (action === "amend-decision") {
+    const o = closed(v, [
+      "action",
+      "runId",
+      "draftDigest",
+      "decision",
+      ...["controlRevision", "note"].filter((k) => Object.hasOwn(v ?? {}, k)),
+    ]);
+    return {
+      action,
+      runId: decodeId(o.runId),
+      draftDigest: decodeHash(o.draftDigest),
+      decision: oneOf(o.decision, AMENDMENT_DECISIONS),
+      ...(o.controlRevision === undefined
+        ? {}
+        : { controlRevision: integer(o.controlRevision, 0, 100_000_000) }),
+      ...(o.note === undefined ? {} : { note: text(o.note, 2048) }),
+    };
+  }
+  const o = closed(v, [
+    "action",
+    "runId",
+    ...(Object.hasOwn(v ?? {}, "executionId") ? ["executionId"] : []),
+  ]);
+  return {
+    action: oneOf(o.action, ["cancel"]),
+    runId: decodeId(o.runId),
+    ...(o.executionId === undefined
+      ? {}
+      : { executionId: decodeId(o.executionId) }),
+  };
 }
 /** Readonly decoder for retained `accepted.json` files, accepting both current
  * `deliver`/`research` records and historical `execute` records. */
@@ -2965,6 +3205,8 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         "exitCode",
         "truncated",
         ...(Object.hasOwn(v ?? {}, "waveIndex") ? ["waveIndex"] : []),
+        ...(Object.hasOwn(v ?? {}, "milestoneId") ? ["milestoneId"] : []),
+        ...(Object.hasOwn(v ?? {}, "attemptNo") ? ["attemptNo"] : []),
         ...(Object.hasOwn(v ?? {}, "timing") ? ["timing"] : []),
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
@@ -3074,6 +3316,12 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(s.waveIndex === undefined
           ? {}
           : { waveIndex: integer(s.waveIndex, 0, 1024) }),
+        ...(s.milestoneId === undefined
+          ? {}
+          : { milestoneId: decodeMilestoneId(s.milestoneId) }),
+        ...(s.attemptNo === undefined
+          ? {}
+          : { attemptNo: integer(s.attemptNo, 1, 100_000) }),
         ...(linked ? { childRunId: decodeId(s.childRunId) } : {}),
         ...(s.investigation === undefined
           ? {}
@@ -3136,6 +3384,20 @@ export function readableWorkflowPlan(p: StoredWorkflowPlan): string {
     `## Technical design\n${p.design}`,
     `## Decisions\n${p.decisions}`,
     `## Acceptance\n${p.acceptance}`,
+    p.contract?.milestones?.length &&
+      p.contract.milestones.length > 1 &&
+      `## Milestones (${p.contract.milestones.length})\n${p.contract.milestones
+        .map(
+          (m) =>
+            `- [${m.id}] ${m.title}${m.dependsOn?.length ? ` (after: ${m.dependsOn.join(", ")})` : ""} — ${m.acceptance}`,
+        )
+        .join("\n")}`,
+    p.contract?.spec &&
+      p.contract.milestones.length > 1 &&
+      `## Specification\n${p.contract.spec}`,
+    p.contract?.limits &&
+      p.contract.milestones.length > 1 &&
+      `## Limits\nmaxWaves=${p.contract.limits.maxWaves}, maxParallel=${p.contract.limits.maxParallel}, maxTaskRetries=${p.contract.limits.maxTaskRetries}, maxWaveRetries=${p.contract.limits.maxWaveRetries}, maxScopeViolations=${p.contract.limits.maxScopeViolations}, maxVerifierRepairs=${p.contract.limits.maxVerifierRepairs}${p.contract.limits.maxBudgetUsd !== undefined ? `, maxBudgetUsd=$${p.contract.limits.maxBudgetUsd}` : ""}`,
     !p.outcomes &&
       `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior"}`,
     isHistoricalTestFirst(p)

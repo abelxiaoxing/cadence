@@ -136,9 +136,23 @@ export class Workbench implements WorkbenchPort {
     this.workflows.setOnAdmitted((event) =>
       this.cadence.linkAdmittedRun(event),
     );
+    this.workflows.setOnSettled((event) =>
+      this.cadence.releaseDeliveryLane(event.conversationId, event.runId),
+    );
+    this.workflows.setLaneGuard({
+      assertAvailable: (conversationId, allowedRunId) =>
+        this.cadence.assertDeliveryLaneAvailable(conversationId, allowedRunId),
+      acquire: (conversationId, runId) =>
+        this.cadence.acquireDeliveryLane(conversationId, runId),
+      release: (conversationId, runId) =>
+        this.cadence.releaseDeliveryLane(conversationId, runId),
+    });
     // Repair any run link missed during an abrupt crash right after admission,
     // strictly scoped to runs settled from interrupted state on this startup.
     this.cadence.reconcileRecoveredRuns(this.workflows.recoveredRuns);
+    this.cadence.reconcileRecoveredLaneDeliveries(
+      this.workflows.store.getRecoveredLaneDeliveries(),
+    );
     // Control records are not a startup gate: one unusable record degrades
     // only its own conversation (see ConversationWorkflow.read).
     this.conversations.assertSettled();
@@ -255,7 +269,21 @@ export class Workbench implements WorkbenchPort {
           request.pageSize,
         );
       case "workflow-agreement":
-        return this.workflows.agreement(request.id);
+        return this.workflows.agreement(
+          request.id,
+          request.revision,
+          request.page,
+        );
+      case "workflow-wave":
+        return this.workflows.wave(request.id, request.milestoneId);
+      case "workflow-revisions":
+        return this.workflows.revisions(
+          request.id,
+          request.page,
+          request.pageSize,
+        );
+      case "workflow-amendment":
+        return this.workflows.amendment(request.id);
       case "workflow":
         return this.workflows.view(request.id, request.before);
       case "conversation-active":
@@ -627,6 +655,9 @@ export class Workbench implements WorkbenchPort {
       const result = this.workflows.command(request.commandId, request.epoch, {
         action: "cancel",
         runId: request.runId,
+        ...(request.executionId === undefined
+          ? {}
+          : { executionId: request.executionId }),
       });
       this.stream?.emitDirty(["workflow-active", "cadence"]);
       return result;
@@ -641,6 +672,9 @@ export class Workbench implements WorkbenchPort {
         breakerId: request.breakerId,
         decision: request.decision,
         ...(request.note === undefined ? {} : { note: request.note }),
+        ...(request.controlRevision === undefined
+          ? {}
+          : { controlRevision: request.controlRevision }),
       });
       this.stream?.emitDirty(["workflow-active", "cadence"]);
       return result;
@@ -653,6 +687,59 @@ export class Workbench implements WorkbenchPort {
         action: "rollback-wave",
         runId: request.runId,
         waveIndex: request.waveIndex,
+        ...(request.controlRevision === undefined
+          ? {}
+          : { controlRevision: request.controlRevision }),
+      });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
+    if (request.kind === "workflow-pause") {
+      if (!caller) throw new ContractError("forbidden");
+      this.o.owner.lease.assert();
+      const epoch = request.epoch ?? this.o.owner.lease.registration.epoch;
+      const result = this.workflows.command(request.commandId, epoch, {
+        action: "pause",
+        runId: request.runId,
+        mode: request.mode,
+        ...(request.executionId === undefined
+          ? {}
+          : { executionId: request.executionId }),
+        ...(request.controlRevision === undefined
+          ? {}
+          : { controlRevision: request.controlRevision }),
+      });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
+    if (request.kind === "workflow-breakpoints") {
+      if (!caller) throw new ContractError("forbidden");
+      this.o.owner.lease.assert();
+      const epoch = request.epoch ?? this.o.owner.lease.registration.epoch;
+      const result = this.workflows.command(request.commandId, epoch, {
+        action: "breakpoints",
+        runId: request.runId,
+        breakpoints: request.breakpoints,
+        ...(request.controlRevision === undefined
+          ? {}
+          : { controlRevision: request.controlRevision }),
+      });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
+    if (request.kind === "workflow-amend-decision") {
+      if (!caller) throw new ContractError("forbidden");
+      this.o.owner.lease.assert();
+      const epoch = request.epoch ?? this.o.owner.lease.registration.epoch;
+      const result = this.workflows.command(request.commandId, epoch, {
+        action: "amend-decision",
+        runId: request.runId,
+        draftDigest: request.draftDigest,
+        decision: request.decision,
+        ...(request.controlRevision === undefined
+          ? {}
+          : { controlRevision: request.controlRevision }),
+        ...(request.note === undefined ? {} : { note: request.note }),
       });
       this.stream?.emitDirty(["workflow-active", "cadence"]);
       return result;
