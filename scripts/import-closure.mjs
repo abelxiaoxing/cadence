@@ -27,7 +27,13 @@ export function runtimeImports(name, text) {
           named.elements.every((element) => element.isTypeOnly));
       if (!erased) add(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) add(node.moduleSpecifier);
+      const clause = node.exportClause;
+      const erased =
+        node.isTypeOnly ||
+        (clause &&
+          ts.isNamedExports(clause) &&
+          clause.elements.every((element) => element.isTypeOnly));
+      if (!erased) add(node.moduleSpecifier);
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword
