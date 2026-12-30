@@ -64,9 +64,8 @@ export async function requestJson({
       await sleep(DEFAULT_RETRY_DELAYS_MS[attempt]);
       continue;
     }
-    clearTimeout(timeout);
-
     if (!response.ok) {
+      clearTimeout(timeout);
       if (
         !RETRYABLE_STATUS.has(response.status) ||
         attempt + 1 >= MAX_ATTEMPTS
@@ -81,7 +80,16 @@ export async function requestJson({
     try {
       return await response.json();
     } catch (cause) {
+      if (
+        (controller.signal.aborted || cause?.name === "AbortError") &&
+        attempt + 1 < MAX_ATTEMPTS
+      ) {
+        await sleep(DEFAULT_RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
       throw sanitizedError({ operation, url, status: response.status, cause });
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
