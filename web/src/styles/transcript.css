@@ -117,21 +117,13 @@
   container-type: inline-size;
 }
 /* Measure the actual turn after rail and scrollbar space, not the viewport.
- * Only top-level technical blocks may use the spare room on either side. */
+ * Every message block shares the same centered reading column. */
 .chat-turn > .msg,
 .chat-turn > :not(.msg),
 .chat-messages > .chat-attempt,
 .chat-messages > .transcript-note {
   max-width: var(--reading-width);
   margin-inline: auto;
-}
-.chat-turn .msg-assistant .msg-text-main > .md > :is(.codeblock, table),
-.chat-turn .toolcall:has(.file-diff-card) > .toolcall-body {
-  max-width: none;
-  margin-inline: min(0px, (var(--reading-width) - 100cqi) / 2);
-}
-.chat-turn .toolcall:has(.file-diff-card) {
-  overflow: visible;
 }
 .chat-turn .msg {
   padding: 6px 0 12px;

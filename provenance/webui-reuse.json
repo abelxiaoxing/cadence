@@ -853,7 +853,7 @@
     "web/src/styles/transcript-legacy.css": "e3d62c39e05d26fe1de14b06d14e9e62592b01c3f01acef7a9d3f54725a78baf",
     "web/src/styles/transcript-rail.css": "56e97dee08eb9e53caf6a837608d63501ec0bb8f78e68b4ebd655d6b23fdc93e",
     "web/src/styles/transcript-reading.css": "d467c500b28f3ec789f22c840718532713eddff6b51e9d21eb3a26eee18a31c1",
-    "web/src/styles/transcript.css": "b31cbb06be81688c75262545eabafc27e7fb3d8501daad704949be7f6147bfea",
+    "web/src/styles/transcript.css": "f72dea3c6d0e754ee870a31cbc409ae76a17df9e88bdf8dcffeed7834d1d7edd",
     "web/src/styles/transcript-tools.css": "6e63e9f60e6e9501ae23aa4d4ea8de2b4fb1d7235472c6ae731835b94e49cb1f",
     "web/src/styles/workflow.css": "849202a85c3b866162d37cde440e0d275ac5b7e5b7a3ffd0c10b12d487b36fc1",
     "web/src/components/workspace/chat/ChatComposerDock.tsx": "a43233f24dd4604f22df1f8a520cea15cfc227d7535873ca64b04706d9019f2b",
