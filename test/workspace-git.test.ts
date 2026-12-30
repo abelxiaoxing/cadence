@@ -186,3 +186,32 @@ it("treats tracked pathspec characters literally and bounds text, binary and fil
   expect(detail.truncated).toBe(true);
   expect(detail.files).toHaveLength(300);
 });
+it("lists a real unmerged porcelain v2 entry by its path", async () => {
+  const { git, write, read } = repository();
+  write("conflict", "base\n");
+  git("add", ".");
+  git("commit", "-qm", "init");
+  git("branch", "side");
+  write("conflict", "ours\n");
+  git("commit", "-qam", "ours");
+  git("checkout", "-q", "side");
+  write("conflict", "theirs\n");
+  git("commit", "-qam", "theirs");
+  git("checkout", "-q", "main");
+  try {
+    git("merge", "side");
+  } catch {
+    // A conflicting merge exits non-zero and leaves the entry unmerged.
+  }
+  const list = await read({ kind: "list" });
+  expect(decodeWorkbenchResult(list)).toEqual(list);
+  expect(list).toMatchObject({
+    branch: "main",
+    dirty: 1,
+    detail: {
+      kind: "list",
+      truncated: false,
+      files: [{ path: "conflict", status: "UU" }],
+    },
+  });
+});
