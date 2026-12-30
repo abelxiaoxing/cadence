@@ -775,6 +775,9 @@ export async function createServiceHost(
       } catch {
         /* late tracking retains the original */
       }
+      // The listener was bound before the try block, and quarantine() only
+      // fences the owner; close it here too so the port is released.
+      await http.close().catch(() => {});
     } else {
       if (lease) {
         try {
