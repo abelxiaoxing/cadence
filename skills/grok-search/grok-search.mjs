@@ -90,7 +90,15 @@ function httpUrl(value, name) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`${name} must be an HTTP or HTTPS URL`);
   }
-  return value.trim();
+  if (parsed.username || parsed.password) {
+    throw new Error(`${name} must be an HTTP or HTTPS URL without credentials`);
+  }
+  // Return the parser-normalized URL (dropping characters the parser
+  // strips, e.g. tabs/newlines), preserving a bare origin as supplied
+  // rather than adding a redundant root slash.
+  return parsed.pathname === "/" && !parsed.search && !parsed.hash
+    ? parsed.href.slice(0, -1)
+    : parsed.href;
 }
 
 function grokHeaders(key) {
