@@ -512,7 +512,7 @@ export interface Landed {
 export { UnacceptedWorkflowCommand };
 
 /** A worker whose model request failed for good. Its step and native result
- * are already recorded; a delivery ends on it, a research run asks again. */
+ * are already recorded; neither delivery nor research renews its budget. */
 export class ModelRequestFailure extends Error {
   constructor(
     readonly result: RunResult,

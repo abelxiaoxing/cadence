@@ -527,7 +527,7 @@
     "test/web/ansi-and-export.test.tsx"
   ],
   "destinations": {
-    "web/src/components/workspace/chat/RequestDiagnostics.tsx": "a4c4af26b49d2fb4d57c34bdb9ea4504202cf6fcf8e4fb3fd3b65fe096ea67f7",
+    "web/src/components/workspace/chat/RequestDiagnostics.tsx": "e66bcda509bd935c77d76b285bd8d6f6a6e84bf592ca30a62091011e8cb5db96",
     "web/src/components/rich/ReadingButton.tsx": "ed026421d0885b4be52f51ad8c373420945d5b581d28b334a55e07d3db6f91cf",
     "web/src/components/rich/remark-file-references.ts": "186fe2f97d14c6ce9f0f0d6aa01e8dc897b9583a88eb5f4027a97bf381058c98",
     "web/src/components/workspace/sidebar/conversation-title.ts": "2df804cb54fef82012a71df10b0698f210a54e46f99efd7dac6f9d56100e0fba",
@@ -688,7 +688,7 @@
     "web/src/components/workspace/design.css": "4913b3a6794b4a6d2c2634538ca62d8aa87c37d6f0fece552b4a302adec7d32d",
     "web/src/components/workspace/WorkflowPanel.tsx": "a3932921caee3e33fa9e5d76ce5f8709f9944ba0e2441ea7ec07f2ef2675fd88",
     "web/src/components/workspace/ChatTurnView.tsx": "f19d0a20edf764868f7f1fd07111106f6dbd0e98b6a9b2845f90180b9ecc0099",
-    "test/web/model-retry.test.tsx": "e017f59a27716e173d2109743b7be56be91ccdc774d7438a4d14534aa238927e",
+    "test/web/model-retry.test.tsx": "d4019bd9b5d388f7a423ddb346687793159bc2746130f96da9593ec7bf309661",
     "test/service-conversation-workflow.test.ts": "e6b93cc67753aedbd3f43da7329c4da151b0aa233d764b74942bfa4c07d11b37",
     "test/web/workflow.test.tsx": "dfe19feffd5efd2e0be5667d2282ad36b8bb0df05c889ccc793ae8d7e64529db",
     "src/service/workbench-send-refusal.ts": "f6fa3fd40ba6abfac0f2e6109d80c7f0a781d6da07f857f87b2fbfec8c9c2f3f",
@@ -751,7 +751,7 @@
     "web/src/layout/use-panel-layout.ts": "5a833e2fe6fef960a4c93d2901cb2edff98c7fb68ce7ae1f2fc260c072edd1d4",
     "test/web/workspace-layout.test.tsx": "bdb5f06e0b36b6508a40df17648d03e343ada7fc53c73ec7be3854d1110f3abf",
     "test/web/workspace-states.test.tsx": "04daa37054c0feec0dd1797babb9ffd9b673d9cb49abfa2ec5e22879dc8ca83a",
-    "web/src/i18n/zh.ts": "857bc7b4a02994716d893a8b61f9d1347534c7a35d2ada6165f7cc203c1cc167",
+    "web/src/i18n/zh.ts": "d16b2373e01f156a6e263f25e1b0ec6d7cfb7bd731e81e235556e4d83534b4a7",
     "test/web/model-picker.test.tsx": "2a075533fe8239d779d25037f1b0caaba81c31915914eb387bc05d7ead20223f",
     "web/src/client/use-model-catalog.ts": "911b816a65757a1cdb9d3a71a5ef9c1e4389af4171787f6290ed734a909c3e41",
     "test/web/model-catalog.test.tsx": "f5700a138e9d00d48ca020b318f832e31a4a9f0ac92af15894b60433d33ef657",

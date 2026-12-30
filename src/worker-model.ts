@@ -1,9 +1,10 @@
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import type {
   estimateTokens,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ImageProjection } from "./tool-image-budget.ts";
+import type { WorkerContext } from "./worker-context.ts";
 import { GenerationWindow } from "./worker-generation.ts";
 import {
   bool,
@@ -21,6 +22,11 @@ import {
 } from "./worker-public.ts";
 import type { EngineerRecovery } from "./worker-recovery.ts";
 import { own } from "./worker-redaction.ts";
+import {
+  requestFailure,
+  retryAfterMs,
+  type WorkerRetry,
+} from "./worker-retry.ts";
 
 /** Service exceptions only. Pi owns defaults and user/project setting merges.
  * No cache-warming requests or second provider retry layer in owned workers. */
@@ -49,49 +55,12 @@ export interface WorkerRuntime {
   };
 }
 
-/** A worker the service runs unattended keeps asking a failing provider far
- * longer than an interactive session would: nobody is there to press retry, and
- * a rate limit or an outage of some minutes must not cost the work done so far.
- * A floor under Pi's own retry settings (about half an hour of backoff at its
- * default base delay), never applied when the user turned retries off.
- * Unattended edit workers (and shell-free knowledge workers) also receive the
- * readonly search/listing tools (`grep`, `find`, `ls`) already authorized on
- * `runtime.tools.readonly`, preserving any explicit Pi `defaultTools`
- * restriction while avoiding dozens of sequential `bash` grep/ls probes. */
-export const UNATTENDED_RETRY = Object.freeze({
-  maxRetries: 12 as const,
-  maxAgentDelayMs: 300_000 as const,
-});
+/** Unattended workers inherit only the already authorized search tools. Pi's
+ * admitted retry count and delay are ceilings, including an explicit zero. */
 export function unattendedRuntime(runtime: WorkerRuntime): WorkerRuntime {
   const edit = [...new Set([...runtime.tools.edit, ...runtime.tools.readonly])];
-  const retry = runtime.settings.retry;
-  const nextRetry = retry.enabled
-    ? {
-        ...retry,
-        maxRetries: Math.max(retry.maxRetries, UNATTENDED_RETRY.maxRetries),
-        maxAgentDelayMs: Math.max(
-          retry.maxAgentDelayMs,
-          UNATTENDED_RETRY.maxAgentDelayMs,
-        ),
-      }
-    : retry;
-  if (
-    edit.length === runtime.tools.edit.length &&
-    nextRetry.maxRetries === retry.maxRetries &&
-    nextRetry.maxAgentDelayMs === retry.maxAgentDelayMs
-  )
-    return runtime;
-  return decodeWorkerRuntime({
-    ...runtime,
-    tools: {
-      ...runtime.tools,
-      edit,
-    },
-    settings: {
-      ...runtime.settings,
-      retry: nextRetry,
-    },
-  });
+  if (edit.length === runtime.tools.edit.length) return runtime;
+  return decodeWorkerRuntime({ ...runtime, tools: { ...runtime.tools, edit } });
 }
 
 /** Public SDK factories are the source of built-in/default tool identities. */
@@ -389,23 +358,7 @@ function finishMetrics(metrics: ModelMetrics, message: unknown) {
     const status = metrics.httpStatus;
     const reason = own(message, "errorMessage");
     const text = typeof reason === "string" ? reason.slice(0, 512) : "";
-    if (status === 401 || status === 403) metrics.failure = "auth";
-    else if (status === 429) metrics.failure = "rate-limit";
-    else if (
-      /context_length_exceeded|maximum context length|context (?:window|length) exceeded|prompt is too long/i.test(
-        text,
-      )
-    )
-      metrics.failure = "context";
-    else if (
-      status === 408 ||
-      status === 504 ||
-      /\b(?:timeout|timed out|ETIMEDOUT)\b/i.test(text)
-    )
-      metrics.failure = "timeout";
-    else if (status && status >= 500) metrics.failure = "server";
-    else if (status && status >= 400) metrics.failure = "request";
-    else metrics.failure = "error";
+    metrics.failure = requestFailure(status, text);
   }
   const usage = own(message, "usage");
   if (!usage || typeof usage !== "object") return;
@@ -442,7 +395,8 @@ function finishMetrics(metrics: ModelMetrics, message: unknown) {
   }
 }
 
-/** Observation only: AgentSession owns classification, backoff and continuation.
+/** AgentSession owns scheduling, backoff and continuation. Only unattended
+ * workflows have a failure-specific retry ceiling.
  * Session listeners are synchronous. CaptureEmitter reserves/enqueues before
  * returning its promise; every rejection is handled without leaking SDK text. */
 export class WorkerModelState {
@@ -477,6 +431,8 @@ export class WorkerModelState {
     this.estimate = estimate;
   }
   recovery?: EngineerRecovery;
+  retry?: WorkerRetry;
+  memory?: WorkerContext;
   private turn = false;
   private sequence = 0;
   private activity?: ModelActivity;
@@ -486,7 +442,11 @@ export class WorkerModelState {
 
   /** The core opens one normal model request per turn. Summaries just await
    * result(); never give them a detector or inherit a previous request. */
-  startActivity(messages?: readonly Message[], contextWindow?: number) {
+  startActivity(
+    messages?: readonly Message[],
+    contextWindow?: number,
+    replace?: (projection: Message[]) => void,
+  ) {
     if (!this.turn) return;
     this.turn = false;
     this.lastPhase = undefined;
@@ -519,6 +479,10 @@ export class WorkerModelState {
     if (messages) {
       try {
         measureContext(messages, metrics, this.estimate);
+        if (replace && this.memory && this.estimate) {
+          const folded = this.memory.fold(messages, metrics, this.estimate);
+          if (folded) replace(folded);
+        }
       } catch {
         // An unmeasurable extension message must not block or retry a request.
       }
@@ -546,14 +510,18 @@ export class WorkerModelState {
         metrics.payloadMs = Math.round(performance.now() - this.streamStarted);
         this.snapshot(request, true);
       },
-      response: (status: number | "UNKNOWN") => {
-        if (
-          this.activity !== request ||
-          status === "UNKNOWN" ||
-          metrics.httpStatus === status
-        )
+      response: (
+        status: number | "UNKNOWN",
+        headers?: Record<string, string>,
+      ) => {
+        if (this.activity !== request || status === "UNKNOWN") return;
+        const hint =
+          status === 429 || status >= 500 ? retryAfterMs(headers) : undefined;
+        if (metrics.httpStatus === status && metrics.retryAfterMs === hint)
           return;
         metrics.httpStatus = status;
+        if (hint !== undefined) metrics.retryAfterMs = hint;
+        else delete metrics.retryAfterMs;
         this.snapshot(request, true);
       },
     });
@@ -590,6 +558,7 @@ export class WorkerModelState {
   observe(event: unknown): void {
     const type = own(event, "type");
     if (type === "turn_start") {
+      this.retry?.restore();
       this.turn = true;
       this.turnStarted = performance.now();
       this.projection = undefined;
@@ -609,7 +578,15 @@ export class WorkerModelState {
         request.metrics.responseMs = Math.round(
           performance.now() - this.streamStarted,
         );
-        finishMetrics(request.metrics, own(event, "message"));
+        const message = own(event, "message") as AssistantMessage;
+        finishMetrics(request.metrics, message);
+        this.retry?.finish(
+          message,
+          request.metrics,
+          this.retryAttempts,
+          this.recovery?.ownsMalformed(message, request.metrics.failure) ??
+            false,
+        );
       }
       this.activity = undefined;
       this.window?.reset(request);
@@ -669,6 +646,8 @@ export class WorkerModelState {
     try {
       const type = own(event, "type");
       let pending: Promise<unknown> | undefined;
+      if (type === "auto_retry_start" || type === "compaction_start")
+        this.retry?.restore();
       if (
         type === "compaction_end" &&
         own(event, "aborted") === false &&

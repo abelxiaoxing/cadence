@@ -36,6 +36,7 @@ import {
   projectSummaryImages,
 } from "./tool-image-budget.ts";
 import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
+import { WorkerContext } from "./worker-context.ts";
 import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
   type ConversationInputChannel,
@@ -66,6 +67,7 @@ import {
   own,
   sanitizeText,
 } from "./worker-redaction.ts";
+import { WorkerRetry } from "./worker-retry.ts";
 import { openWorkerSession } from "./worker-session.ts";
 import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
 import { ToolIngress } from "./worker-tools.ts";
@@ -645,9 +647,10 @@ try {
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({ agentsFiles: [] }),
+    // Keep common readonly guidance ahead of role/checkout-specific placement.
     getSystemPrompt: () =>
       toolkit?.instructions
-        ? `${instructions}\n\n${toolkit.instructions}`
+        ? `${toolkit.instructions}\n\n${instructions}`
         : instructions,
     getSystemPromptSource: () => undefined,
     // Conversation workers mount dynamic turn/project context in Pi's
@@ -727,7 +730,10 @@ try {
             throw new Error(
               "Call the checkpoint alone, without other tool calls",
             );
-          return routeClient(text, signal);
+          return routeClient(text, signal).then((next) => {
+            if (next && engineer) modelState?.memory?.checkpoint(next.prompt);
+            return next;
+          });
         }
       : undefined,
     runtime: workerRuntime,
@@ -776,7 +782,8 @@ try {
     rich &&
     engineer &&
     !manager.isPersisted() &&
-    workerRuntime.settings.retry.enabled
+    workerRuntime.settings.retry.enabled &&
+    workerRuntime.settings.retry.maxRetries > 0
       ? new EngineerRecovery(
           () =>
             !!(
@@ -889,6 +896,8 @@ try {
     sdk.codingAgent.estimateTokens,
   );
   activeModelState.recovery = recovery;
+  if (!conversation)
+    activeModelState.retry = new WorkerRetry(options.settingsManager, sdk.piAi);
   modelState = activeModelState;
   unsubscribeRetry = activeSession.subscribe((event) => {
     // AgentSession forwards message_end immediately before its synchronous
@@ -913,14 +922,15 @@ try {
     if (
       event.type === "turn_end" ||
       event.type === "auto_retry_start" ||
+      event.type === "summarization_retry_attempt_start" ||
       event.type === "compaction_start"
     )
       invalidateOwnerAuth();
+    activeModelState.event(event);
     if (!conversation && event.type === "compaction_start")
       return activeEmitter
         .emit({ kind: "compaction-start" })
         .catch(captureFailure);
-    return activeModelState.event(event);
   });
   // AgentSession alone retries a failed model response. No provider retries,
   // second prompt, worker restart, model substitution or tool replay.
@@ -929,7 +939,8 @@ try {
     const state = modelState;
     const current = session;
     if (!state || !current) refuse("session", "model-substitution");
-    await state.beginRequest();
+    const summary = current.isCompacting;
+    if (!summary) await state.beginRequest();
     if (failure) refuse("events", "event-projection-failed");
     if (
       selected.id !== model.id ||
@@ -952,10 +963,24 @@ try {
       ...restOptions,
       maxRetries: 0,
     } as NonNullable<typeof options>;
+    // A summary may have its own cancellable Pi retries. Do not let its
+    // status, timing or callbacks replace those of the interrupted request.
+    if (summary)
+      return stream(
+        selected,
+        !conversation || coordinator ? projectSummaryImages(context) : context,
+        snapshot,
+      );
     const { onPayload, onResponse, onProviderStreamEvent } = snapshot;
     const observe =
       snapshot.sessionId === current.sessionId
-        ? state.startActivity(context.messages, selected.contextWindow)
+        ? state.startActivity(
+            context.messages,
+            selected.contextWindow,
+            (messages) => {
+              context = { ...context, messages };
+            },
+          )
         : undefined;
     snapshot.onProviderStreamEvent = function (this: unknown, ...args) {
       observe?.();
@@ -987,14 +1012,17 @@ try {
       } catch {
         // Do not inspect/coerce the response or exception.
       }
-      observe?.response(state.actualResponseStatus);
+      try {
+        observe?.response(state.actualResponseStatus, args[0]?.headers);
+      } catch {
+        // A malformed optional header must not interrupt the provider callback.
+        observe?.response(state.actualResponseStatus);
+      }
       return onResponse == null
         ? undefined
         : Reflect.apply(onResponse, this, args);
     };
-    if (current.isCompacting && (!conversation || coordinator))
-      return stream(selected, projectSummaryImages(context), snapshot);
-    if (observe && state.recovery && snapshot.signal && !current.isCompacting)
+    if (observe && state.recovery && snapshot.signal)
       return state.recovery.request(snapshot.signal, (signal) =>
         stream(selected, context, { ...snapshot, signal }),
       );
@@ -1255,6 +1283,14 @@ try {
   ]
     .filter(Boolean)
     .join("\n\n");
+  if (!conversation) {
+    const memory = new WorkerContext(
+      suppliedPrompt,
+      workerRuntime.settings.compaction.reserveTokens,
+    );
+    activeModelState.memory = memory;
+    memory.bind(activeSession.agent);
+  }
   await activeSession.prompt(suppliedPrompt, {
     ...(images ? { images } : {}),
     expandPromptTemplates: false,

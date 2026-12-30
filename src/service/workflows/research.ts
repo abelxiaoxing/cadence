@@ -309,10 +309,9 @@ export class WorkflowResearch {
    * answered from a record that still holds), bounded to `maxParallel`
    * concurrent workers so local and rate-limited backends stay responsive, and
    * every answer is recorded the moment it settles, whatever becomes of the
-   * others. A question whose worker failed is asked once more, by itself,
-   * after the rest: nothing was changed by the first attempt, and providers
-   * that refuse concurrent requests answer a lone one. The run completes when
-   * any question was answered. */
+   * others. With retries enabled, only a settled worker process failure can
+   * prompt one more attempt, alone after the rest. The run completes when any
+   * question was answered. */
   async investigate(
     live: Live,
     request: Extract<WorkflowRequest, { action: "research" }>,
@@ -363,8 +362,10 @@ export class WorkflowResearch {
             "research",
           );
         } catch (error) {
-          if (!(error instanceof ModelRequestFailure)) throw error;
-          answer = { result: error.result, step: error.step };
+          // Keep the recorded step and its failure type. Pi already decided
+          // whether and how often to retry this request inside the worker.
+          if (error instanceof ModelRequestFailure) return error;
+          throw error;
         }
       if (!answered(answer)) return answer;
       // An agreement can name this answer as something to read first, by the
@@ -434,15 +435,20 @@ export class WorkflowResearch {
       answers.push(a.value);
     }
     const reasked = new Set<number>();
-    for (const [i, a] of answers.entries()) {
-      // Only a settled failure is asked again: an unknown closure, a timeout
-      // or a cancellation is never grounds for another worker.
-      if (answered(a) || a.result.outcome !== "failed" || !a.result.closed)
-        continue;
-      if (this.store.o.owner.state !== "idle") break;
-      this.store.assertRunning(live);
-      reasked.add(i);
-      answers[i] = await ask(i);
+    const retry = live.runtime.settings.retry;
+    if (retry.enabled && retry.maxRetries > 0) {
+      for (const [i, a] of answers.entries()) {
+        if (
+          a instanceof ModelRequestFailure ||
+          a.result.outcome !== "failed" ||
+          !a.result.closed
+        )
+          continue;
+        if (this.store.o.owner.state !== "idle") break;
+        this.store.assertRunning(live);
+        reasked.add(i);
+        answers[i] = await ask(i);
+      }
     }
     const unanswered = answers.flatMap((a, i) =>
       answered(a)

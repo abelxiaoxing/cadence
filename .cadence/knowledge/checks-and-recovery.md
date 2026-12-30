@@ -69,8 +69,7 @@ Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/s
 
 ### Bounded feedback uses one original launch
 
-Checkpoints settle while the worker waits at its report tool.
-Return only settled diagnostics, blockers first.
+The report tool awaits owner feedback: checkpoint, failures, observed delta and prior authorized amendments.
 Stop on unchanged inputs, repeated failure or exhausted feedback.
 An implementation has one local replacement on confirmed clean crash or exhausted single-assignment feedback.
 A child crash never advances sibling receipt revisions.

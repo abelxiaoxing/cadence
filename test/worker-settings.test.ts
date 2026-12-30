@@ -16,7 +16,6 @@ import {
   describeWorkerRuntime,
   projectThinkingBudgets,
   resolveWorkerRuntime,
-  UNATTENDED_RETRY,
   unattendedRuntime,
 } from "../src/worker-model.ts";
 import { canonicalJson } from "../src/worker-public.ts";
@@ -238,7 +237,7 @@ it("explicitly disabled HTTP idle and empty Pi tool selections remain explicit",
   expect(runtime.settings.retry.enabled).toBe(false);
 });
 
-it("an unattended worker's retry budget has a floor under Pi's, stays off when disabled, and merges authorized readonly search tools into edit while honoring explicit defaultTools restrictions", () => {
+it("unattended workers preserve Pi retry ceilings and merge only authorized readonly search tools", () => {
   const inherited = fixture().read();
   expect(inherited.settings.retry).toMatchObject({
     enabled: true,
@@ -246,10 +245,15 @@ it("an unattended worker's retry budget has a floor under Pi's, stays off when d
     maxAgentDelayMs: 60000,
   });
   const patient = unattendedRuntime(inherited);
-  expect(patient.settings.retry).toEqual({
-    ...inherited.settings.retry,
-    ...UNATTENDED_RETRY,
-  });
+  expect(patient.settings.retry).toEqual(inherited.settings.retry);
+  for (const maxRetries of [0, 1]) {
+    const selected = fixture({
+      retry: { maxRetries, maxAgentDelayMs: 2000 },
+    }).read();
+    expect(unattendedRuntime(selected).settings.retry).toEqual(
+      selected.settings.retry,
+    );
+  }
   expect(patient.tools.edit).toEqual([
     ...new Set([...inherited.tools.edit, ...inherited.tools.readonly]),
   ]);
@@ -264,13 +268,6 @@ it("an unattended worker's retry budget has a floor under Pi's, stays off when d
       "ls",
     ]),
   );
-  // Half an hour of backoff at Pi's base delay, not fourteen seconds.
-  const waited = (retry: typeof patient.settings.retry) =>
-    Array.from({ length: retry.maxRetries }, (_, i) =>
-      Math.min(retry.baseDelayMs * 2 ** i, retry.maxAgentDelayMs),
-    ).reduce((sum, ms) => sum + ms, 0);
-  expect(waited(inherited.settings.retry)).toBe(14_000);
-  expect(waited(patient.settings.retry)).toBe(1_710_000);
   // Nothing else of the snapshot changes, and the input is left as it was.
   expect({
     ...patient,
@@ -283,7 +280,7 @@ it("an unattended worker's retry budget has a floor under Pi's, stays off when d
   });
   expect(inherited.settings.retry.maxRetries).toBe(3);
   expect(inherited.tools.edit).toEqual(["read", "bash", "edit", "write"]);
-  expect(describeWorkerRuntime(patient)).toContain("request retries 12");
+  expect(describeWorkerRuntime(patient)).toContain("request retries 3");
   expect(describeWorkerRuntime(patient)).toContain("grep, find, ls");
   // A larger budget of the user's own is kept; a disabled retry stays disabled
   // while still carrying the authorized readonly search tools.

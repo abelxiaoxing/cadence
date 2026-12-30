@@ -7,6 +7,7 @@ import type {
   AgentBeforeSettleEvent,
   BoundaryResult,
 } from "@earendil-works/pi-coding-agent";
+import type { ModelMetrics } from "./worker-public.ts";
 
 const STOPPED =
   "Cadence stopped sustained repetitive tool input before execution.";
@@ -34,6 +35,18 @@ export class EngineerRecovery {
 
   interrupt(): void {
     if (!this.canceled()) this.current?.abort();
+  }
+
+  /** A provider diagnostic mentioning a malformed call must not turn a
+   * transport refusal into a second retry loop at the settle boundary. */
+  ownsMalformed(
+    message: AssistantMessage,
+    failure: ModelMetrics["failure"],
+  ): boolean {
+    if (this.malformed?.message !== message) return false;
+    if (failure === "error") return true;
+    this.malformed = undefined;
+    return false;
   }
 
   get generationStopped(): boolean {

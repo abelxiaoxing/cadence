@@ -38,10 +38,11 @@ Anchors: `src/service/repository-coordination.ts#assertWaitable`, `src/service/r
 
 ### Model-request retries stay inside one SDK session and auth preparations queue cleanly
 
-Unattended workflow workers apply `UNATTENDED_RETRY` as a floor over Pi retry settings unless retries are disabled, retrying only failed responses inside the original worker without replaying commands or steps (except one lone retry for a failed readonly research question).
+Unattended workers narrow Pi's admitted retry budget per failure and honor observable delay hints without adding a retry loop.
+Only a settled readonly process failure may be asked again when retries are enabled; `ModelRequestFailure` never renews a budget.
 Overlapping SDK startup auth resolutions serialize through the worker auth bridge and the owner's preparation queue, which runs one at a time and does not count its waiters, rather than failing on concurrent preflight.
 
-Anchors: `src/worker-model.ts#UNATTENDED_RETRY`, `src/service/model-context.ts#prepareTracked`, `test/worker-model.test.mjs`, `test/workflow-research.test.ts`
+Anchors: `src/worker-retry.ts#WorkerRetry`, `src/service/workflows/research.ts#ModelRequestFailure`, `src/service/model-context.ts#prepareTracked`, `test/worker-model.test.mjs`, `test/workflow-research.test.ts`
 
 ## Stop, maintenance units and startup self-healing
 

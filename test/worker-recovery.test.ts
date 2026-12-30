@@ -112,6 +112,36 @@ it.each(["cancel", "pending", "other", "competing", "owner", "continue"])(
   },
 );
 
+it("does not give a malformed call mentioned by a terminal authentication failure a fresh generation budget", async () => {
+  const recovery = new EngineerRecovery(() => false);
+  const inner = createAssistantMessageEventStream();
+  const stream = await recovery.request(
+    new AbortController().signal,
+    () => inner,
+  );
+  const message = {
+    role: "assistant",
+    content: [],
+    stopReason: "error",
+    errorMessage: "401 Invalid credential for malformed_tool_call",
+  } as unknown as AssistantMessage;
+  inner.push({ type: "error", reason: "error", error: message });
+  inner.end();
+  const failure = await stream.result();
+  expect(recovery.ownsMalformed(failure, "auth")).toBe(false);
+  expect(
+    recovery.beforeSettle({
+      outcome: "error",
+      entries: [],
+      context: {
+        pendingMessages: [],
+        contextEntries: [
+          { sourceEntry: { type: "message", id: "exact", message: failure } },
+        ],
+      },
+    } as unknown as AgentBeforeSettleEvent),
+  ).toBeUndefined();
+});
 it("recovers bounded provider malformed_tool_call errors up to twice on exact message identity", async () => {
   const recovery = new EngineerRecovery(() => false);
   const parent = new AbortController();

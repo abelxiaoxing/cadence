@@ -355,6 +355,7 @@ export async function runEngineer(
     if (live.delivery) await live.delivery.assertTip(cwd);
     else if (head) await runner.unchangedHead(cwd, head);
   };
+  let observedFiles: readonly string[] | undefined;
   const progress = (message: string) => {
     live.run.notice = store.notice(message);
     store.save(live);
@@ -371,6 +372,7 @@ export async function runEngineer(
   };
   if (!previous) saveBaseline(fixed);
   const check = async (report: Report) => {
+    observedFiles = undefined;
     await assertHead();
     if (report.status === "spec_dispute") {
       if (!report.dispute) {
@@ -406,6 +408,7 @@ export async function runEngineer(
     // Only reconciliation has a local origin. Ordinary repairs must still see
     // every edit made before the crash, including changes made before the first report.
     const files = await delta(conflict ? conflictStart : before);
+    observedFiles = files;
     const currentScope = activeTaskScope();
     const currentWrites = activeWrites();
     if (currentScope && !conflict) {
@@ -618,6 +621,7 @@ export async function runEngineer(
         runner.boundedPrompt(start, evidence),
         boundaries,
         check,
+        () => observedFiles,
       );
       await assertHead();
       validateInputs(fixed);

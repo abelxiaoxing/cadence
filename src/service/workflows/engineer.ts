@@ -49,6 +49,7 @@ export class EngineerSession {
     prompt: string,
     boundaries: () => Omit<EngineerTurn, "prompt">,
     check: (report: Report) => Promise<T>,
+    observedFiles?: () => readonly string[] | undefined,
   ) {
     const live = this.live,
       runner = this.runner,
@@ -58,6 +59,7 @@ export class EngineerSession {
     const seen = new Map<string, number>();
     let rounds = 0;
     let exemptRounds = 0;
+    const amendments: string[] = [];
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
     const checkpoint = async (
@@ -66,6 +68,7 @@ export class EngineerSession {
     ): Promise<OwnerFeedback> => {
       if (done || failure) throw new ContractError("stale");
       let feedback: string;
+      let submitted = false;
       try {
         store.assertRunning(live);
         const report = implementationReport(text, secrets);
@@ -75,6 +78,7 @@ export class EngineerSession {
           );
         if (report.status === "blocked")
           throw new Error("Engineer blocked: " + report.summary);
+        submitted = true;
         done = { report, value: await check(report) };
         return null;
       } catch (error) {
@@ -106,13 +110,13 @@ export class EngineerSession {
         const exempt =
           (error as { countTowardFeedbackLimit?: boolean })
             .countTowardFeedbackLimit === false;
+        const record = runner.checkpoint(
+          live,
+          `${id}-feedback`,
+          diagnostic,
+          !exempt,
+        );
         if (exempt) {
-          const record = runner.checkpoint(
-            live,
-            `${id}-feedback`,
-            diagnostic,
-            false,
-          );
           if (++exemptRounds > MAX_SPEC_AMENDMENT_ROUNDS) {
             failure = {
               error: new EngineerExhausted(
@@ -121,19 +125,15 @@ export class EngineerSession {
             };
             return null;
           }
-          feedback = `${diagnostic}\nApply the authorized change in this checkout and submit cadence_report with status "completed" for full verification.`;
+          amendments.push(diagnostic);
+          feedback =
+            'Apply the authorized change in this checkout and submit cadence_report with status "completed" for full verification.';
         } else {
           const key = failureKey(
             error.message + " " + steps.map((s) => s.text).join(" "),
           );
           const repeats = (seen.get(key) ?? 0) + 1;
           seen.set(key, repeats);
-          const record = runner.checkpoint(
-            live,
-            `${id}-feedback`,
-            diagnostic,
-            true,
-          );
           if (++rounds >= MAX_WARM_FEEDBACK_ROUNDS || repeats >= 3) {
             failure = {
               error: new EngineerExhausted(
@@ -144,6 +144,26 @@ export class EngineerSession {
           }
           feedback = `Owner feedback ${rounds}/${MAX_WARM_FEEDBACK_ROUNDS}: ${diagnostic}\nCorrect the problem in this checkout and report again. Do not repeat unchanged work.`;
         }
+        // The latest checkpoint must stand on its own after compaction. Only
+        // the owner observed these files/steps. A report is not a test result.
+        const files = submitted ? observedFiles?.() : undefined;
+        const facts = diagnosticText(
+          JSON.stringify({
+            assignment: id,
+            waveIndex: live.epic?.currentWave,
+            checkpoint: record.id,
+            failedSteps: steps.slice(0, 8).map((step) => step.id),
+            changedFiles: files?.slice(0, 12),
+            changedCount: files?.length,
+          }),
+          2048,
+          secrets,
+        );
+        feedback = [
+          `Owner checkpoint (observations only, not acceptance): ${facts}`,
+          ...amendments,
+          feedback,
+        ].join("\n");
       }
       const scope = boundaries();
       if (initial.writes && !scope.writes)

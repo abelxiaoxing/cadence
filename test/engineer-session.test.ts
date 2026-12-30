@@ -81,6 +81,37 @@ it("keeps one original through two corrections, then joins it", async () => {
   ]);
   expect(f.runner.checkpoint).toHaveBeenCalledTimes(2);
 });
+it("carries only current owner evidence and prior authorized amendments through later corrections", async () => {
+  const f = fixture(Array(4).fill(completed));
+  f.live.epic = { currentWave: 2 } as Live["epic"];
+  class Amendment extends AcceptanceInputError {
+    readonly countTowardFeedbackLimit = false;
+  }
+  let reports = 0;
+  await f.session.run(
+    "stage-2",
+    initial,
+    unrestricted,
+    async () => {
+      if (++reports === 1)
+        throw new Amendment("Audited amendment: unlock test/a.ts");
+      if (reports === 2) throw new AttemptFailure("previous failure", []);
+      if (reports === 3) throw new AttemptFailure("current failure", []);
+      return true;
+    },
+    () => [`src/version-${reports}.ts`],
+  );
+  const turn = f.turns[2];
+  if (!turn || typeof turn === "string")
+    throw Error("Missing owner checkpoint");
+  expect(turn.prompt).toContain('"waveIndex":2');
+  expect(turn.prompt).toContain('"checkpoint":"feedback"');
+  expect(turn.prompt).toContain("src/version-3.ts");
+  expect(turn.prompt).toContain("Audited amendment: unlock test/a.ts");
+  expect(turn.prompt).toContain("current failure");
+  expect(turn.prompt).not.toMatch(/previous failure|version-2/);
+  expect(f.runner.worker).toHaveBeenCalledOnce();
+});
 it("bounds feedback and never cites a running launch as failed evidence", async () => {
   const f = fixture(Array(12).fill(completed));
   let round = 0;

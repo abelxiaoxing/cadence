@@ -8,6 +8,8 @@ import {
   createProvider,
   InMemoryCredentialStore,
   InMemoryModelsStore,
+  isContextOverflow,
+  retryDelayMs,
 } from "@earendil-works/pi-ai";
 import * as api from "@earendil-works/pi-ai/api/openai-responses";
 import {
@@ -27,6 +29,7 @@ import {
   projectSummaryImages,
 } from "../src/tool-image-budget.ts";
 import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
+import { WorkerContext } from "../src/worker-context.ts";
 import {
   createWorkerDispatcher,
   workerDispatcherFactory,
@@ -36,6 +39,7 @@ import {
   WORKER_POLICY,
   WorkerModelState,
 } from "../src/worker-model.ts";
+import { retryAfterMs, WorkerRetry } from "../src/worker-retry.ts";
 
 const model = {
   id: "fixture",
@@ -158,10 +162,10 @@ async function fixture(reply, options = {}) {
     model: selectedModel,
     modelRuntime: runtime,
     thinkingLevel: "off",
-    tools: ["effect"],
+    tools: [options.toolName ?? "effect"],
     customTools: [
       {
-        name: "effect",
+        name: options.toolName ?? "effect",
         label: "effect",
         description: "Fixture effect",
         parameters: Type.Object({ value: Type.Number() }),
@@ -170,7 +174,7 @@ async function fixture(reply, options = {}) {
           await options.effect?.(args.value);
           return {
             content: [
-              { type: "text", text: "effect completed" },
+              { type: "text", text: options.toolText ?? "effect completed" },
               ...(options.pixels ?? []),
             ],
           };
@@ -233,12 +237,17 @@ async function fixture(reply, options = {}) {
     undefined,
     estimateTokens,
   );
+  if (options.unattended)
+    state.retry = new WorkerRetry(session.settingsManager, {
+      isContextOverflow,
+      retryDelayMs,
+    });
   if (extensionLoader)
     await session.bindExtensions({
       mode: "print",
       onError: () => failures.push("extension"),
     });
-  if (options.pixels)
+  if (options.pixels || options.unattended)
     bindWorkerImageBudget(
       session.agent,
       options.settings?.images ?? {},
@@ -250,10 +259,16 @@ async function fixture(reply, options = {}) {
   const unsubscribeRetry = session.subscribe((event) => state.event(event));
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = async (selected, context, options) => {
-    await state.beginRequest();
+    if (!session.isCompacting) await state.beginRequest();
     const observe =
-      options.sessionId === session.sessionId
-        ? state.startActivity(context.messages, selected.contextWindow)
+      !session.isCompacting && options.sessionId === session.sessionId
+        ? state.startActivity(
+            context.messages,
+            selected.contextWindow,
+            (messages) => {
+              context = { ...context, messages };
+            },
+          )
         : undefined;
     expect(selected).toMatchObject({
       id: model.id,
@@ -271,7 +286,7 @@ async function fixture(reply, options = {}) {
         return options.onPayload?.(...args);
       },
       onResponse(...args) {
-        observe?.response(args[0].status);
+        observe?.response(args[0].status, args[0].headers);
         return options.onResponse?.(...args);
       },
       onProviderStreamEvent(...args) {
@@ -327,6 +342,14 @@ async function fixture(reply, options = {}) {
     failures,
     capture,
     start(text, images) {
+      if (options.unattended) {
+        state.memory = new WorkerContext(
+          text,
+          session.settingsManager.getCompactionSettings(selectedModel)
+            .reserveTokens,
+        );
+        state.memory.bind(session.agent);
+      }
       const run = session.prompt(text, { images });
       void run.catch(() => {});
       return run;
@@ -528,6 +551,225 @@ it.each([false, true])(
   },
 );
 
+function rejected(status, message, headers = {}) {
+  return new Response(JSON.stringify({ error: { message } }), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+it("honors a throttle once, restores exponential delays, and never repeats the successful effect", async () => {
+  const f = await fixture(
+    (n) =>
+      n === 1
+        ? response(call)
+        : n === 2
+          ? rejected(429, "Too many requests", {
+              "Retry-After": "17",
+              "X-Private": "CANARY",
+            })
+          : n === 3
+            ? rejected(502, "Bad gateway")
+            : n === 4
+              ? rejected(503, "Unavailable")
+              : response(item),
+    { unattended: true },
+  );
+  try {
+    const running = f.start("One side effect");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.state.progress).toMatchObject({ attempt: 1, delayMs: 17000 });
+    await vi.advanceTimersByTimeAsync(16999);
+    expect(f.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.state.progress).toMatchObject({ attempt: 2, delayMs: 10000 });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(f.state.progress).toMatchObject({ attempt: 3, delayMs: 20000 });
+    await vi.advanceTimersByTimeAsync(20000);
+    await running;
+    await f.capture.final();
+    expect(f.requests).toHaveLength(5);
+    for (const req of f.requests.slice(1))
+      expect(req.input).toEqual(f.requests[1].input);
+    expect(JSON.stringify(f.requests.at(-1))).toContain("effect completed");
+    expect(f.effects).toEqual([1]);
+    const metrics = f.frames
+      .filter(
+        ({ event: e }) =>
+          e.kind === "model-activity" && e.request.phase === "ended",
+      )
+      .map((f) => f.event.request.metrics);
+    expect(metrics.map((m) => m.failure)).toEqual([
+      undefined,
+      "rate-limit",
+      "server",
+      "server",
+      undefined,
+    ]);
+    expect(metrics[1].retryAfterMs).toBe(17000);
+    expect(JSON.stringify(f.frames)).not.toContain("CANARY");
+    expect(f.session.settingsManager.getRetrySettings()).toMatchObject({
+      baseDelayMs: 5000,
+      maxRetries: 6,
+    });
+    expect(f.failures).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+it.each([
+  [400, "invalid parameter timeout", "request", 1],
+  [401, "authentication failed: server error", "auth", 1],
+  [401, "authentication failed: maximum context length exceeded", "auth", 1],
+  [403, "rate limited", "auth", 1],
+  [429, "insufficient_quota", "quota", 1],
+  [429, "rate limited", "rate-limit", 7],
+  [503, "unavailable", "server", 5],
+  [504, "gateway timeout", "timeout", 3],
+  [200, "premature EOF", "network", 4],
+])(
+  "applies the unattended ceiling to %s %s without provider retries",
+  async (status, message, failure, count) => {
+    const f = await fixture(
+      () =>
+        status === 200 ? response(item, false) : rejected(status, message),
+      { unattended: true },
+    );
+    try {
+      const running = f.start("Admitted request");
+      await vi.advanceTimersByTimeAsync(500000);
+      await running;
+      expect(f.requests).toHaveLength(count);
+      expect(f.effects).toEqual([]);
+      expect(
+        f.frames
+          .filter(
+            ({ event: e }) =>
+              e.kind === "model-activity" && e.request.phase === "ended",
+          )
+          .at(-1).event.request.metrics.failure,
+      ).toBe(failure);
+      expect(f.session.messages.at(-1).stopReason).toBe("error");
+      expect(f.failures).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+it.each(["disabled", "zero", "too long", "cancel"])(
+  "does not resend a throttled request: %s",
+  async (mode) => {
+    const f = await fixture(
+      () =>
+        rejected(429, "rate limit", {
+          "retry-after": mode === "too long" ? "61" : "10",
+        }),
+      {
+        unattended: true,
+        settings: {
+          retry: {
+            enabled: mode !== "disabled",
+            maxRetries: mode === "zero" ? 0 : 3,
+            baseDelayMs: 2000,
+            maxAgentDelayMs: 60000,
+          },
+        },
+      },
+    );
+    try {
+      const running = f.start("Once");
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode === "cancel") {
+        expect(f.state.progress?.delayMs).toBe(10000);
+        await f.session.abort();
+      }
+      await vi.advanceTimersByTimeAsync(300000);
+      await running;
+      expect(f.requests).toHaveLength(1);
+      expect(f.state.progress).toBeNull();
+      expect(f.effects).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+it("accepts only valid numeric or canonical date hints, never arbitrary header prefixes", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2030-10-10T00:00:00Z"));
+  expect(
+    retryAfterMs({ "Retry-After": new Date(Date.now() + 7000).toUTCString() }),
+  ).toBe(7000);
+  expect(retryAfterMs({ "Retry-After-Ms": "1500", "retry-after": "0.5" })).toBe(
+    1500,
+  );
+  for (const raw of [
+    "",
+    "-1",
+    "0.1s",
+    "1e3",
+    "tomorrow",
+    new Date(Date.now() - 10000).toUTCString(),
+  ])
+    expect(retryAfterMs({ "retry-after": raw })).toBeUndefined();
+});
+
+it("folds only identical historical reads on the actual Responses request, including a retry", async () => {
+  const toolText = "verbatim source line\n".repeat(320);
+  const f = await fixture(
+    (n) =>
+      n < 4
+        ? response({
+            ...call,
+            id: `fc_${n}`,
+            call_id: `call_${n}`,
+            name: "read",
+          })
+        : n === 4
+          ? rejected(503, "unavailable")
+          : response(item),
+    {
+      unattended: true,
+      toolName: "read",
+      toolText,
+      settings: { compaction: { enabled: false, reserveTokens: 26000 } },
+    },
+  );
+  try {
+    const running = f.start("Inspect the same file");
+    await vi.advanceTimersByTimeAsync(5000);
+    await running;
+    await f.capture.final();
+    expect(f.requests).toHaveLength(5);
+    const wire = f.requests.at(-1);
+    expect(wire.input).toEqual(f.requests[3].input);
+    const results = wire.input.filter(
+      (entry) => entry.type === "function_call_output",
+    );
+    expect(results.map((entry) => entry.call_id)).toEqual([
+      "call_1",
+      "call_2",
+      "call_3",
+    ]);
+    expect(results[0].output).toEqual(results[2].output);
+    expect(JSON.stringify(results[1].output)).toContain(
+      "Identical output to read call call_1",
+    );
+    expect(JSON.stringify(results[2].output)).toContain("verbatim source line");
+    expect(f.effects).toEqual([1, 1, 1]);
+    expect(
+      f.manager
+        .getEntries()
+        .filter((e) => e.type === "message" && e.message.role === "toolResult")
+        .map((e) => e.message.content[0].text),
+    ).toEqual([toolText, toolText, toolText]);
+    expect(f.failures).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
 it("six retries exhaust inside the same session and do not become success", async () => {
   const f = await fixture(() => response(item, false));
   try {
@@ -733,13 +975,18 @@ it("multiple investigation rounds can exceed 20 minutes in one SDK session and s
 });
 it("SDK automatic compaction preserves history and capture selects the actual final response", async () => {
   const f = await fixture((n) => (n === 1 ? response(call) : response(item)), {
+    unattended: true,
     settings: {
       compaction: { enabled: true, reserveTokens: 31000, keepRecentTokens: 0 },
     },
   });
   try {
     const inline = "data:image/png;base64," + "A".repeat(128);
-    const running = f.start(`reference ${inline} ${"context ".repeat(1200)}`);
+    const contract =
+      "Goal Contract abc: only edit src/a; acceptance: test a; do not touch protected.ts.";
+    const running = f.start(
+      `${contract} reference ${inline} ${"context ".repeat(1200)}`,
+    );
     await vi.advanceTimersByTimeAsync(0);
     await running;
     await f.capture.final();
@@ -762,6 +1009,10 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
       "reference [Inline image omitted.]",
     );
     expect(JSON.stringify(summaries)).not.toContain(inline);
+    const restored = JSON.stringify(f.requests.at(-1));
+    expect(restored.split(contract)).toHaveLength(2);
+    expect(restored).not.toContain(inline);
+    expect(f.requests.at(-1).instructions).toEqual(f.requests[0].instructions);
     const ended = f.frames.filter(
       ({ event }) =>
         event.kind === "model-activity" && event.request.phase === "ended",
@@ -773,6 +1024,8 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
       textBytes: 4,
       metrics: {
         compactions: 1,
+        inputBudget: 1000,
+        restoredEntries: 1,
         beforeTokens: expect.any(Number),
         afterTokens: expect.any(Number),
       },
@@ -783,6 +1036,64 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
     await f.close();
   }
 });
+it.each([true, false])(
+  "overflow recovery uses only Pi compaction and never runs a completed effect again (retry enabled: %s)",
+  async (enabled) => {
+    const f = await fixture(
+      (n) =>
+        n === 1
+          ? response(call)
+          : n === 2
+            ? rejected(400, "maximum context length exceeded")
+            : response(item),
+      {
+        unattended: true,
+        settings: {
+          compaction: {
+            enabled: true,
+            keepRecentTokens: 0,
+            reserveTokens: 1000,
+          },
+          retry: { enabled, maxRetries: 3, baseDelayMs: 1000 },
+        },
+      },
+    );
+    try {
+      const running = f.start(
+        "Goal contract: do not overwrite input; acceptance: pass tests.",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await running;
+      const attempts = f.frames.filter(
+        ({ event: e }) =>
+          e.kind === "model-activity" && e.request.phase === "ended",
+      );
+      expect(attempts[1].event.request.metrics.failure).toBe("context");
+      expect(f.frames.some(({ event: e }) => e.kind === "model-retry")).toBe(
+        false,
+      );
+      expect(f.effects).toEqual([1]);
+      expect(
+        f.manager.getEntries().filter((e) => e.type === "compaction"),
+      ).toHaveLength(enabled ? 1 : 0);
+      if (enabled) {
+        expect(attempts).toHaveLength(3);
+        expect(f.session.getLastAssistantText()).toBe("Done");
+        expect(JSON.stringify(f.requests.at(-1))).toContain(
+          "do not overwrite input",
+        );
+        expect(f.requests.at(-1).input).not.toEqual(f.requests[1].input);
+      } else {
+        expect(f.requests).toHaveLength(2);
+        expect(f.session.messages.at(-1).stopReason).toBe("error");
+      }
+      expect(f.failures).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 it("manual compaction uses the provider without publishing a new Agent turn", async () => {
   const f = await fixture(() => response(item), {
     settings: {

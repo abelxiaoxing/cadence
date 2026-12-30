@@ -488,7 +488,7 @@ If there is none yet, it can restore and verify the original sealed commit for t
 An unverified commit is never reported as accepted.
 A blocker stops the assignment; there is no automatic re-planning, replay of canceled work or retry of an unknown operation.
 Transient model-request failures recover inside the original SDK worker, with visible, cancellable backoff; completed tool results stay with that worker, and a workflow stage that holds checkout access keeps it.
-A subagent keeps retrying far longer than an interactive session does (12 retries, about half an hour of backoff, unless you turned Pi's retries off), and the retry line shows what the provider said.
+The retry line shows the provider's reason when available; [workflow retry limits](#waiting-for-an-unstable-provider) never raise your Pi settings.
 An exhausted or nonretryable model request stops the delivery with partial work preserved and the provider's reason on the failed step, rather than rerunning the entire step or launching another model just to diagnose an unavailable provider.
 An unchanged failure and identical recovery strategy cannot become an endless replay loop.
 A concrete external blocker is reported with preserved work, not a generic request to type “continue”.
@@ -528,8 +528,29 @@ There is no extra model call, polling endpoint or request-body log.
   Image bytes count all base64 image blocks, including user attachments, while the tool budget excludes user attachments.
   Automatic compactions count completed threshold or overflow compactions in this worker; before/after sizes are Pi estimates, not billed tokens.
 - Missing observations show a dash or no row.
-  Error categories are diagnostic only.
+  Error categories describe model requests, not failed shell commands or checks.
   An ended request, HTTP status or model summary does not establish tool success, verification or delivery.
+
+## Long assignments and context pressure
+
+For workflow workers, **Input budget** is the model window less Pi's configured compaction reserve, floored at zero.
+Pressure compares the pre-deduplication estimate to that budget, not to the total model window or a provider bill.
+It is a working target, not a hard cut that can discard instructions to fit a request.
+
+- Below 50%, no tool text is folded.
+- At 50%, repeated historical reads, searches and shell output of at least 2,048 UTF-16 code units can refer to an identical earlier result of the same tool and error status.
+  A read can also point to identical text already in the current project instructions.
+- At 85%, the minimum drops to 512 code units.
+  The latest tool batch, distinct file versions and error messages, tool call pairs and owner checkpoints stay available.
+  **Context changes** shows the estimated savings, not a measured cache hit.
+
+The original Pi history, assets and check evidence are unchanged.
+Pi still chooses safe compaction boundaries using its own session estimates and model settings; the pressure indicator does not start another summary request.
+After compaction the worker supplies missing original assignment constraints and the latest owner correction alongside the summary, without resending the user command.
+The correction names the assignment, wave when applicable, checkpoint, failed steps and a bounded sample of changed files when observed.
+Earlier approved test amendments still apply.
+A summary or a report is not proof of acceptance.
+If the required input itself cannot fit, narrow the assignment rather than replaying failed work.
 
 ## Waiting for an unstable provider
 
@@ -539,6 +560,21 @@ Refreshing or leaving the page only detaches; return to observe the same accepte
 Automatic recovery resends only the failed model request: it does not repeat completed tool operations, renew approval, switch models or replay work after a service restart.
 A failed partial answer stays in history and is not presented as a complete reply.
 Waiting, requests and tool work stay in the same SDK session without a total runtime deadline.
+
+For unattended workflows, Pi decides whether a failure is retryable and schedules the only backoff.
+The configured `retry.maxRetries` is an upper bound; `retry.enabled: false` or zero retries disables automatic request recovery.
+All transient failures of the same request share the attempt count even if the category changes.
+
+- Temporary throttling permits at most six retries, server failures four, network or interrupted streams three, and timeouts or other Pi-retryable errors two.
+  A reliable HTTP `Retry-After` or `retry-after-ms` on throttling or server failure can extend that wait, never shorten it.
+  A hint beyond `retry.maxAgentDelayMs` stops the request instead of retrying early.
+- Check credentials, account quota, model capabilities or parameters before continuing a rejected request.
+  A network timeout is not a reason to run the last tool again.
+- With retries and compaction enabled, Pi can compact and retry an overflow or recoverable truncation once, not repeatedly submit the same oversized input.
+  Pi handles its own summary requests separately.
+- A settled readonly research process failure may be retried once in isolation when retries are enabled, but a terminal model failure does not start a fresh worker.
+
+These workflow limits do not change interactive conversations or native Pi settings.
 
 An Engineer with retries enabled can also stop a draft that keeps generating the same tool input and try a different approach once in that session.
 This can happen even for legitimate repetitive data; prefer a short authorized generator or focused edit for bulk changes.

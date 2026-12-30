@@ -2190,6 +2190,8 @@ const eventFaults = [
 const rawCanary = "FABRICATED_RAW_NODE_LEAK_CANARY";
 const captureFixtureImports = `    import { WorkerModelState, WORKER_POLICY, defaultWorkerTools, resolveWorkerRuntime, decodeWorkerRuntime, ownerAuth } from ${JSON.stringify(new URL("../src/worker-model.ts", import.meta.url).href)};
     import { createHash } from "node:crypto";
+    import { WorkerRetry } from ${JSON.stringify(new URL("../src/worker-retry.ts", import.meta.url).href)};
+    import { WorkerContext } from ${JSON.stringify(new URL("../src/worker-context.ts", import.meta.url).href)};
     import { SettingsManager as PublicSettingsManager, createCodingTools, createReadOnlyTools, createPowerShellTool, createLocalPowerShellOperations } from ${JSON.stringify(import.meta.resolve("@earendil-works/pi-coding-agent"))};
     const VERSION = "fixture-sdk";
     const readFileSync = () => Buffer.from("explicit public-boundary fixture worker source");

@@ -101,7 +101,7 @@ it("shows observed generation, not a failure or retry, only while running", () =
   expect(render("en")).not.toContain("Repeating output");
 });
 
-it("keeps per-request diagnostics folded, distinct from session totals and absent for old snapshots", () => {
+function diagnosticsFixture() {
   const value = fixture();
   delete value.retry;
   value.request = {
@@ -121,8 +121,13 @@ it("keeps per-request diagnostics folded, distinct from session totals and absen
         <ChatTurnView turn={recordedTurn(value)} />
       </LocaleProvider>,
     );
+  return { value, request: value.request, render };
+}
+
+it("keeps per-request diagnostics folded, distinct from session totals and absent for old snapshots", () => {
+  const { value, request, render } = diagnosticsFixture();
   expect(render("en")).not.toContain("Request diagnostics");
-  value.request.metrics = {
+  request.metrics = {
     messages: 12,
     contextWindow: 2000,
     estimatedTokens: 1100,
@@ -151,10 +156,13 @@ it("keeps per-request diagnostics folded, distinct from session totals and absen
   expect(waiting).toContain("1 / 2 · 42 historical, 3 current omitted");
   expect(waiting).not.toContain("Provider bill");
   expect(waiting).not.toContain("Cache hit");
+  expect(waiting).not.toContain("Input budget");
+  expect(waiting).not.toContain("Context changes");
+  expect(waiting).not.toContain("Retry-After");
   expect(render("zh")).toContain("最近一次：1800 → 800");
-  value.request.phase = "ended";
+  request.phase = "ended";
   value.status = "completed";
-  Object.assign(value.request.metrics, {
+  Object.assign(request.metrics, {
     httpStatus: 200,
     firstTextMs: 280,
     responseMs: 1500,
@@ -170,6 +178,81 @@ it("keeps per-request diagnostics folded, distinct from session totals and absen
   expect(completed).toContain("USD 0.0012");
   expect(completed).toContain("1.5s · HTTP 200 · Retries: 1");
   expect(render("zh")).toContain("首段文字 280ms");
+});
+
+it("distinguishes network and quota failures from a scheduled retry in both locales", () => {
+  const { value, request, render } = diagnosticsFixture();
+  request.phase = "ended";
+  value.status = "failed";
+  request.metrics = { failure: "network" };
+  expect(render("en")).toContain("Network error");
+  expect(render("zh")).toContain("网络错误");
+  request.metrics = { failure: "quota", httpStatus: 429, retryAfterMs: 4125 };
+  const en = render("en");
+  expect(en).toContain("Quota exhausted");
+  expect(en).toContain("HTTP 429 · Retry-After: at least 4.125s");
+  expect(en).not.toContain("Retrying");
+  const zh = render("zh");
+  expect(zh).toContain("配额已耗尽");
+  expect(zh).toContain("Retry-After：至少 4.125 秒");
+  request.metrics.retryAfterMs = 0;
+  expect(render("en")).toContain("Retry-After: at least 0s");
+});
+
+it("uses the pre-deduplication estimate and usable input budget for pressure, not reported usage", () => {
+  const { request, render } = diagnosticsFixture();
+  request.metrics = {
+    contextWindow: 2000,
+    inputBudget: 1000,
+    beforeProjectionTokens: 850,
+    estimatedTokens: 400,
+    input: 100,
+    cacheRead: 200,
+    cacheWrite: 0,
+    foldedResults: 2,
+    restoredEntries: 3,
+  };
+  const en = render("en");
+  expect(en).toContain("300 / 2000 · 15% · Pi estimate: 400");
+  expect(en).toContain(
+    "Before deduplication: 850 / 1000 estimated tokens · 85% · Critical pressure",
+  );
+  expect(en).toContain(
+    "Duplicate tool results folded: 2 · Estimated savings: 450 tokens · Facts restored after compaction: 3",
+  );
+  const zh = render("zh");
+  expect(zh).toContain("去重前：850 / 1000（估算 token） · 85% · 压力临界");
+  expect(zh).toContain(
+    "折叠重复工具结果 2 条 · 预计节省 450 个 token · 压缩后恢复事实 3 条",
+  );
+  request.metrics.beforeProjectionTokens = 849;
+  expect(render("en")).toContain("84% · Elevated pressure");
+  request.metrics.beforeProjectionTokens = 500;
+  expect(render("zh")).toContain("50% · 压力较高");
+  request.metrics.beforeProjectionTokens = 499;
+  expect(render("en")).toContain("49% · Normal pressure");
+});
+
+it("distinguishes missing observations from zero budget and zero results", () => {
+  const { request, render } = diagnosticsFixture();
+  request.metrics = { inputBudget: 1000, estimatedTokens: 900 };
+  expect(render("en")).toContain(
+    "— / 1000 estimated tokens · Pressure unknown",
+  );
+  request.metrics = { beforeProjectionTokens: 800, restoredEntries: 1 };
+  const partial = render("zh");
+  expect(partial).toContain("800 / —（估算 token） · 压力未知");
+  expect(partial).toContain("压缩后恢复事实 1 条");
+  expect(partial).not.toContain("预计节省");
+  request.metrics = {
+    inputBudget: 0,
+    beforeProjectionTokens: 0,
+    foldedResults: 0,
+  };
+  const empty = render("en");
+  expect(empty).toContain("0 / 0 estimated tokens · Critical pressure");
+  expect(empty).toContain("Duplicate tool results folded: 0");
+  expect(empty).not.toContain("Estimated savings");
 });
 
 it("partial failed replies are labeled as their own message, never concatenated into the final answer", () => {

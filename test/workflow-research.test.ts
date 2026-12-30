@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { beforeEach, expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import {
@@ -16,7 +17,6 @@ import { INVESTIGATIONS } from "../src/service/investigations.ts";
 import { MAX_PARALLEL_RESEARCH } from "../src/service/workflows/research.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
-import { UNATTENDED_RETRY } from "../src/worker-model.ts";
 import { message } from "./helpers/capture-frames.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";
@@ -68,33 +68,39 @@ const answer =
       truncated: false,
     };
   };
-/** A worker whose model request failed for good, as its diagnostic line says. */
-const refusedByProvider = async (
-  ...[, , , options]: Launch
-): Promise<RunResult> => {
-  options?.onNative?.(native("failed", 1) as never, undefined);
-  return {
-    outcome: "failed",
-    closed: true,
-    exitCode: 1,
-    signal: null,
-    durationMs: 1,
-    text: "failed; direct child closed",
-    output: `${JSON.stringify({
-      stage: "assistant-final",
-      class: "model-request-failed",
+/** A nonzero process exit, optionally with a terminal SDK diagnostic. */
+const failedWorker =
+  (diagnostic?: Record<string, unknown>) =>
+  async (...[, , , options]: Launch): Promise<RunResult> => {
+    options?.onNative?.(native("failed", 1) as never, undefined);
+    return {
       outcome: "failed",
-      terminalStopReason: "error",
-      actualResponseStatus: "UNKNOWN",
-      retryAttempts: 12,
-      error: "429 Too Many Requests: concurrency limit reached",
-      cleanupFailures: 0,
-      cleanupSettled: true,
-    })}\nSDK worker failed or returned an incomplete result.\n`,
-    truncated: false,
+      closed: true,
+      exitCode: 1,
+      signal: null,
+      durationMs: 1,
+      text: "failed; direct child closed",
+      output: diagnostic
+        ? `${JSON.stringify({
+            outcome: "failed",
+            cleanupFailures: 0,
+            cleanupSettled: true,
+            ...diagnostic,
+          })}\nSDK worker failed or returned an incomplete result.\n`
+        : "",
+      truncated: false,
+    };
   };
-};
-function fixture() {
+const refusedByProvider = (error: string, retryAttempts: number) =>
+  failedWorker({
+    stage: "assistant-final",
+    class: "model-request-failed",
+    terminalStopReason: "error",
+    actualResponseStatus: "UNKNOWN",
+    retryAttempts,
+    error,
+  });
+function fixture(runtime = fixtureRuntime()) {
   const home = mkdtempSync(join(tmpdir(), "workflow-research-"));
   const cwd = join(home, "project");
   mkdirSync(cwd, { mode: 0o700 });
@@ -122,7 +128,7 @@ function fixture() {
       void p.catch(() => {});
     },
   };
-  const runtimes: unknown[] = [];
+  const runtimes: (typeof runtime)[] = [];
   const workflows = new Workflows({
     coordination,
     owner,
@@ -130,9 +136,9 @@ function fixture() {
     cwd,
     secrets: () => [],
     models: {
-      workerSettings: () => fixtureRuntime(),
+      workerSettings: () => runtime,
       assertCurrent() {},
-      prepareTracked: (input: { runtime: unknown }) => {
+      prepareTracked: (input: { runtime: typeof runtime }) => {
         runtimes.push(input.runtime);
         return {
           result: Promise.resolve({ status: "prepared", prepared: {} }),
@@ -170,48 +176,49 @@ function fixture() {
   return { workflows, research, owner, runtimes, epoch, version };
 }
 it("a question whose worker failed is asked once more, alone, and every answer is recorded as it settles", async () => {
-  const f = fixture();
+  const runtime = fixtureRuntime({
+    retry: { maxRetries: 2, maxAgentDelayMs: 5000 },
+  });
+  const f = fixture(runtime);
   const inFlight = { now: 0, most: 0, second: [] as number[] };
-  let failures = 0;
+  const crash = failedWorker();
   worker.mockImplementation(async (...call: Launch) => {
+    const n = worker.mock.calls.length;
     inFlight.now++;
     inFlight.most = Math.max(inFlight.most, inFlight.now);
     try {
-      await new Promise((resolve) => setImmediate(resolve));
-      // The first question fails the first time it is asked, as the
-      // reported provider did while its siblings were running.
-      if (worker.mock.calls.length <= 3 && failures++ === 0)
-        return await refusedByProvider(...call);
-      if (worker.mock.calls.length > 3) inFlight.second.push(inFlight.now);
-      return await answer(`Answer ${worker.mock.calls.length}`)(...call);
+      await setImmediate();
+      if (n <= 2) return await crash(...call);
+      if (n > 3) inFlight.second.push(inFlight.now);
+      return await answer(`Answer ${n}`)(...call);
     } finally {
       inFlight.now--;
     }
   });
   try {
     const run = await f.research(["one", "two", "three"]);
-    expect(worker).toHaveBeenCalledTimes(4);
-    // Every question is asked at once: nothing limits how many run together.
+    expect(worker).toHaveBeenCalledTimes(5);
     expect(inFlight.most).toBe(3);
-    // The second asking runs by itself.
-    expect(inFlight.second).toEqual([1]);
+    // Two failed workers get one more attempt each, never together.
+    expect(inFlight.second).toEqual([1, 1]);
     expect(run.status).toBe("completed");
     expect(run.notice).toBe("");
     expect(run.steps.map((s) => [s.id.slice(0, 10), s.status])).toEqual([
       ["research-1", "failed"],
-      ["research-2", "completed"],
+      ["research-2", "failed"],
       ["research-3", "completed"],
       ["research-1", "completed"],
+      ["research-2", "completed"],
     ]);
-    expect(run.steps[0]).not.toHaveProperty("investigation");
+    for (const step of run.steps.slice(0, 2)) {
+      expect(step).not.toHaveProperty("investigation");
+      expect(step.text).toBe("failed; direct child closed");
+      expect(f.workflows.investigated(step.childRunId!)).toBe(false);
+    }
     expect(recordedInvestigations([run])).toEqual(
-      [3, 1, 2].map((i) => run.steps[i].childRunId),
+      [3, 4, 2].map((i) => run.steps[i].childRunId),
     );
-    // A failed step says why in the provider's words, not only that it closed.
-    expect(run.steps[0].text).toBe(
-      "The model request failed and automatic retries did not recover it.\nProvider: 429 Too Many Requests: concurrency limit reached (12 automatic retries)",
-    );
-    for (const step of run.steps.slice(1)) {
+    for (const step of run.steps.slice(2)) {
       expect(step.text).toMatch(/^Answer \d$/u);
       // Named by the step's investigation identity or by the step's own id.
       expect(f.workflows.investigated(step.childRunId as string)).toBe(true);
@@ -219,15 +226,9 @@ it("a question whose worker failed is asked once more, alone, and every answer i
         true,
       );
     }
-    expect(f.workflows.investigated(run.steps[0].childRunId as string)).toBe(
-      false,
-    );
-    // Unattended workers are given the patient retry floor.
-    expect(f.runtimes).toHaveLength(4);
-    for (const runtime of f.runtimes)
-      expect(runtime).toMatchObject({
-        settings: { retry: { enabled: true, ...UNATTENDED_RETRY } },
-      });
+    expect(f.runtimes).toHaveLength(5);
+    for (const prepared of f.runtimes)
+      expect(prepared.settings.retry).toEqual(runtime.settings.retry);
   } finally {
     f.workflows.closeHistory();
   }
@@ -235,18 +236,17 @@ it("a question whose worker failed is asked once more, alone, and every answer i
 
 it("an answered question survives its sibling failing twice; the run completes and says what is missing", async () => {
   const f = fixture();
-  worker.mockImplementation(async (...call: Launch) =>
-    (worker.mock.calls.length === 2
-      ? answer("The second answer, from notes.md")
-      : refusedByProvider)(...call),
-  );
+  worker
+    .mockImplementationOnce(failedWorker())
+    .mockImplementationOnce(answer("The second answer, from notes.md"))
+    .mockImplementation(failedWorker());
   try {
     const run = await f.research(["first", "second"]);
     // Asked twice, never a third time.
     expect(worker).toHaveBeenCalledTimes(3);
     expect(run.status).toBe("completed");
     expect(run.notice).toBe(
-      "1 of 2 questions were answered.\nQuestion 1 was not answered (2 attempts): The model request failed and automatic retries did not recover it. Provider: 429 Too Many Requests: concurrency limit reached (12 automatic retries)",
+      "1 of 2 questions were answered.\nQuestion 1 was not answered (2 attempts): failed; direct child closed",
     );
     const answered = run.steps.filter((s) => s.status === "completed");
     expect(answered).toHaveLength(1);
@@ -268,6 +268,62 @@ it("an answered question survives its sibling failing twice; the run completes a
     f.workflows.closeHistory();
   }
 });
+
+it("an exhausted rate limit keeps the provider evidence and sibling answer without a fresh worker budget", async () => {
+  const f = fixture(fixtureRuntime({ retry: { maxRetries: 2 } }));
+  const reason = "429 Too Many Requests: concurrency limit reached";
+  worker
+    .mockImplementationOnce(refusedByProvider(reason, 2))
+    .mockImplementation(answer("Observation in notes.md"));
+  try {
+    const run = await f.research(["rate limited", "usable"]);
+    expect(worker).toHaveBeenCalledTimes(2);
+    expect(run.status).toBe("completed");
+    const [failed, answered] = run.steps;
+    expect(failed.status).toBe("failed");
+    expect(failed.text).toBe(
+      `The model request failed and automatic retries did not recover it.\nProvider: ${reason} (2 automatic retries)`,
+    );
+    expect(run.notice).toBe(
+      `1 of 2 questions were answered.\nQuestion 1 was not answered (1 attempt): ${failed.text.replace("\n", " ")}`,
+    );
+    expect(failed).not.toHaveProperty("investigation");
+    expect(recordedInvestigations([run])).toEqual([answered.childRunId]);
+    expect(
+      f.workflows.investigationSummary(answered.childRunId!),
+    ).toMatchObject({ answer: "Observation in notes.md" });
+    const detail = f.workflows.detail(run.id, failed.id);
+    expect(detail.kind).toBe("file");
+    if (detail.kind === "file")
+      expect(JSON.parse(detail.text).result.output).toContain(reason);
+  } finally {
+    f.workflows.closeHistory();
+  }
+});
+
+it.each([
+  { enabled: false, maxRetries: 3 },
+  { enabled: true, maxRetries: 0 },
+])(
+  "disabled retries ($enabled, $maxRetries) prevent both process and model reasks",
+  async (retry) => {
+    const f = fixture(fixtureRuntime({ retry }));
+    worker
+      .mockImplementationOnce(failedWorker())
+      .mockImplementation(refusedByProvider("429 rate limited", 0));
+    try {
+      const run = await f.research(["worker failure", "model failure"]);
+      expect(worker).toHaveBeenCalledTimes(2);
+      expect(run.status).toBe("failed");
+      expect(run.notice).toContain("Question 1 was not answered (1 attempt)");
+      expect(run.notice).toContain("Question 2 was not answered (1 attempt)");
+      expect(run.notice).toContain("429 rate limited (0 automatic retries)");
+      expect(recordedInvestigations([run])).toEqual([]);
+    } finally {
+      f.workflows.closeHistory();
+    }
+  },
+);
 
 it("cache hits point to the original observation, not a newly dated copy of its preview", async () => {
   const f = fixture();
@@ -381,13 +437,23 @@ it("a zero exit with only whitespace yields no reusable evidence or retry", asyn
 
 it("a run with no answer at all fails, and an unknown or timed-out worker is never asked again", async () => {
   const f = fixture();
-  worker.mockImplementation(refusedByProvider);
+  worker
+    .mockImplementationOnce(refusedByProvider("400 invalid request", 0))
+    .mockImplementation(
+      failedWorker({
+        stage: "auth-model",
+        class: "owner-auth-refused",
+        error: "Authentication refused",
+      }),
+    );
   try {
     const failed = await f.research(["first", "second"]);
-    expect(worker).toHaveBeenCalledTimes(4);
+    expect(worker).toHaveBeenCalledTimes(2);
     expect(failed.status).toBe("failed");
-    expect(failed.notice).toContain("Question 1 was not answered");
-    expect(failed.notice).toContain("Question 2 was not answered");
+    expect(failed.notice).toContain("Question 1 was not answered (1 attempt)");
+    expect(failed.notice).toContain("400 invalid request");
+    expect(failed.notice).toContain("Question 2 was not answered (1 attempt)");
+    expect(failed.notice).toContain("Authentication refused");
     worker.mockReset();
     worker.mockImplementation(async (...[, , , options]: Launch) => {
       options?.onNative?.(native("timeout", null) as never, undefined);
@@ -415,6 +481,42 @@ it("a run with no answer at all fails, and an unknown or timed-out worker is nev
     f.workflows.closeHistory();
   }
 });
+
+it.each(["canceled", "unknown"] as const)(
+  "a %s worker is not asked again",
+  async (outcome) => {
+    const f = fixture();
+    worker.mockImplementation(async (...[, , , options]: Launch) => {
+      const closed = outcome === "canceled";
+      options?.onNative?.(
+        {
+          ...native(outcome, null),
+          closure: closed ? "direct-child-closed" : "unconfirmed",
+          cleanup: closed ? "settled" : "unconfirmed",
+        } as never,
+        undefined,
+      );
+      return {
+        outcome,
+        closed,
+        exitCode: null,
+        signal: null,
+        durationMs: 1,
+        text: outcome,
+        output: "",
+        truncated: false,
+      } satisfies RunResult;
+    });
+    try {
+      const run = await f.research(["unanswered"]);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(run.status).toBe(outcome);
+      expect(recordedInvestigations([run])).toEqual([]);
+    } finally {
+      f.workflows.closeHistory();
+    }
+  },
+);
 
 it("research bounds concurrent workers to MAX_PARALLEL_RESEARCH while completing all questions", async () => {
   const f = fixture();

@@ -58,7 +58,8 @@ Anchors: `src/research-tools.ts#createResearchTools`, `src/worker-workspace.ts#e
 ### Admitted workers freeze one inert Pi settings snapshot for their whole lifetime
 
 Admission observes persisted Pi settings and project trust readonly via `SettingsManager.fromStorage` and projects them into an inert snapshot (`WORKER_POLICY` disables cache warming and provider-internal retries).
-`unattendedRuntime` adapts workflow snapshots by raising the retry floor (when enabled) and merging `runtime.tools.readonly` (`grep`, `find`, `ls`) into `runtime.tools.edit` while preserving explicit Pi `defaultTools` restrictions and leaving ordinary conversations on Pi defaults.
+`unattendedRuntime` merges authorized readonly tools into edit, preserving Pi `defaultTools` and retry ceilings.
+Only a workflow request can narrow the in-memory retry policy at assistant end; restore it for the next turn or summary.
 Each admitted run pins its execution snapshot; the in-memory preferences of admitted work never write back to disk.
 Resource discovery is separate: extensions and MCP are trusted host programs, not immutable copies.
 

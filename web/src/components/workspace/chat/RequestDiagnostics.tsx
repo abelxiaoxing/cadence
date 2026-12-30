@@ -6,7 +6,40 @@ import {
 } from "../../../../../src/worker-public.ts";
 import { cacheMetrics } from "../../../client/cache-usage";
 import { contextPercent } from "../../../client/context-usage";
-import { useT } from "../../../i18n/locale";
+import { type Translator, useT } from "../../../i18n/locale";
+
+const failureLabels = {
+  aborted: "Request canceled",
+  length: "Output limit",
+  auth: "Authentication failed",
+  "rate-limit": "Rate limited",
+  quota: "Quota exhausted",
+  network: "Network error",
+  server: "Provider error",
+  request: "Request rejected",
+  timeout: "Request timeout",
+  context: "Context limit",
+  error: "Request error",
+} as const;
+
+function inputPressure(
+  t: Translator["t"],
+  before: number | undefined,
+  budget: number | undefined,
+) {
+  if (budget === 0) return t("Critical pressure");
+  if (budget === undefined || before === undefined)
+    return t("Pressure unknown");
+  // Don't round up across a pressure threshold or cap an over-budget estimate.
+  const percent = Math.floor((100 * before) / budget);
+  const level =
+    percent >= 85
+      ? t("Critical pressure")
+      : percent >= 50
+        ? t("Elevated pressure")
+        : t("Normal pressure");
+  return `${percent}% · ${level}`;
+}
 
 /** A local display clock only, mounted while inspecting a live request. */
 function RequestAge({ startedAt }: { startedAt: number }) {
@@ -39,19 +72,7 @@ export function RequestDiagnostics({
   const total = cache && cache.totalInput > 0 ? cache.totalInput : undefined;
   const size = total ?? m.estimatedTokens;
   const duration = (ms?: number) => formatCompactDuration(ms, "timeline");
-  const failure =
-    m.failure &&
-    {
-      aborted: t("Request canceled"),
-      length: t("Output limit"),
-      auth: t("Authentication failed"),
-      "rate-limit": t("Rate limited"),
-      server: t("Provider error"),
-      request: t("Request rejected"),
-      timeout: t("Request timeout"),
-      context: t("Context limit"),
-      error: t("Request error"),
-    }[m.failure];
+  const failure = m.failure && t(failureLabels[m.failure]);
   return (
     <details
       className="request-diagnostics msg-context"
@@ -74,6 +95,8 @@ export function RequestDiagnostics({
           {m.httpStatus !== undefined && ` · HTTP ${m.httpStatus}`}
           {m.retry !== undefined &&
             ` · ${t("Retries: {count}", { count: m.retry })}`}
+          {m.retryAfterMs !== undefined &&
+            ` · ${t("Retry-After: at least {seconds}s", { seconds: m.retryAfterMs / 1000 })}`}
         </dd>
         <dt>{t("Request timing")}</dt>
         <dd>
@@ -108,6 +131,39 @@ export function RequestDiagnostics({
             m.estimatedTokens !== undefined &&
             ` · ${t("Pi estimate: {tokens}", { tokens: m.estimatedTokens })}`}
         </dd>
+        {(m.inputBudget !== undefined ||
+          m.beforeProjectionTokens !== undefined) && (
+          <>
+            <dt>{t("Input budget")}</dt>
+            <dd>
+              {t("Before deduplication: {before} / {budget} estimated tokens", {
+                before: m.beforeProjectionTokens ?? "—",
+                budget: m.inputBudget ?? "—",
+              })}
+              {" · "}
+              {inputPressure(t, m.beforeProjectionTokens, m.inputBudget)}
+            </dd>
+          </>
+        )}
+        {(m.foldedResults !== undefined || m.restoredEntries !== undefined) && (
+          <>
+            <dt>{t("Context changes")}</dt>
+            <dd>
+              {t("Duplicate tool results folded: {count}", {
+                count: m.foldedResults ?? "—",
+              })}
+              {!!m.foldedResults &&
+                m.beforeProjectionTokens !== undefined &&
+                m.estimatedTokens !== undefined &&
+                m.beforeProjectionTokens > m.estimatedTokens &&
+                ` · ${t("Estimated savings: {tokens} tokens", { tokens: m.beforeProjectionTokens - m.estimatedTokens })}`}
+              {" · "}
+              {t("Facts restored after compaction: {count}", {
+                count: m.restoredEntries ?? "—",
+              })}
+            </dd>
+          </>
+        )}
         <dt>{t("Request contents")}</dt>
         <dd>
           {t("{messages} messages · {calls} tool calls · {bytes} B tool text", {
