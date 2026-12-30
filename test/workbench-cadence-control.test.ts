@@ -28,6 +28,7 @@ import {
 } from "../src/service/contracts/workbench.ts";
 import {
   clipUnits,
+  type ImageGrant,
   type WorkflowProposal,
   type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
@@ -116,6 +117,7 @@ function fixture(
   const controls = new Map<string, ConversationControl>();
   const live = new Set<string>();
   const proposals = new Map<string, WorkflowProposal>();
+  const grants = new Map<string, ImageGrant>();
   let hasTurnCalls = 0;
   let ioFault: string | undefined;
   const conversations = {
@@ -303,6 +305,7 @@ function fixture(
           cwd: "/project",
         };
         proposals.set(commandId, proposal);
+        if (r.imageGrant) grants.set(commandId, r.imageGrant);
         options.beforeAdmission?.();
       }
       const created = run(
@@ -403,6 +406,7 @@ function fixture(
   return {
     cw,
     proposals,
+    grants,
     model,
     root,
     files,
@@ -625,6 +629,44 @@ it("direct delivery starts cleanly after validation self-correction and another 
   await f.settle(turn);
   f.send(id, "exit", "exit cadence");
   expect(f.cw.records.state(id)).toMatchObject({ enabled: false });
+});
+
+it("binds image permission only to the browser Send whose delivery was claimed", async () => {
+  const f = fixture();
+  const id = randomUUID();
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const imageModel = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  const turn = f.send(id, "enter", `/cadence ${marker}\nDraw`);
+  expect(
+    await f.tool(turn, "cadence_deliver", { ...plan(), imageModel }),
+  ).toMatchObject({ refused: "invalid-plan" });
+  expect(f.grants.size).toBe(0);
+  const started = await f.tool(turn, "cadence_deliver", plan());
+  expect(f.grants.get(String(started.runId))).toEqual({
+    sendId: turn,
+    imageModel,
+  });
+  await f.settle(turn);
+
+  const next = f.send(id, "message", "Another delivery");
+  const plain = await f.tool(next, "cadence_deliver", {
+    ...plan(),
+    goal: marker,
+  });
+  expect(plain.runId).toBe(deriveDeliveryRunId(next));
+  expect(f.grants.has(String(plain.runId))).toBe(false);
+  await f.settle(next);
+
+  const invalid = f.send(id, "message", `${marker} plus another model`);
+  expect(await f.tool(invalid, "cadence_deliver", plan())).toMatchObject({
+    refused: "invalid-image-directive",
+  });
+  expect(f.proposals.has(deriveDeliveryRunId(invalid))).toBe(false);
+  await f.settle(invalid);
 });
 
 it("one browser Send can investigate more than two batches and still start delivery", async () => {
@@ -1680,6 +1722,7 @@ it("design batch validates choices, preserves submitted design across research, 
   );
   const runId = deriveDeliveryRunId(submitted);
   expect(started).toMatchObject({ runId });
+  expect(f.grants.has(runId)).toBe(false);
   expect(f.proposals.get(runId)?.plan).toEqual({
     ...designPlan(),
     outcomes: [

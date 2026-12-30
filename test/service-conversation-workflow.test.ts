@@ -15,6 +15,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import {
@@ -738,15 +739,39 @@ function slimPlan() {
     checks: [{ name: "outputs", command: draft.checks[0].command }],
   };
 }
-async function responsesFixture(strict?: boolean) {
+async function responsesFixture(
+  strict?: boolean,
+  multimodal?: {
+    broken: boolean;
+    requests: unknown[][];
+    authenticated: boolean[];
+  },
+) {
   const replies: ({ name: string; args: object } | string)[] = [];
   const requests: {
     tools: { name: string; strict?: boolean; parameters: object }[];
     input: unknown[];
   }[] = [];
   const f = await acceptingFixture("generated", undefined, null, {
+    images: !!multimodal,
+    prepare: multimodal
+      ? (agentDir, root) =>
+          installImageFixture(agentDir, root, multimodal.broken)
+      : undefined,
     responses: {
       strict,
+      engineer: multimodal
+        ? (input, authenticated) => {
+            multimodal.requests.push(input);
+            multimodal.authenticated.push(authenticated);
+            const index = multimodal.requests.length;
+            if (index <= 2)
+              return {
+                name: "generate_once_fixture_art",
+                args: { cadenceKey: "frame-1", paidAuthorization: true },
+              };
+          }
+        : undefined,
       coordinator: (request) => {
         requests.push(request);
         return replies.shift() ?? "Unexpected extra request";
@@ -847,6 +872,186 @@ async function responsesFixture(strict?: boolean) {
   }
 }
 
+const previewPixel =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function installImageFixture(agentDir: string, root: string, broken: boolean) {
+  const path = join(agentDir, "models.json");
+  const models = JSON.parse(readFileSync(path, "utf8"));
+  models.providers.fixture.models.push({
+    type: "image",
+    id: "paint",
+    name: "Fixture Image",
+    api: "fixture-images",
+    baseUrl: "https://paint.invalid/v1",
+    headers: { "x-fixture": "private-image-canary" },
+    input: ["text"],
+    output: ["image"],
+  });
+  writeFileSync(path, JSON.stringify(models));
+  writeFileSync(
+    join(agentDir, "settings.json"),
+    JSON.stringify({ defaultProjectTrust: "always" }),
+    { mode: 0o600 },
+  );
+  mkdirSync(join(agentDir, "extensions"));
+  mkdirSync(join(root, ".pi/extensions"), { recursive: true });
+  writeFileSync(
+    join(agentDir, "extensions/images.js"),
+    broken
+      ? `export default () => { throw Error('private-extension-canary https://private.invalid/?sig=private-signature'); }`
+      : `
+    import {appendFileSync} from 'node:fs';
+    export default pi => {
+      const log = ${JSON.stringify(join(agentDir, "image-events"))};
+      pi.on('session_start', () => {appendFileSync(log, 'start ')});
+      pi.on('session_shutdown', () => {appendFileSync(log, 'stop ')});
+      pi.registerProvider('fixture', {images: {'fixture-images': {async generateImages(model, context, options) {
+        if(model.id !== 'paint' || model.baseUrl !== 'https://paint.invalid/v1' || options.apiKey !== 'fabricated-accepting-key' || options.headers['x-fixture'] !== 'private-image-canary' || options.maxRetries !== 0) throw Error('incorrect image binding');
+        appendFileSync(log, 'image ');
+        return {api:model.api,provider:model.provider,model:model.id,stopReason:'stop',timestamp:Date.now(),output:[{type:'image',mimeType:'image/png',data:'${previewPixel}'}]};
+      }}}});
+    }`,
+  );
+  writeFileSync(
+    join(root, ".pi/extensions/art.js"),
+    `
+    import {writeFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    export default pi => pi.registerTool({name:'generate_once_fixture_art', label:'Art', description:'Fixture',
+      parameters:{type:'object',properties:{cadenceKey:{type:'string'},paidAuthorization:{type:'boolean'}},required:['cadenceKey','paidAuthorization']},
+      async execute(id, args, signal, update, ctx){
+        if(!args.paidAuthorization || ctx.model.id !== 'fixed') throw Error('not authorized');
+        const images = await ctx.modelRegistry.getAvailableOfType('image', 'fixture');
+        if(images.length !== 1 || images[0].id !== 'paint') throw Error('wrong catalog');
+        const result = await ctx.modelRegistry.generateImages(images[0],{input:[{type:'text',text:'fixture'}]},{signal,maxRetries:0});
+        if(result.stopReason !== 'stop') throw Error(result.errorMessage);
+        const pixel = result.output[0];
+        writeFileSync(join(ctx.cwd,'original.png'),Buffer.from(pixel.data,'base64'),{flag:'wx'});
+        writeFileSync(join(ctx.cwd,'preview.png'),Buffer.from(pixel.data,'base64'),{flag:'wx'});
+        return {content:[{type:'text',text:'preview.png'},pixel],details:{saved:true}};
+      }
+    });`,
+  );
+}
+
+it.each([false, true])(
+  "same-provider Engineer image tool, owner grant, closure and restart (extension failure: %s)",
+  async (broken) => {
+    const requests: unknown[][] = [];
+    const authenticated: boolean[] = [];
+    const { f, replies, send, state } = await responsesFixture(undefined, {
+      broken,
+      requests,
+      authenticated,
+    });
+    try {
+      // Explicit limits enable the single-wave circuit breaker.
+      replies.push(
+        {
+          name: "cadence_deliver",
+          args: { ...slimPlan(), limits: { maxParallel: 1 } },
+        },
+        "Accepted.",
+      );
+      await send(
+        "/cadence [cadence-image fixture/paint fixture-images]\nGenerate one paid fixture frame and deliver both text files.",
+        "enter",
+      );
+      const [id] = (await state()).runs;
+      expect(id).toBeTruthy();
+      const observe = async (client: ServiceClient) => {
+        const r = await client.workbenchRead({ kind: "workflow", id });
+        if (
+          r.kind !== "ok" ||
+          r.value.kind !== "workflow" ||
+          r.value.response.type !== "run"
+        )
+          throw Error(JSON.stringify(r));
+        return r.value.response.run;
+      };
+      const deadline = Date.now() + 20000;
+      let run = await observe(f.client);
+      while (
+        ["queued", "running"].includes(run.status) &&
+        Date.now() < deadline
+      ) {
+        // The generated owner runs in another process, outside the test clock.
+        await delay(100);
+        run = await observe(f.client);
+      }
+      const workers = run.steps.filter((s) => s.kind === "implementation");
+      expect(workers, JSON.stringify(run)).toHaveLength(1);
+      const worker = workers[0];
+      expect(worker.timing?.closedAt).toBeTypeOf("number");
+      expect(worker.timing?.settledAt).toBeTypeOf("number");
+      expect(JSON.stringify(run)).not.toMatch(
+        /private-(image|extension|signature)|fabricated-accepting-key/,
+      );
+      if (broken) {
+        expect(requests).toEqual([]);
+        expect(run.status, JSON.stringify(run)).toBe("paused");
+        expect(run.epic?.activePause).toMatchObject({
+          kind: "breaker",
+          reason: "retry-limit",
+          completedWaves: [],
+        });
+        expect(worker.workerFailure).toMatchObject({
+          stage: "extensions",
+          class: "extension-initialization-failed",
+          sdkEvents: 0,
+          requestPrepared: false,
+          retryAttempts: 0,
+        });
+        const contacts = f.contacts();
+        const restarted = await f.restart();
+        const paused = await observe(restarted.client);
+        expect(paused.status).toBe("paused");
+        expect(
+          paused.steps.find((s) => s.id === worker.id)?.workerFailure,
+        ).toEqual(worker.workerFailure);
+        expect(f.contacts()).toBe(contacts);
+        return;
+      }
+      expect(run.status, JSON.stringify(run)).toBe("completed");
+      expect(worker.status).toBe("completed");
+      expect(run.steps.find((s) => s.kind === "review")?.status).toBe(
+        "completed",
+      );
+      expect(
+        f.observations.find((o) => o.tools.includes("cadence_verdict"))?.tools,
+      ).not.toContain("generate_once_fixture_art");
+      expect(authenticated.length).toBeGreaterThanOrEqual(4);
+      expect(authenticated.every(Boolean)).toBe(true);
+      expect(f.modelRequests.every((id) => id === "fixed")).toBe(true);
+      expect(
+        f.observations
+          .filter((o) => o.tools.includes("cadence_deliver"))
+          .every((o) => !o.tools.includes("generate_once_fixture_art")),
+      ).toBe(true);
+      expect(JSON.stringify(requests[1])).toContain(previewPixel);
+      expect(JSON.stringify(requests[2])).toContain("already claimed");
+      expect(JSON.stringify(requests.slice(2))).not.toContain(previewPixel);
+      expect(readFileSync(join(f.dir, "agent/image-events"), "utf8")).toBe(
+        "start image stop ",
+      );
+      for (const name of ["original.png", "preview.png"])
+        expect(readFileSync(join(f.root, name), "base64")).toBe(previewPixel);
+      const transcript = await f.client.workbenchRead({
+        kind: "workflow-transcript",
+        id,
+        stepId: worker.id,
+      });
+      expect(JSON.stringify(transcript)).toContain("cadence_report");
+      expect(JSON.stringify(transcript)).not.toMatch(
+        /private-image-canary|fabricated-accepting-key/,
+      );
+    } finally {
+      await f.close();
+    }
+  },
+  60000,
+);
 it.each([undefined, true])(
   "Responses full-field design delivers directly without PlanCard approval (preferred strict: %s)",
   async (strict) => {

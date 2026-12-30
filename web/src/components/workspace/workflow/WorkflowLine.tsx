@@ -16,7 +16,10 @@ import {
 } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { WorkbenchStreamClient } from "../../../client/observer";
-import type { RunReader } from "../../../client/workflow-observation";
+import {
+  type RunReader,
+  refreshWatchedRun,
+} from "../../../client/workflow-observation";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import { CopyButton } from "../../rich/CopyButton";
@@ -509,7 +512,7 @@ export function WorkflowStop({
         className="ghost workflow-line-stop"
         aria-label={t("Cancel workflow — request stop")}
         title={t("Cancel workflow — request stop")}
-        disabled={busy || !canCancelWorkflow?.(run)}
+        disabled={workflowPaused(run) || busy || !canCancelWorkflow?.(run)}
         onClick={stop}
       >
         <FiSquare aria-hidden="true" />
@@ -589,9 +592,10 @@ export function WorkflowLine({
   const unmerged = d?.integration.status === "branch" ? d : undefined;
   const commit = merged(run);
   const epic = run.epic;
+  const pause = epic?.activePause ?? epic?.activeBreaker;
   const epicTag =
-    paused && epic?.activeBreaker
-      ? tx(epic.activeBreaker.reason)
+    paused && pause
+      ? tx(pause.reason)
       : epic && !running && epic.totalWaves > 0
         ? t("Wave {current} of {total}", {
             current: Math.min(epic.currentWave + 1, epic.totalWaves),
@@ -612,6 +616,7 @@ export function WorkflowLine({
     workflowDuration(run, t),
   ]);
   const reason =
+    (paused && t("Not running. Expand to review recovery options.")) ||
     unmerged?.integration.reason ||
     d?.cleanup.reason ||
     (!live && run.status !== "completed"
@@ -763,6 +768,10 @@ export function WorkflowLineProgress({
   const paged = useStepPages(reader, run);
   const steps = reader ? paged.steps : run.steps;
   const hasEpicWaves = Boolean(run.epic?.waves.length);
+  const refreshAfterDecision = () => {
+    if (reader) refreshWatchedRun(reader, run.id);
+    onChanged?.();
+  };
   const isMultiWaveEpic = Boolean(run.epic && run.epic.totalWaves > 1);
   const currentWaveIndex = isMultiWaveEpic
     ? Math.max(
@@ -788,13 +797,13 @@ export function WorkflowLineProgress({
         reader={reader}
         client={client}
         canAct={canRecoverWorkflow}
-        onChanged={onChanged}
+        onChanged={refreshAfterDecision}
       />
       <CircuitBreakerPanel
         run={run}
         client={client}
         canAct={canRecoverWorkflow}
-        onChanged={onChanged}
+        onChanged={refreshAfterDecision}
       />
       <EpicWavePanel
         run={run}
@@ -804,7 +813,7 @@ export function WorkflowLineProgress({
         now={now}
         client={client}
         canAct={canRecoverWorkflow}
-        onChanged={onChanged}
+        onChanged={refreshAfterDecision}
         onOpenStep={onOpenStep}
       />
       {!!run.deviations?.length && <Deviations run={run} />}

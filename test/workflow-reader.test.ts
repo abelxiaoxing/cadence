@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -97,6 +98,78 @@ function makeProposal(
 }
 
 describe("WorkflowReader and stopped-owner cold workflow reads", () => {
+  it("recovers 2.5.17 paused worker counters from its own result without rewriting old records or guessing a cause", () => {
+    const f = setupDir();
+    try {
+      const files = new PrivateFiles(f.stateHome, false);
+      const root = join(f.stateHome, "workflows-v1");
+      const id = randomUUID(),
+        stepId = "implement-1";
+      const path = join(root, "runs", id, "state.json");
+      const state = canonicalJson({
+        id,
+        epoch: randomUUID(),
+        goal: "fixture",
+        status: "paused",
+        phase: "finished",
+        stage: "Implement",
+        notice: "Paused",
+        mergedCommit: null,
+        humanReviewed: false,
+        steps: [
+          {
+            id: stepId,
+            kind: "implementation",
+            status: "failed",
+            childRunId: randomUUID(),
+            text: "Worker failed",
+            exitCode: 1,
+            truncated: false,
+          },
+        ],
+      });
+      const observed = {
+        stage: "prompt",
+        class: "sdk-failure",
+        sdkEvents: 0,
+        preflight: "UNKNOWN",
+        requestPrepared: false,
+        actualResponseStatus: "UNKNOWN",
+        retryAttempts: 0,
+        modelOutputBytes: 0,
+      };
+      files.create(path, state);
+      const resultPath = join(root, "runs", id, `results/${hash(stepId)}.json`);
+      const result = canonicalJson({
+        stepId,
+        result: {
+          output: JSON.stringify({
+            ...observed,
+            outcome: "failed",
+            cleanupSettled: true,
+            error: "do not expose",
+          }),
+        },
+      });
+      files.create(resultPath, result);
+      const reader = new WorkflowReader({
+        root,
+        files,
+        secrets: () => [],
+        assertCurrent: () => {},
+      });
+      const view = reader.view(id);
+      if (view.kind !== "workflow" || view.response.type !== "run")
+        throw Error("Missing paused run");
+      const run = decodeWorkflowRun(view.response.run);
+      expect(run.status).toBe("paused");
+      expect(run.steps[0].workerFailure).toEqual(observed);
+      expect(readFileSync(path, "utf8")).toBe(state);
+      expect(readFileSync(resultPath, "utf8")).toBe(result);
+    } finally {
+      f.cleanup();
+    }
+  });
   it("cold-reads settled runs, steps, details, transcripts, agreements and redacts secrets", () => {
     const f = setupDir();
     try {

@@ -1,5 +1,9 @@
 /** Conversation workflow DTOs. Plans are data; only fresh user confirmation admits execution. */
-import { PLAN_OUTCOME_INPUT } from "../../worker-public.ts";
+import {
+  decodeImageModelSelector,
+  type ImageModelSelector,
+  PLAN_OUTCOME_INPUT,
+} from "../../worker-public.ts";
 import {
   bool,
   ContractError,
@@ -182,6 +186,8 @@ export interface WorkflowPlan {
   areas?: string[];
   documents?: string[];
   policy?: WorkflowPolicy;
+  /** Sealed by the owner from this delivery's user Send, never from a plan input. */
+  imageModel?: ImageModelSelector;
   /** Scheduling hint, never a route or a write grant. */
   parallel?: boolean;
   /** Optional retained failed/canceled local-merge run to seed this delivery from. */
@@ -416,8 +422,80 @@ export interface WorkflowStepLive {
   firstTokenMs?: number;
   costUsd?: number;
 }
+/** Display evidence only. Never copy provider prose or diagnostic JSON to this field. */
+export interface WorkerFailure {
+  stage: string;
+  class: string;
+  sdkEvents: number;
+  preflight: string;
+  requestPrepared: boolean;
+  actualResponseStatus: number | "UNKNOWN";
+  retryAttempts: number;
+  modelOutputBytes: number;
+}
+export function decodeWorkerFailure(value: unknown): WorkerFailure {
+  const o = closed(value, [
+    "stage",
+    "class",
+    "sdkEvents",
+    "preflight",
+    "requestPrepared",
+    "actualResponseStatus",
+    "retryAttempts",
+    "modelOutputBytes",
+  ]);
+  return {
+    stage: oneOf(o.stage, [
+      "setup",
+      "auth-model",
+      "extensions",
+      "session",
+      "preflight",
+      "prompt",
+      "assistant-final",
+      "network",
+      "settings",
+      "ready",
+      "events",
+      "cleanup",
+    ] as const),
+    class: oneOf(o.class, [
+      "provider-registration-conflict",
+      "model-auth-unavailable",
+      "model-not-registered",
+      "auxiliary-model-unavailable",
+      "auxiliary-model-not-authorized",
+      "extension-initialization-failed",
+      "prompt-preflight-failed",
+      "transport-failure",
+      "provider-timeout",
+      "sdk-failure",
+      "model-request-failed",
+      "model-generation-stopped",
+      "model-substitution",
+      "tool-substitution",
+      "preflight-rejected",
+      "unsupported-model",
+      "unsupported-network",
+      "owner-auth-lost",
+      "terminal-incomplete",
+      "event-projection-failed",
+      "cleanup-failure",
+    ] as const),
+    sdkEvents: integer(o.sdkEvents, 0),
+    preflight: oneOf(o.preflight, ["UNKNOWN", "accepted", "rejected"] as const),
+    requestPrepared: bool(o.requestPrepared),
+    actualResponseStatus:
+      o.actualResponseStatus === "UNKNOWN"
+        ? ("UNKNOWN" as const)
+        : integer(o.actualResponseStatus, 100, 599),
+    retryAttempts: integer(o.retryAttempts, 0),
+    modelOutputBytes: integer(o.modelOutputBytes, 0),
+  };
+}
 export interface WorkflowStep {
   live?: WorkflowStepLive;
+  workerFailure?: WorkerFailure;
   /** Zero-based Epic wave index recorded by the owner when running under an Epic. */
   waveIndex?: number;
   /** Stable milestoneId recorded by the owner for v2 Epic steps. */
@@ -655,6 +733,47 @@ export function continuationCandidate(run: WorkflowRun): boolean {
       : d.workspace.head === d.binding.target.head)
   );
 }
+/** Separate from coordinator arguments; the owner checks the Send/run binding. */
+export interface ImageGrant {
+  sendId: string;
+  imageModel: ImageModelSelector;
+}
+export function decodeImageGrant(value: unknown): ImageGrant {
+  const o = closed(value, ["sendId", "imageModel"]);
+  return {
+    sendId: decodeId(o.sendId),
+    imageModel: decodeImageModelSelector(o.imageModel),
+  };
+}
+
+export const INVALID_IMAGE_DIRECTIVE =
+  "Invalid image authorization. Use [cadence-image provider/model api] alone on the first line of your Send. Nothing was started.";
+
+/** Only the first line of a real user Send may opt in. null means a malformed
+ * directive: never start a delivery by dropping or repairing it. */
+export function imageModelForSend(
+  message: string,
+): ImageModelSelector | null | undefined {
+  const prefix = /^\/cadence(?:[ \t]+|\r?\n)/u.exec(message);
+  const goal = prefix ? message.slice(prefix[0].length) : message;
+  if (!goal.startsWith("[cadence-image")) return undefined;
+  const match =
+    /^\[cadence-image ([^/\s]{1,128})\/(\S{1,128}) (\S{1,128})\](?=\r?\n|$)/u.exec(
+      goal,
+    );
+  if (!match) return null;
+  try {
+    return decodeImageModelSelector({
+      provider: match[1],
+      model: match[2],
+      api: match[3],
+    });
+  } catch (error) {
+    if (error instanceof ContractError) return null;
+    throw error;
+  }
+}
+
 export type WorkflowRequest =
   | {
       action: "research";
@@ -663,7 +782,12 @@ export type WorkflowRequest =
       roots?: string[];
       model: ChoiceVersion;
     }
-  | { action: "deliver"; plan: ProposalInput; model: ChoiceVersion }
+  | {
+      action: "deliver";
+      plan: ProposalInput;
+      model: ChoiceVersion;
+      imageGrant?: ImageGrant;
+    }
   | { action: "cancel"; runId: string; executionId?: string }
   | {
       action: "resume";
@@ -1280,7 +1404,12 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
       "outcomes",
       "acceptanceKind",
       ...(stored
-        ? ["agreementVersion", "verificationMode", "repositoryCheckCount"]
+        ? [
+            "agreementVersion",
+            "verificationMode",
+            "repositoryCheckCount",
+            "imageModel",
+          ]
         : []),
       "build",
       "links",
@@ -1545,6 +1674,10 @@ function decodePlan(v: unknown, stored: boolean): StoredWorkflowPlan {
       "verify-green",
       "red-green",
     ]);
+  }
+  if (o.imageModel !== undefined) {
+    if (result.agreementVersion !== 1) throw new ContractError("invalid");
+    result.imageModel = decodeImageModelSelector(o.imageModel);
   }
   if (result.continueFrom !== undefined) {
     if (result.delivery !== "local-merge")
@@ -2214,7 +2347,8 @@ export function isHistoricalTestFirst(plan: StoredWorkflowPlan): boolean {
 export function currentAgreementTerms(plan: StoredWorkflowPlan) {
   if (isArchivedPlan(plan) || isHistoricalTestFirst(plan))
     issue("continueFrom", "historical agreement is read-only");
-  const { verificationMode: _mode, ...terms } = plan;
+  // A continuation is a new delivery, not a resumption of the original Send.
+  const { verificationMode: _mode, imageModel: _image, ...terms } = plan;
   return { ...terms, agreementVersion: 1 as const };
 }
 export function readableOutcomes(p: WorkflowPlan): string {
@@ -2228,8 +2362,11 @@ export function readableOutcomes(p: WorkflowPlan): string {
   );
   return `\n\n## Selected results and their binding execution limits\n${rows.join("\n\n")}`;
 }
+function imagePermission({ provider, model, api }: ImageModelSelector) {
+  return `[cadence-image ${provider}/${model} ${api}]\nThe user authorized the Engineer to use only this image model and API for the agreed work in this run. No other paid services or purchases are authorized by this directive.`;
+}
 const agreementText = (p: WorkflowPlan) =>
-  `# ${p.goal}${readableOutcomes(p)}\n\nTechnical design: ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
+  `# ${p.goal}${readableOutcomes(p)}\n\nTechnical design: ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}${p.imageModel ? `\n\n${imagePermission(p.imageModel)}` : ""}`;
 export function workflowContext(p: WorkflowPlan): string {
   return text(agreementText(p), WORKFLOW_LIMITS.context, true);
 }
@@ -2780,9 +2917,17 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
     };
   }
   if (action === "deliver") {
-    const o = closed(v, ["action", "plan", "model"]);
+    const o = closed(v, [
+      "action",
+      "plan",
+      "model",
+      ...(Object.hasOwn(v ?? {}, "imageGrant") ? ["imageGrant"] : []),
+    ]);
     return {
       action,
+      ...(o.imageGrant === undefined
+        ? {}
+        : { imageGrant: decodeImageGrant(o.imageGrant) }),
       plan:
         Object.hasOwn(o.plan ?? {}, "continueFrom") &&
         !Object.hasOwn(o.plan ?? {}, "goal")
@@ -3207,6 +3352,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(Object.hasOwn(v ?? {}, "waveIndex") ? ["waveIndex"] : []),
         ...(Object.hasOwn(v ?? {}, "milestoneId") ? ["milestoneId"] : []),
         ...(Object.hasOwn(v ?? {}, "attemptNo") ? ["attemptNo"] : []),
+        ...(Object.hasOwn(v ?? {}, "workerFailure") ? ["workerFailure"] : []),
         ...(Object.hasOwn(v ?? {}, "timing") ? ["timing"] : []),
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
@@ -3232,6 +3378,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         throw new ContractError("invalid");
       return {
         ...(s.expectedRed ? { expectedRed: true as const } : {}),
+        ...(s.workerFailure === undefined
+          ? {}
+          : { workerFailure: decodeWorkerFailure(s.workerFailure) }),
         ...(s.live === undefined
           ? {}
           : {
@@ -3384,6 +3533,7 @@ export function readableWorkflowPlan(p: StoredWorkflowPlan): string {
     `## Technical design\n${p.design}`,
     `## Decisions\n${p.decisions}`,
     `## Acceptance\n${p.acceptance}`,
+    p.imageModel && imagePermission(p.imageModel),
     p.contract?.milestones?.length &&
       p.contract.milestones.length > 1 &&
       `## Milestones (${p.contract.milestones.length})\n${p.contract.milestones

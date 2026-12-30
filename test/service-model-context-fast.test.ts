@@ -2,6 +2,7 @@
 // reload retention, auth.json priority, thinking projection and redaction
 // literals. No owner processes and no child SDK workers.
 import { randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -15,7 +16,11 @@ import type { CreateModelRuntimeOptions } from "@earendil-works/pi-coding-agent"
 import { beforeEach, expect, it, vi } from "vitest";
 import { decodeModelCatalog } from "../src/service/contracts/models.ts";
 import { sourceIdentity } from "../src/service/model-config.ts";
-import { OwnerModelContext } from "../src/service/model-context.ts";
+import {
+  type ModelPreparationInput,
+  OwnerModelContext,
+  type ServerModelEnvelope,
+} from "../src/service/model-context.ts";
 import type {
   ModelSelection,
   ModelSelector,
@@ -216,6 +221,283 @@ beforeEach(() => {
       ),
     getProvider: () => ({ auth: { apiKey: {} } }),
   };
+});
+
+function editInput(f: Fixture, provider = "fixture") {
+  const request = workerRequest(
+    f.context.retainSelection(selector("fixture", "m")),
+  );
+  request.purpose = "edit";
+  request.role.role = "implementation-worker";
+  return {
+    request,
+    runtime: fixtureRuntime(),
+    imageModel: { provider, model: "m", api: "fixture-images" },
+    operationId: randomUUID(),
+    epoch: f.epoch,
+    signal: new AbortController().signal,
+    current: () => true,
+    journal: { preparation: vi.fn(), settlement: vi.fn() },
+  } satisfies ModelPreparationInput;
+}
+
+async function launch(f: Fixture, input: ModelPreparationInput) {
+  const tracked = f.context.prepareTracked(input);
+  const result = await tracked.result;
+  await tracked.settled;
+  if (result.status !== "prepared") throw new Error(JSON.stringify(result));
+  const envelope = result.prepared.consume(
+    JSON.stringify,
+    (encoded) => JSON.parse(encoded) as ServerModelEnvelope,
+  );
+  return { envelope, prepared: result.prepared };
+}
+
+it.each(["fixture", "art"])(
+  "Pi resolves private image auth for %s without replacing same-ID chat or publishing an image candidate",
+  async (provider) => {
+    seam.create = (options) => seam.realCreate!(options);
+    const image = {
+      type: "image",
+      id: "m",
+      api: "fixture-images",
+      baseUrl: "http://127.0.0.1:9/pixels",
+      headers: { "X-Image": "$PIXELS" },
+    };
+    const art = {
+      imageModelOverrides: { m: { headers: { "X-Override": "$STYLE" } } },
+    };
+    const chat = {
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:9/chat",
+      models: [{ id: "m", headers: { "X-Chat": "chat-header-only" } }],
+    };
+    const models = {
+      providers:
+        provider === "fixture"
+          ? { fixture: { ...chat, ...art, models: [image, ...chat.models] } }
+          : { fixture: chat, art: { ...art, models: [image] } },
+    };
+    const f = await fixture({
+      auth: {
+        fixture: { type: "api_key", key: "fixture-chat-key" },
+        [provider]: {
+          type: "api_key",
+          key: `${provider}-key-000000`,
+          env: { PIXELS: "image-only-header", STYLE: "image-override" },
+        },
+      },
+      models,
+    });
+    const input = editInput(f, provider);
+    const { envelope, prepared } = await launch(f, input);
+    expect(envelope.model.baseUrl).toBe(chat.baseUrl);
+    expect(envelope.auth.headers).toEqual({ "X-Chat": "chat-header-only" });
+    expect(envelope.imageModel).toMatchObject({
+      provider,
+      type: "image",
+      api: image.api,
+      id: image.id,
+      baseUrl: image.baseUrl,
+    });
+    expect(envelope.imageModel).not.toHaveProperty("headers");
+    expect(JSON.stringify(envelope.imageModel)).not.toContain("key-000000");
+    expect(f.context.observe()).toEqual([input.request.model]);
+    expect(f.context.catalog().entries.map((m) => m.api)).toEqual([chat.api]);
+    input.imageModel.provider = "unapproved";
+    expect(await prepared.refreshImageAuth!()).toMatchObject({
+      apiKey: `${provider}-key-000000`,
+      headers: {
+        "X-Image": "image-only-header",
+        "X-Override": "image-override",
+      },
+    });
+    expect(await prepared.refreshAuth()).toEqual(envelope.auth);
+    expect(input.journal.preparation).toHaveBeenCalledTimes(3);
+    expect(input.journal.settlement).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(input.journal.settlement.mock.calls)).not.toContain(
+      "key-000000",
+    );
+
+    image.baseUrl = "http://127.0.0.1:9/replaced";
+    writeJson(f.models, models);
+    await f.context.reloadCatalog();
+    await expect(prepared.refreshImageAuth!()).rejects.toThrow(
+      /^auxiliary-model-unavailable$/,
+    );
+    expect(await prepared.refreshAuth()).toEqual(envelope.auth);
+  },
+);
+
+it("requires edit authorization and an exact image lookup before any auth operation", async () => {
+  const getAuth = vi.fn(async () => ({ auth: { apiKey: "chat-only-key" } }));
+  seam.runtime.getAuth = getAuth;
+  const f = await fixture();
+  const input = editInput(f);
+  const request = workerRequest(input.request.model);
+  await expect(f.context.prepare({ ...input, request })).resolves.toMatchObject(
+    {
+      status: "refused",
+      error: { code: "forbidden" },
+    },
+  );
+  for (const [purpose, role] of [
+    ["plan", "route-planner"],
+    ["verify", "independent-verifier"],
+  ] as const) {
+    await expect(
+      f.context.prepare({
+        ...input,
+        request: { ...request, purpose, role: { ...request.role, role } },
+      }),
+    ).resolves.toMatchObject({
+      status: "refused",
+      error: { code: "forbidden" },
+    });
+  }
+  const imageModel = { ...input.imageModel, baseUrl: "untrusted" };
+  await expect(
+    f.context.prepare({ ...input, imageModel }),
+  ).resolves.toMatchObject({ status: "refused", error: { code: "invalid" } });
+  for (const getModel of [
+    () => undefined,
+    () => model("m"),
+    () => ({ ...model("m"), type: "image", output: ["image"] }),
+    () => {
+      throw new Error("fixture-secret-from-sdk");
+    },
+  ]) {
+    seam.runtime.getModelOfType = getModel;
+    const result = await f.context.prepare(input);
+    expect(result).toMatchObject({
+      status: "refused",
+      error: {
+        code: "auth-unavailable",
+        detail: "auxiliary-model-unavailable",
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain("fixture-secret");
+  }
+  expect(getAuth).not.toHaveBeenCalled();
+  expect(input.journal.preparation).not.toHaveBeenCalled();
+  const plain = await launch(f, { ...input, imageModel: undefined });
+  expect(plain.prepared).not.toHaveProperty("refreshImageAuth");
+  expect(plain.envelope).not.toHaveProperty("imageModel");
+});
+
+it("shares observed OAuth renewal with chat, rejects unobserved rotation and forbidden image auth env", async () => {
+  const credential = {
+    type: "oauth",
+    access: "initial-access-token",
+    refresh: "fixture-refresh-token",
+    expires: Number.MAX_SAFE_INTEGER,
+  };
+  const f = await fixture({ auth: { fixture: credential } });
+  seam.runtime.getProvider = () => ({ auth: { oauth: {} } });
+  seam.runtime.getModelOfType = () => ({
+    ...model("m"),
+    type: "image",
+    api: "fixture-images",
+    output: ["image"],
+    headers: { "X-Secret": "image-only-header" },
+  });
+  let forbidden = false;
+  const getAuth = vi.fn(async (m: { type?: string }) => {
+    if (m.type === "image") {
+      if (forbidden)
+        return { auth: { apiKey: "bad-env" }, env: { TOKEN_FILE: "/secret" } };
+      credential.access = "renewed-token";
+      writeJson(f.auth, { fixture: credential });
+    }
+    return { auth: { apiKey: credential.access } };
+  });
+  seam.runtime.getAuth = getAuth;
+  const input = editInput(f);
+  const { envelope, prepared } = await launch(f, input);
+  expect(envelope.imageModel).not.toHaveProperty("headers");
+  expect(envelope.auth.apiKey).toBe("initial-access-token");
+  const [image, chat] = await Promise.all([
+    prepared.refreshImageAuth!(),
+    prepared.refreshAuth(),
+  ]);
+  expect(image.apiKey).toBe("renewed-token");
+  expect(chat.apiKey).toBe("renewed-token");
+  forbidden = true;
+  await expect(prepared.refreshImageAuth!()).rejects.toThrow(
+    /^auxiliary-model-unavailable$/,
+  );
+  expect(input.journal.settlement.mock.lastCall?.[0].outcome).toBe("refused");
+  writeJson(f.auth, { fixture: { ...credential, access: "unobserved-token" } });
+  await expect(prepared.refreshImageAuth!()).rejects.toThrow(
+    /^auxiliary-model-unavailable$/,
+  );
+  await expect(prepared.refreshAuth()).rejects.toThrow("stale");
+  expect(getAuth).toHaveBeenCalledTimes(4);
+});
+
+it("never resolves image-only header templates for the matching chat ID", async () => {
+  seam.create = (options) => seam.realCreate!(options);
+  const f = await fixture({
+    models: {
+      providers: {
+        fixture: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9",
+          models: [
+            {
+              type: "image",
+              id: "m",
+              api: "fixture-images",
+              headers: { "X-Image": "$MISSING_IMAGE_TOKEN" },
+            },
+            { id: "m" },
+          ],
+        },
+      },
+    },
+  });
+  const input = editInput(f);
+  expect(await prepareApiKey(f, input.request.model)).toBe(
+    "fixture-key-000000",
+  );
+  await expect(f.context.prepare(input)).resolves.toMatchObject({
+    status: "refused",
+    error: { detail: "auxiliary-model-unavailable" },
+  });
+});
+
+it("cancellation waits for the original image auth and its settlement journal", async () => {
+  const f = await fixture();
+  const input = editInput(f);
+  const controller = new AbortController();
+  const gate = new EventEmitter();
+  seam.runtime.getModelOfType = () => ({
+    ...model("m"),
+    type: "image",
+    api: "fixture-images",
+    output: ["image"],
+  });
+  seam.runtime.getAuth = async (m: { type?: string }) => {
+    if (m.type === "image") {
+      gate.emit("started");
+      await once(gate, "release");
+    }
+    return { auth: { apiKey: "fabricated-token" } };
+  };
+  const { prepared } = await launch(f, { ...input, signal: controller.signal });
+  const started = once(gate, "started");
+  const renewal = prepared.refreshImageAuth!();
+  await started;
+  controller.abort();
+  expect(f.context.pending).toBe(1);
+  expect(input.journal.settlement).toHaveBeenCalledTimes(1);
+  gate.emit("release");
+  await expect(renewal).rejects.toThrow(/^auxiliary-model-unavailable$/);
+  expect(f.context.pending).toBe(0);
+  expect(input.journal.settlement.mock.lastCall?.[0]).toMatchObject({
+    operationId: input.journal.preparation.mock.lastCall?.[0].operationId,
+    admissionClosed: true,
+  });
 });
 
 it("credential env values that exactly equal the recorded env skip process.env validation", async () => {

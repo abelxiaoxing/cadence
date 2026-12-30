@@ -29,6 +29,7 @@ import {
   type WorkflowRequest,
 } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { deriveDeliveryRunId } from "../src/service/private-files.ts";
 import { WorkflowRefusal } from "../src/service/workflow-git.ts";
 import {
   loadRevisionAgreement,
@@ -454,7 +455,13 @@ describe("Phase 2: Graceful pause, wave breakpoints, immutable amendments & main
           });
       },
     });
-    const runId = randomUUID();
+    const sendId = randomUUID();
+    const runId = deriveDeliveryRunId(sendId);
+    const imageModel = {
+      provider: "codex",
+      model: "art",
+      api: "openai-images",
+    };
     let { workflows } = h.makeWorkflows();
     const ledger = () => {
       const current = readEpicLedger(workflows.store, runId)!;
@@ -464,6 +471,7 @@ describe("Phase 2: Graceful pause, wave breakpoints, immutable amendments & main
     workflows.command(runId, h.epoch, {
       action: "deliver",
       model: h.makeVersion(),
+      imageGrant: { sendId, imageModel },
       plan: makePlan([
         "- [m1] First — First file",
         "- [m2] Second — Second file",
@@ -486,6 +494,7 @@ describe("Phase 2: Graceful pause, wave breakpoints, immutable amendments & main
         },
       ],
     };
+    expect(() => decodeWorkflowRequest({ ...draft, imageModel })).toThrow();
     const interrupt = (commandId: string, request: WorkflowRequest) => {
       const { files } = workflows.store;
       const replace = files.replace.bind(files);
@@ -549,6 +558,10 @@ describe("Phase 2: Graceful pause, wave breakpoints, immutable amendments & main
       pendingDraft: null,
     });
     expect(ledger().revisions.at(-1)?.amendedAt).toBe(applied);
+    expect(
+      loadRevisionAgreement(workflows.store, runId, ledger(), 2).proposal.plan
+        .imageModel,
+    ).toEqual(imageModel);
   });
 
   it("binds cancellation to the new slice and replays the exact rollback receipt after restart", async () => {

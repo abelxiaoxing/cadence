@@ -25,6 +25,7 @@ import {
   type CaptureFrame,
   type DetailDescriptor,
   decodeWorkerPublicRequest,
+  type ImageModelSelector,
   LIMITS,
   MESSAGE_BYTES,
   type ModelSelection,
@@ -49,6 +50,7 @@ import {
   type WorkbenchCommand,
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
+import { imageModelForSend } from "./contracts/workflow.ts";
 import { ConversationContexts } from "./conversation-contexts.ts";
 import {
   ConversationRecords,
@@ -173,6 +175,8 @@ export interface CommandState {
 /** A message admitted into a live run, until that run settles. */
 export interface LiveInput {
   commandId: string;
+  /** Original user directive before redaction; never read back from history. */
+  imageModel?: ImageModelSelector | null;
   accepted: Accepted & { command: Input };
   state: CommandState;
   stateFile: FileSnapshot;
@@ -1041,6 +1045,7 @@ export class Conversations {
     this.recordAcceptance(accepted);
     const input: LiveInput = {
       commandId: request.commandId,
+      imageModel: coordinator ? imageModelForSend(request.text) : undefined,
       accepted,
       state,
       stateFile: this.write(

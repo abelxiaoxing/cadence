@@ -405,6 +405,9 @@ No TLS override, global fetch replacement or private SDK networking is used.
 Proxy URLs are RAM-only known redaction literals, not persisted route hashes or public history fields.
 
 Pi's selected existing `auth.json`/`models.json` remain the model sources; OAuth renewal writes back through public SDK coordination, preserving unrelated credentials.
+For [explicit Engineer image access](conversation-mode.md#authorizing-one-engineer-image-model), use that same owner profile, not a second login in a worker.
+If a run pauses before its first request, check the exact provider/model/API, project trust and extension load status.
+A registered project tool alone does not establish that the image model or API implementation is available.
 Cancel stops launch admission but does not claim an already-started refresh/writeback was rolled back.
 Checks inherit the owner's frozen ordinary launch environment (including the canonical configured proxy pair/opt-in), minus service/access/control material.
 Resolved model auth is never merged into checks.

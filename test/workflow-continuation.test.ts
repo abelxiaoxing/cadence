@@ -30,11 +30,13 @@ import {
   decodeWorkflowPlan,
   decodeWorkflowProposal,
   decodeWorkflowRequest,
+  type ProposalInput,
   readableWorkflowPlan,
   type WorkflowRun,
   workflowPlanInput,
   workflowProposalInput,
 } from "../src/service/contracts/workflow.ts";
+import { deriveDeliveryRunId } from "../src/service/private-files.ts";
 import { RepositoryCoordination } from "../src/service/repository-coordination.ts";
 import {
   proposalDigest,
@@ -201,12 +203,18 @@ it("restores retained test obligations and worktree deltas while rejecting unsaf
   } as unknown as ConstructorParameters<typeof Workflows>[0]);
   vi.spyOn(workflows, "execute").mockResolvedValue(undefined as never);
   try {
-    const makeProposal = (input: ReturnType<typeof workflowProposalInput>) => {
-      const id = randomUUID();
+    const imageModel = {
+      provider: "codex",
+      model: "art",
+      api: "openai-images",
+    };
+    const makeProposal = (input: ProposalInput, sendId?: string) => {
+      const id = sendId ? deriveDeliveryRunId(sendId) : randomUUID();
       const result = workflows.command(id, epoch, {
         action: "deliver",
         plan: input,
         model: version,
+        ...(sendId ? { imageGrant: { sendId, imageModel } } : {}),
       });
       if (result.kind !== "workflow" || result.response.type !== "run")
         throw Error("missing run");
@@ -315,9 +323,16 @@ it("restores retained test obligations and worktree deltas while rejecting unsaf
     });
     expect(makeProposal(request).continuation?.agreement).toBe(digest);
     expect(store.readProposal(original.id).plan).toEqual(previous);
+    const authorized = bind({ ...original.plan, imageModel });
+    store.persist(baselinePath, recordBaseline(authorized, runner, [test], {}));
+    expect(makeProposal(request).plan.imageModel).toBeUndefined();
+    expect(store.readProposal(original.id).plan.imageModel).toEqual(imageModel);
     bind(original.plan);
     const fixed = recordBaseline(original.digest, runner, [test], {});
     store.persist(baselinePath, fixed);
+    expect(makeProposal(request, randomUUID()).plan.imageModel).toEqual(
+      imageModel,
+    );
     const proposal = makeProposal(request);
     expect(decodeWorkflowProposal(proposal)).toEqual(proposal);
     const observe = () =>

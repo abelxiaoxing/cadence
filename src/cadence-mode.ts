@@ -99,6 +99,8 @@ import {
 import {
   continuationCandidate,
   hasReviewHistory,
+  INVALID_IMAGE_DIRECTIVE,
+  imageModelForSend,
   readableDeliveryRun,
   recordedInvestigations,
   researchInput,
@@ -125,6 +127,7 @@ import {
 } from "./service-contract.ts";
 import { CADENCE_MODE_ENTRY } from "./session-entries.ts";
 import { cachedPreviewResize, projectToolImages } from "./tool-image-budget.ts";
+import type { ImageModelSelector } from "./worker-public.ts";
 import { effectiveWorkspace, resolveWorkspace } from "./workspace.ts";
 
 export { CADENCE_MODE_ENTRY };
@@ -350,6 +353,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     designSync?: Promise<boolean>;
     sendId?: string;
     deliveryClaimed?: boolean;
+    imageModel?: ImageModelSelector | null;
+    matchesImageSend?: () => boolean;
     discussOnly?: boolean;
     delivery:
       | "awaiting-create"
@@ -476,7 +481,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   // from foreign extensions.
   type DispatchToken = {
     sendId: string;
-    kind: "goal" | "design";
+    text: string;
     design?: DesignDraft;
     used?: boolean;
   };
@@ -495,7 +500,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   let pendingInput: PendingUserInput | undefined;
   let queuedSteers: QueuedEntry[] = [];
   let queuedFollowUps: QueuedEntry[] = [];
-  let activePrompt: PendingUserInput | undefined;
+  // null marks an unmatched prompt: it cannot borrow a queued Send's text.
+  let activePrompt: PendingUserInput | null | undefined;
   const clearQueues = () => {
     queuedSteers = [];
     queuedFollowUps = [];
@@ -1806,7 +1812,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     const dispatch = cadenceDispatch.getStore();
     const isInteractive = event.source === "interactive";
     const isCadenceDispatch =
-      event.source === "extension" && !!dispatch && !dispatch.used;
+      event.source === "extension" &&
+      !!dispatch &&
+      !dispatch.used &&
+      dispatch.text === event.text;
     if (!isInteractive && !isCadenceDispatch) {
       if (event.streamingBehavior) {
         const queue =
@@ -1841,11 +1850,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       // Submit only when Pi delivers this input, not while it can be withdrawn.
       submit = () =>
         submitRecommendations(ctx, design, revision).catch(() => false);
-    } else if (
-      isCadenceDispatch &&
-      dispatch.kind === "design" &&
-      dispatch.design
-    ) {
+    } else if (isCadenceDispatch && dispatch.design) {
       submitted = onSessionFile(ctx) ? dispatch.design : undefined;
       discussOnly = dispatch.design.next === "discuss";
     }
@@ -1880,7 +1885,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       input.text === event.prompt &&
       (!input.dispatch || input.dispatch === cadenceDispatch.getStore())
         ? input
-        : undefined;
+        : event.messageType === "user"
+          ? null
+          : undefined;
     const currentObserved =
       lastObserved && lastObserved.id === state.runId
         ? lastObserved
@@ -1933,7 +1940,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     const text = deliveredText();
     let matched = activePrompt;
     activePrompt = undefined;
-    if (!matched) {
+    if (matched === undefined) {
       const take = (queue: QueuedEntry[]) => {
         const idx = queue.findIndex((item) => item.text === text);
         if (idx < 0) return undefined;
@@ -1942,12 +1949,25 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         return item;
       };
       const queued = take(queuedSteers) ?? take(queuedFollowUps);
-      if (queued?.authorized) matched = queued;
+      // Pi provides no sender identity at message_start. If a withdrawn user
+      // input and an extension's identical queued text are indistinguishable,
+      // neither can furnish affirmative consent.
+      if (
+        queued?.authorized &&
+        !queuedSteers.some((item) => !item.authorized && item.text === text) &&
+        !queuedFollowUps.some((item) => !item.authorized && item.text === text)
+      )
+        matched = queued;
     }
     if (matched && matched.text === text) {
       send.sendId = matched.sendId;
       send.designSync = matched.submit?.();
       send.discussOnly = matched.discussOnly;
+      if (!matched.dispatch?.design) {
+        send.imageModel = imageModelForSend(text);
+        if (send.imageModel)
+          send.matchesImageSend = () => text === deliveredText();
+      }
       if (matched.design && send.delivery !== "unbound") {
         send.confirmed = matched.design;
         send.matchesSubmission = () => matched.text === deliveredText();
@@ -2223,16 +2243,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           const submission = await editDesign(ctx, claim.assertCurrent);
           if (!submission) return;
           claim.assertCurrent();
+          const text = designSummary(submission.design);
           cadenceDispatch.run(
-            {
-              sendId: randomUUID(),
-              kind: "design",
-              design: submission.design,
-            },
-            () =>
-              pi.sendUserMessage(designSummary(submission.design), {
-                expandPromptTemplates: false,
-              }),
+            { sendId: randomUUID(), text, design: submission.design },
+            () => pi.sendUserMessage(text, { expandPromptTemplates: false }),
           );
         });
         return;
@@ -2246,7 +2260,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         { triggerTurn: false },
       );
       if (trimmed)
-        cadenceDispatch.run({ sendId: randomUUID(), kind: "goal" }, () =>
+        cadenceDispatch.run({ sendId: randomUUID(), text: trimmed }, () =>
           pi.sendUserMessage(trimmed, { expandPromptTemplates: false }),
         );
       else
@@ -2464,6 +2478,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         throw new Error(
           "A delivery was already started or attempted for this message. Use cadence_status to observe it.",
         );
+      if (origin.imageModel === null) throw new Error(INVALID_IMAGE_DIRECTIVE);
+      const imageGrant = origin.imageModel
+        ? { sendId: origin.sendId, imageModel: origin.imageModel }
+        : undefined;
       const commandId = deriveDeliveryRunId(origin.sendId);
       return changingSend(ctx, async (claim) => {
         if (origin.revision !== ownerRevision) throw new ContractError("stale");
@@ -2523,10 +2541,20 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ).version;
           const started = await request(
             ctx,
-            { action: "deliver", plan, model },
+            {
+              action: "deliver",
+              plan,
+              model,
+              ...(imageGrant ? { imageGrant } : {}),
+            },
             commandId,
             () => {
-              if (signal?.aborted) throw new ContractError("stale");
+              if (
+                signal?.aborted ||
+                (imageGrant &&
+                  (boundSend(ctx) !== origin || !origin.matchesImageSend?.()))
+              )
+                throw new ContractError("stale");
               state.runId = commandId;
               persist();
               sent = true;

@@ -1,7 +1,14 @@
 // Isolated Pi worker. Resolve authorized resources in this child, never in the gateway.
 import { createHash } from "node:crypto";
 import { createReadStream, type PathLike, readFileSync } from "node:fs";
-import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  ImageApi,
+  ImageContent,
+  ImageModel,
+  Model,
+  Provider,
+} from "@earendil-works/pi-ai";
 import type {
   AgentSession,
   SessionManager as PiSessionManager,
@@ -52,6 +59,7 @@ import {
   resolveWorkerRuntime,
   WorkerModelState,
 } from "./worker-model.ts";
+import { engineerProviders } from "./worker-providers.ts";
 import {
   closed,
   decodeModelApi,
@@ -342,8 +350,8 @@ try {
     "model",
     "auth",
     ...(Object.hasOwn(parsedObj, "runtime") ? ["runtime"] : []),
-    ...["ownerAuth", "engineer", "agentDir", "visual"].filter((key) =>
-      Object.hasOwn(parsedObj, key),
+    ...["ownerAuth", "engineer", "agentDir", "visual", "imageModel"].filter(
+      (key) => Object.hasOwn(parsedObj, key),
     ),
     ...(Object.hasOwn(parsedObj, "conversation") ? ["conversation"] : []),
     ...(Object.hasOwn(parsedObj, "investigation") ? ["investigation"] : []),
@@ -398,6 +406,23 @@ try {
     refuse("parse", "invalid-investigation");
   const publicRequest = decodeWorkerPublicRequest(envelope.request);
   const coordinator = conversation?.coordinator === true;
+  const engineer = envelope.engineer !== undefined;
+  const image = envelope.imageModel as ImageModel<ImageApi> | undefined;
+  if (
+    image !== undefined &&
+    (!engineer ||
+      conversation ||
+      envelope.ownerAuth !== true ||
+      publicRequest.purpose !== "edit" ||
+      typeof envelope.agentDir !== "string" ||
+      image?.type !== "image" ||
+      !image.id ||
+      !image.provider ||
+      !image.api ||
+      !image.baseUrl ||
+      image.headers !== undefined)
+  )
+    refuse("auth-model", "auxiliary-model-not-authorized");
   if (
     conversation?.coordinator !== undefined &&
     (!coordinator || !process.send || publicRequest.purpose !== "research")
@@ -556,7 +581,7 @@ try {
       process as Parameters<typeof ownerAuth>[0],
       (next) => {
         for (const value of [
-          secretApiKey(next),
+          image ? next.apiKey : secretApiKey(next),
           ...Object.values(next.headers ?? {}),
           ...Object.values(next.env ?? {}),
         ]) {
@@ -631,6 +656,7 @@ try {
     },
   };
   const builtinProvider = runtime.getProvider?.(model.provider);
+  let chatProvider: Provider;
   if (
     builtinProvider &&
     typeof builtinProvider.stream === "function" &&
@@ -638,13 +664,13 @@ try {
     (!builtinProvider.chatApis ||
       builtinProvider.chatApis.includes(model.api as Api))
   ) {
-    runtime.registerNativeProvider({
+    chatProvider = {
       ...builtinProvider,
       id: model.provider,
       getModels: () => [model],
       getAllModels: () => [model],
       auth: { apiKey: ownerAuthResolver },
-    });
+    };
   } else {
     let api: unknown;
     try {
@@ -653,15 +679,39 @@ try {
       refuse("auth-model", "unsupported-model");
     }
     if (!api) refuse("auth-model", "unsupported-model");
-    runtime.registerNativeProvider(
-      createProvider({
-        id: model.provider,
-        models: [model],
-        api: api as Parameters<typeof createProvider>[0]["api"],
-        auth: { apiKey: ownerAuthResolver },
-      }),
-    );
+    chatProvider = createProvider({
+      id: model.provider,
+      models: [model],
+      api: api as Parameters<typeof createProvider>[0]["api"],
+      auth: { apiKey: ownerAuthResolver },
+    });
   }
+  const providers =
+    engineer && !conversation && publicRequest.purpose === "edit"
+      ? engineerProviders(
+          runtime,
+          model,
+          chatProvider,
+          createProvider,
+          image
+            ? {
+                model: image,
+                resolve: async (ticket) => {
+                  if (!authChannel)
+                    refuse("auth-model", "auxiliary-model-not-authorized");
+                  const current = await authChannel.resolve(ticket);
+                  if (
+                    Object.keys(current.env ?? {}).some(isForbiddenFileEnvName)
+                  )
+                    refuse("auth-model", "unsupported-auth");
+                  return current;
+                },
+              }
+            : undefined,
+          (category) => fail("auth-model", category),
+        )
+      : undefined;
+  if (!providers) runtime.registerNativeProvider(chatProvider);
   const extensionRuntime = createExtensionRuntime();
   const resourceLoader: ResourceLoader = {
     getExtensions: () => ({
@@ -720,7 +770,6 @@ try {
           requestedThinkingLevel,
         )
       : SessionManager.inMemory(workspace.cwd);
-  const engineer = envelope.engineer !== undefined;
   const initial = envelope.engineer as EngineerTurn | undefined;
   if (
     engineer &&
@@ -823,7 +872,8 @@ try {
             ),
         )
       : undefined;
-  if (rich)
+  if (rich) {
+    stage = "extensions";
     sessionRuntime = await openWorkerSession(
       options,
       !!conversation,
@@ -846,7 +896,10 @@ try {
             closed: () => !!(failure || pendingAbort || !process.connected),
           }
         : undefined,
+      providers,
     );
+    stage = "session";
+  }
   const created = sessionRuntime ?? (await createAgentSession(options));
   session = created.session;
   const activeSession = session;
@@ -864,8 +917,29 @@ try {
     effectiveThinkingLevel !== requestedThinkingLevel
   )
     refuse("session", "model-substitution");
-  if (sessionRuntime)
-    await activeSession.bindExtensions({ mode: "print", onError: () => {} });
+  if (sessionRuntime) {
+    stage = "extensions";
+    await activeSession.bindExtensions({
+      mode: "print",
+      onError: ({ event }) => {
+        if (
+          providers &&
+          (event === "session_start" || event === "register_provider")
+        )
+          fail(
+            "extensions",
+            event === "register_provider"
+              ? "provider-registration-conflict"
+              : "extension-initialization-failed",
+          );
+      },
+    });
+    stage = "session";
+  }
+  if (providers) {
+    await providers.preflight();
+    if (failure) throw new Error("Engineer preflight refused");
+  }
   // Ordinary browser conversations keep interactive Pi semantics.
   if (!conversation || coordinator)
     bindWorkerImageBudget(
@@ -913,7 +987,12 @@ try {
   const providerWords = (value: unknown): string => {
     if (typeof value !== "string") return "";
     try {
-      const line = sanitizeText(value.slice(0, 4096), secrets)
+      // A diagnostic may echo a signed URL, headers or a serialized request.
+      // Keep only the preceding explanation, not arbitrary provider fields.
+      const prefix = value
+        .slice(0, 4096)
+        .split(/https?:\/\/|\{|\b(?:headers|authorization)\s*[:=]/iu, 1)[0];
+      const line = sanitizeText(prefix, secrets)
         .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
         .trim();
       return Buffer.from(line)
@@ -1389,7 +1468,16 @@ try {
   await activeEmitter.drain();
 } catch {
   // The stage is a location, not a complete diagnosis of an SDK/provider cause.
-  fail(stage, stage === "parse" ? "parse-failed" : "sdk-failure");
+  fail(
+    stage,
+    stage === "parse"
+      ? "parse-failed"
+      : stage === "extensions"
+        ? "extension-initialization-failed"
+        : stage === "prompt" && preflight === "UNKNOWN" && !sdkEvents
+          ? "prompt-preflight-failed"
+          : "sdk-failure",
+  );
 } finally {
   cancelWitness?.();
   // No message arriving from here on is delivered.

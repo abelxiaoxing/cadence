@@ -1315,7 +1315,59 @@ export const zh = {
   approved: "已通过",
   changes_requested: "需修改",
   escalate: "需人工介入",
-  "retry-limit": "重试次数达上限",
+  "retry-limit": "波次熔断（retry-limit）",
+  "owner-restarted": "执行服务已重启",
+  "rolled-back": "已回滚",
+  "pause-after-wave": "波次完成后暂停",
+  "pause-now": "立即暂停",
+  "breakpoint-hit": "已到达断点",
+  "Not running. Expand to review recovery options.":
+    "当前未运行，展开可查看恢复选项。",
+  "Not running. Waiting for your decision.": "当前未运行，等待你选择下一步。",
+  "Not running. No recovery decision is recorded for this pause.":
+    "当前未运行，本次暂停没有记录可用的恢复选项。",
+  "Paused at Wave {index}": "已暂停在波次 {index}",
+  "Failed worker: {kind}": "失败的子代理：{kind}",
+  "Wave attempt: {count}": "本波次第 {count} 次执行",
+  "Wave retry counter: {count}": "波次重试计数：{count}",
+  "Assignment retry counter: {count}": "任务重试计数：{count}",
+  "Earlier unsuccessful steps: {count}": "此前未成功的步骤：{count}",
+  "The retry-limit breaker also covers other execution failures. It does not prove that model request retries or assignment repairs were exhausted.":
+    "retry-limit 也用于其他执行失败，不能据此认定模型请求重试次数达上限或任务修复次数已用尽。",
+  "No worker diagnostics recorded. Review the step result before retrying.":
+    "未记录子代理诊断信息。重试前请查看步骤结果。",
+  "Reconnect to the project owner to enable recovery controls.":
+    "重新连接项目执行服务后即可使用恢复操作。",
+  "Resume can reuse a saved candidate. Retry wave starts this wave over. Neither action resends the chat message.":
+    "继续执行可复用已保存的候选成果。重试当前波次将从头执行这一波次。两者都不会重发对话消息。",
+  "Failure stage: {stage} · {category}": "失败阶段：{stage} · {category}",
+  "SDK events: {events} · Model output: {bytes} B · Model request retries: {retries}":
+    "SDK 事件：{events} · 模型输出：{bytes} 字节 · 模型请求重试：{retries} 次",
+  "Preflight: {state}": "预检：{state}",
+  "Request prepared": "请求已准备",
+  "Request preparation not observed": "未观测到请求准备完成",
+  "HTTP response status unknown": "HTTP 响应状态未知",
+  "HTTP response: {status}": "HTTP 响应：{status}",
+  "Check Pi extensions for conflicting provider registrations. Keep the chat provider and its authentication intact.":
+    "检查 Pi 扩展是否重复注册了同一服务商，保留原有的对话服务商及其身份验证配置。",
+  "Check the selected model’s credentials in the project owner’s Pi profile.":
+    "请检查项目执行服务所用 Pi 配置中所选模型的凭据。",
+  "Check that the selected model is registered in the project owner’s Pi profile.":
+    "请检查项目执行服务所用的 Pi 配置是否已注册所选模型。",
+  "Check the auxiliary model’s registration and credentials in Pi.":
+    "请检查 Pi 中辅助模型的注册信息和凭据。",
+  "Check that the auxiliary model’s provider, model and API match the authorized selection.":
+    "请核对辅助模型的服务商、模型和 API 是否与授权项一致。",
+  "Check which Pi extensions failed to load and correct their configuration.":
+    "请检查哪些 Pi 扩展未能加载，并修正其配置。",
+  "Review the prompt and the worker’s preflight checks.":
+    "请检查提示词和子代理的预检结果。",
+  "Check the provider endpoint and transport settings.":
+    "请检查服务商的接口地址和传输配置。",
+  "Check provider availability and request timeouts.":
+    "请检查服务商可用性和请求超时设置。",
+  "Review the recorded step result and Pi configuration before retrying.":
+    "重试前请查看已记录的步骤结果并检查 Pi 配置。",
   "conflict-or-scope": "冲突或越界修改",
   "out-of-contract": "超出契约边界",
   "budget-or-wave-cap": "超出预算或波次上限",

@@ -2,7 +2,12 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ConversationLiveFrame } from "../service-wire.ts";
-import { MESSAGE_BYTES, messagePart, messageText } from "../worker-public.ts";
+import {
+  type ImageModelSelector,
+  MESSAGE_BYTES,
+  messagePart,
+  messageText,
+} from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
@@ -455,6 +460,8 @@ export interface DeliveredMessage {
   commandId: string;
   user: string;
   source: string;
+  /** Only a live steer/follow-up, never another message on the branch. */
+  inputImageModel?: ImageModelSelector | null;
 }
 
 export class ConversationRecords {
@@ -1139,14 +1146,18 @@ export class ConversationRecords {
   ): DeliveredMessage | undefined {
     const observed = this.coordinatorParts(live, source);
     const part = observed?.parts.at(-1);
-    return (
-      observed &&
-      part && {
-        commandId: part.commandId,
-        user: part.entries[0].id,
-        source: observed.source,
-      }
-    );
+    if (!observed || !part) return undefined;
+    const delivery: DeliveredMessage = {
+      commandId: part.commandId,
+      user: part.entries[0].id,
+      source: observed.source,
+    };
+    if (part.commandId !== live.commandId) {
+      const input = live.inputs.find((i) => i.commandId === part.commandId);
+      if (input?.sent && !input.withdrawn && input.imageModel !== undefined)
+        delivery.inputImageModel = input.imageModel;
+    }
+    return delivery;
   }
   /** The user entry Pi wrote for a command whose record names none. */
   private userEntry(

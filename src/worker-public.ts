@@ -594,6 +594,31 @@ export interface ModelSelection {
 
 export type ModelSelector = Omit<ModelSelection, "sourceSelectionId">;
 
+/** An exact image route, never provider configuration or a chat selector. */
+export interface ImageModelSelector {
+  provider: string;
+  model: string;
+  api: string;
+}
+
+const IMAGE_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+const IMAGE_MODEL_ID =
+  /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u;
+
+export function decodeImageModelSelector(v: unknown): ImageModelSelector {
+  const o = closed(v, ["provider", "model", "api"]);
+  const provider = text(o.provider, 128, true);
+  const model = text(o.model, 128, true);
+  const api = text(o.api, 128, true);
+  if (
+    !IMAGE_SLUG.test(provider) ||
+    !IMAGE_MODEL_ID.test(model) ||
+    !IMAGE_SLUG.test(api)
+  )
+    invalid();
+  return { provider, model, api };
+}
+
 export const modelApis = [
   "openai-completions",
   "openai-responses",

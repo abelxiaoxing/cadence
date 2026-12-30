@@ -335,7 +335,7 @@ export function useWorkflowStop(
   const id = run?.id,
     epoch = run?.epoch,
     executionId = run?.epic?.activeExecutionId,
-    live = !!run && workflowLive(run);
+    live = !!run && workflowLive(run) && !workflowPaused(run);
   const target = useMemo(
     () => ({ client, id, epoch, executionId, live }),
     [client, id, epoch, executionId, live],

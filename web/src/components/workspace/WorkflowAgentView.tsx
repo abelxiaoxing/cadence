@@ -29,6 +29,7 @@ import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
 import { assignStepsToWaves } from "./workflow/epic-projections";
 import { MemberIcon } from "./workflow/SubagentTelemetry";
+import { WorkerFailure } from "./workflow/WorkerFailure";
 import {
   type CanCancelWorkflow,
   useWorkflowStop,
@@ -518,7 +519,9 @@ function AgentView({
           )}
           {run && (
             <p className="inspector-note workflow-agent-goal">
-              {t("Workflow")}: {run.goal} · {tx(run.phase)} · {tx(run.status)}
+              {t("Workflow")}: {run.goal} ·{" "}
+              {run.status !== "paused" && `${tx(run.phase)} · `}
+              {tx(run.status)}
             </p>
           )}
           {transcript.error && (
@@ -588,6 +591,7 @@ function AgentView({
               aria-label={t("Step result")}
             >
               <h3>{t("Step result")}</h3>
+              {step?.workerFailure && <WorkerFailure step={step} />}
               {step && step.exitCode !== null && (
                 <p>
                   {t("Exit code")}: {step.exitCode}
@@ -601,7 +605,9 @@ function AgentView({
                     turnCwd={run?.execution?.cwd}
                   />
                 ) : (
-                  <p className="inspector-note">{t("No result yet.")}</p>
+                  !step.workerFailure && (
+                    <p className="inspector-note">{t("No result yet.")}</p>
+                  )
                 )
               ) : null}
               {step?.truncated && <p>{t("Preview is truncated.")}</p>}

@@ -14,7 +14,9 @@ import type { CircuitBreakerDecision } from "../../../../../src/service/contract
 import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import { describeError, type MessageKey, useT } from "../../../i18n/locale";
+import { WorkerFailure } from "./WorkerFailure";
 import { type CanRecoverWorkflow, resumeWorkflow } from "./workflow-helpers";
+import { pausedWorkerStep } from "./workflow-telemetry";
 
 export interface CircuitBreakerPanelProps {
   run: WorkflowRun;
@@ -45,12 +47,15 @@ export function CircuitBreakerPanel({
 }: CircuitBreakerPanelProps) {
   const { t, tx } = useT();
   const pause = run.epic?.activePause ?? null;
-  const breaker = run.epic?.activeBreaker ?? null;
-  const active = breaker ?? pause;
+  const active = pause ?? run.epic?.activeBreaker;
   const hasPendingDraft = Boolean(run.epic?.pendingDraft);
   const paused = run.status === "paused";
-  const [pending, setPending] = useState<CircuitBreakerDecision | null>(null);
-  const [note, setNote] = useState("");
+  const [confirmation, setConfirmation] = useState<{
+    id: string;
+    revision?: number;
+    decision: CircuitBreakerDecision;
+    note: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -63,7 +68,10 @@ export function CircuitBreakerPanel({
           <FiAlertTriangle aria-hidden="true" />
           <strong>{t("Paused workflow")}</strong>
         </header>
-        {run.notice && <p className="epic-breaker-summary">{run.notice}</p>}
+        {run.notice && <p className="epic-breaker-summary">{tx(run.notice)}</p>}
+        <p className="epic-breaker-summary">
+          {t("Not running. No recovery decision is recorded for this pause.")}
+        </p>
       </section>
     );
   }
@@ -71,7 +79,17 @@ export function CircuitBreakerPanel({
   const pauseKind = pause?.kind ?? "breaker";
   const isIntentionalPause =
     pauseKind === "user-pause" || pauseKind === "breakpoint";
-  const disabled = busy || (canAct ? !canAct(run) : false);
+  const disabled = busy || !paused || (canAct ? !canAct(run) : false);
+  const revision = run.epic?.controlRevision;
+  const pending =
+    confirmation?.id === active.id &&
+    confirmation.revision === revision &&
+    active.options.includes(confirmation.decision) &&
+    (!hasPendingDraft || confirmation.decision === "abort")
+      ? confirmation
+      : null;
+  const step = pausedWorkerStep(run);
+  const wave = run.epic?.waves[active.waveIndex];
   const completedWaves = active.completedWaves.length
     ? active.completedWaves
         .map((idx) => t("Wave {index}", { index: idx + 1 }))
@@ -79,13 +97,13 @@ export function CircuitBreakerPanel({
     : t("None");
 
   const confirmDecision = async () => {
-    if (!client || !pending || busy) return;
+    if (!client || !pending || disabled) return;
     setBusy(true);
     setError("");
     const code = await resumeWorkflow(
       client,
       run,
-      { breakerId: active.id, decision: pending, note },
+      { breakerId: pending.id, decision: pending.decision, note: pending.note },
       canAct,
     );
     setBusy(false);
@@ -93,8 +111,7 @@ export function CircuitBreakerPanel({
       setError(code);
       return;
     }
-    setPending(null);
-    setNote("");
+    setConfirmation(null);
     onChanged?.();
   };
 
@@ -113,13 +130,14 @@ export function CircuitBreakerPanel({
           <FiAlertTriangle aria-hidden="true" />
         )}
         <strong>
-          {isIntentionalPause
-            ? t("Paused before Wave {index}", {
-                index: active.waveIndex + 1,
-              })
-            : t("Circuit breaker paused Wave {index}", {
-                index: active.waveIndex + 1,
-              })}
+          {t(
+            pauseKind === "breaker"
+              ? "Circuit breaker paused Wave {index}"
+              : isIntentionalPause && active.reason !== "pause-now"
+                ? "Paused before Wave {index}"
+                : "Paused at Wave {index}",
+            { index: active.waveIndex + 1 },
+          )}
         </strong>
         <span className="epic-breaker-reason">{tx(active.reason)}</span>
         {active.taskId && (
@@ -128,6 +146,46 @@ export function CircuitBreakerPanel({
           </code>
         )}
       </header>
+      {paused && (
+        <strong role="status">
+          {t("Not running. Waiting for your decision.")}
+        </strong>
+      )}
+      {step && (
+        <div style={{ overflowWrap: "anywhere" }}>
+          <strong>
+            {t("Failed worker: {kind}", {
+              kind: step.kind === "planning" ? t("Plan") : tx(step.kind),
+            })}
+          </strong>
+          {" · "}
+          <code>{step.id}</code>
+          {step.attemptNo !== undefined && (
+            <span>
+              {" · "}
+              {t("Wave attempt: {count}", { count: step.attemptNo })}
+            </span>
+          )}
+          {step.workerFailure ? (
+            <WorkerFailure step={step} />
+          ) : (
+            <p className="epic-breaker-summary">
+              {t(
+                "No worker diagnostics recorded. Review the step result before retrying.",
+              )}
+            </p>
+          )}
+        </div>
+      )}
+      {active.reason === "retry-limit" && (
+        <p className="epic-breaker-summary">
+          {wave &&
+            `${t("Wave retry counter: {count}", { count: wave.retries })} · `}
+          {t(
+            "The retry-limit breaker also covers other execution failures. It does not prove that model request retries or assignment repairs were exhausted.",
+          )}
+        </p>
+      )}
       <p className="epic-breaker-summary">{active.summary}</p>
       <dl className="epic-breaker-facts">
         <dt>{t("Completed waves preserved")}</dt>
@@ -147,6 +205,19 @@ export function CircuitBreakerPanel({
           </>
         )}
       </dl>
+      {client && !busy && disabled && paused && (
+        <p className="epic-meta">
+          {t("Reconnect to the project owner to enable recovery controls.")}
+        </p>
+      )}
+      {active.options.includes("resume") &&
+        active.options.includes("retry-wave") && (
+          <p className="epic-meta">
+            {t(
+              "Resume can reuse a saved candidate. Retry wave starts this wave over. Neither action resends the chat message.",
+            )}
+          </p>
+        )}
       {hasPendingDraft && (
         <p className="epic-meta">
           {t(
@@ -165,7 +236,12 @@ export function CircuitBreakerPanel({
               data-breaker-decision={decision}
               onClick={() => {
                 setError("");
-                setPending(decision);
+                setConfirmation({
+                  id: active.id,
+                  revision,
+                  decision,
+                  note: "",
+                });
               }}
             >
               <DecisionIcon decision={decision} />
@@ -178,7 +254,7 @@ export function CircuitBreakerPanel({
         <div className="epic-confirm">
           <p>
             {t("Confirm {action} for Wave {index}?", {
-              action: t(DECISION_LABEL[pending]),
+              action: t(DECISION_LABEL[pending.decision]),
               index: active.waveIndex + 1,
             })}
           </p>
@@ -187,14 +263,16 @@ export function CircuitBreakerPanel({
             className="epic-breaker-note"
             aria-label={t("Resolution note")}
             placeholder={t("Optional note for this decision…")}
-            value={note}
+            value={pending.note}
             disabled={busy}
-            onChange={(event) => setNote(event.currentTarget.value)}
+            onChange={(event) =>
+              setConfirmation({ ...pending, note: event.currentTarget.value })
+            }
           />
           <div className="epic-confirm-actions">
             <button
               type="button"
-              className={pending === "abort" ? "danger" : undefined}
+              className={pending.decision === "abort" ? "danger" : undefined}
               disabled={disabled}
               onClick={confirmDecision}
             >
@@ -205,7 +283,7 @@ export function CircuitBreakerPanel({
               className="ghost"
               disabled={busy}
               onClick={() => {
-                setPending(null);
+                setConfirmation(null);
                 setError("");
               }}
             >

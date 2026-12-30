@@ -2,7 +2,7 @@
 
 ## Routes
 
-- `src/coordinator-status.ts` `src/coordinator-deliver-normalize.ts` -> `.cadence/knowledge/runtime-reliability.md` - guard
+- `src/coordinator-status.ts` `src/coordinator-deliver-normalize.ts` `src/worker-providers.ts` -> `.cadence/knowledge/runtime-reliability.md` - guard
 - `src/service/contracts/workflow.ts` `src/service/workflows.ts` `src/service/workflows/` `src/service/workflow-links.ts` `src/route-session.ts` `agents/route-planner.md` -> `.cadence/knowledge/workflow-delivery.md` - epic
 - `src/service/workflow-acceptance.ts` `src/service/workflow-seed.ts` `src/service/workflows/acceptance.ts` `src/service/workflows/verifier.ts` `src/service/workflows/engineer.ts` `src/service/workflows/recovery.ts` `src/service/workflow-controller.ts` `src/service/workflow-diagnostics.ts` `src/service/workflow-result.ts` -> `.cadence/knowledge/checks-and-recovery.md` - check
 - `src/service/workflow-git.ts` `src/service/workflow-delivery.ts` `src/service/workflow-landing.ts` `src/service/workflow-derived.ts` `src/service/workflows/merge.ts` `src/service/workflows/lander.ts` `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` - land

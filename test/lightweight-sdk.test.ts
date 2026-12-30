@@ -1229,7 +1229,7 @@ const mockedWorker = async (scenario: string) => {
     role: "assistant",
     stopReason: stop,
     // What a provider says about a refused request can echo the credential.
-    errorMessage: `429 rate limited\nkey ${request.auth.apiKey} `,
+    errorMessage: `429 rate limited\nkey ${request.auth.apiKey} https://provider.invalid/?sig=fabricated-signature`,
     usage: { secret: "fabricated-usage-secret" },
     diagnostics: [secretFault],
   };
@@ -1349,6 +1349,7 @@ const mockedWorker = async (scenario: string) => {
     prompt: async (_prompt: string, options: any) => {
       expect(_prompt).toBe(request.prompt);
       expect(options.expandPromptTemplates).toBe(false);
+      if (scenario === "preflight-exception") throw secretFault;
       if (scenario === "preflight") {
         options.preflightResult("handled");
         throw secretFault;
@@ -1565,6 +1566,21 @@ it.each(["stop", "session", "prompt-throw", "tool-cleanup"])(
     }
   },
 );
+
+it("classifies a prompt exception before Pi accepts or emits without exposing the SDK exception", async () => {
+  const result = await mockedWorker("preflight-exception");
+  expect(result.exitCode).toBe(1);
+  expect(result.requests).toBe(0);
+  expect(diagnostic(result.stderr)).toMatchObject({
+    stage: "prompt",
+    class: "prompt-preflight-failed",
+    preflight: "UNKNOWN",
+    sdkEvents: 0,
+    requestPrepared: false,
+    cleanupSettled: true,
+  });
+  expect(result.stderr).not.toContain("fabricated");
+});
 
 it("terminal SDK model failure keeps settled evidence and cannot request workflow replay", async () => {
   const result = await mockedWorker("error");

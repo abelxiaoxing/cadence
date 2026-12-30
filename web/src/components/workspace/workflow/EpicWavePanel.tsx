@@ -254,7 +254,9 @@ function WaveShortcutStrip({
             `${member.context} · ${member.percent}%`,
           entry.step.live && `${t("Tools")} ${entry.step.live.toolCount}`,
           slot.priorFailures > 0 &&
-            t("Retries: {count}", { count: slot.priorFailures }),
+            t("Earlier unsuccessful steps: {count}", {
+              count: slot.priorFailures,
+            }),
         ]
           .filter(Boolean)
           .join(" · ");
@@ -523,7 +525,9 @@ function WaveTaskCard({
             <span>{t("after {ids}", { ids: task.after.join(", ") })}</span>
           )}
           {task.retries > 0 && (
-            <span>{t("Retries: {count}", { count: task.retries })}</span>
+            <span>
+              {t("Assignment retry counter: {count}", { count: task.retries })}
+            </span>
           )}
           {task.scopeViolations > 0 && (
             <span className="epic-task-warn">
@@ -1015,15 +1019,17 @@ export function EpicWavePanel({
     const doneSlots = slots.filter(
       (s) => s.latest.status === "completed",
     ).length;
+    const end =
+      wave.settledAt ??
+      (run.status === "paused"
+        ? (epic.activePause?.createdAt ??
+          epic.activeBreaker?.createdAt ??
+          run.diagnostics?.settledAt)
+        : (now ?? Date.now()));
     const waveElapsed =
-      wave.startedAt != null
+      wave.startedAt != null && end != null
         ? formatElapsed(
-            Math.max(
-              0,
-              Math.round(
-                ((wave.settledAt ?? now ?? Date.now()) - wave.startedAt) / 1000,
-              ),
-            ),
+            Math.max(0, Math.round((end - wave.startedAt) / 1000)),
             t,
           )
         : "";
@@ -1131,7 +1137,7 @@ export function EpicWavePanel({
               <div className="epic-wave-meta-bar">
                 {wave.retries > 0 && (
                   <span className="epic-meta">
-                    {t("Retries: {count}", { count: wave.retries })}
+                    {t("Wave retry counter: {count}", { count: wave.retries })}
                   </span>
                 )}
                 {(wave.checkpointRef || wave.checkpointCommit) && (

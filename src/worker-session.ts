@@ -12,6 +12,7 @@ import {
   GenerationClaims,
   type GenerationOwner,
 } from "./worker-generation-claims.ts";
+import type { EngineerProviders } from "./worker-providers.ts";
 import type { EngineerRecovery } from "./worker-recovery.ts";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
 import type { ToolIngress } from "./worker-tools.ts";
@@ -160,6 +161,7 @@ export async function openWorkerSession(
   recovery?: EngineerRecovery,
   piModule: typeof defaultPiCodingAgent = defaultPiCodingAgent,
   generationOwner?: GenerationOwner,
+  providers?: EngineerProviders,
 ) {
   const {
     createAgentSession,
@@ -184,6 +186,7 @@ export async function openWorkerSession(
     factory: ReturnType<typeof createToolSearchExtension>,
   ) => ({ name, factory, builtin: true as const, replaceable: true });
   let guarded = false;
+  let generation: GenerationClaims | undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -212,8 +215,14 @@ export async function openWorkerSession(
       if (ingress)
         for (const ext of result.extensions)
           for (const [name, tool] of ext.tools) {
-            if (!options.customTools?.some((t) => t.name === name))
-              [tool.definition] = ingress.wrap([tool.definition]);
+            if (!options.customTools?.some((t) => t.name === name)) {
+              const definition = providers
+                ? providers.protect(tool.definition, (id) =>
+                    generation?.reservation(id, name),
+                  )
+                : tool.definition;
+              [tool.definition] = ingress.wrap([definition]);
+            }
           }
       return result;
     },
@@ -236,7 +245,7 @@ export async function openWorkerSession(
             pi.on("agent_before_settle", (event) =>
               recovery.beforeSettle(event),
             );
-          const generation = conversation
+          generation = conversation
             ? undefined
             : new GenerationClaims(pi, toolkit, generationOwner);
           pi.on("tool_call", (event, ctx) => {
@@ -251,10 +260,10 @@ export async function openWorkerSession(
           // This hook also covers tools registered after session_start (MCP).
           if (generation) {
             pi.on("tool_result", (event, ctx) =>
-              generation.after(event, ctx.signal),
+              generation?.after(event, ctx.signal),
             );
             pi.on("tool_execution_end", (event, ctx) =>
-              generation.after(event, ctx.signal),
+              generation?.after(event, ctx.signal),
             );
           }
           if (ingress) pi.on("tool_result", (event) => ingress.result(event));
@@ -276,7 +285,11 @@ export async function openWorkerSession(
   });
   await resourceLoader.reload();
   // Pi collects extension load errors rather than rejecting reload().
-  if (!conversation && !guarded) throw new Error("Worker guards unavailable");
+  if (
+    !conversation &&
+    (!guarded || resourceLoader.getExtensions().errors.length)
+  )
+    throw new Error("Worker extension initialization failed");
   const excluded = [
     "bash",
     "powershell",

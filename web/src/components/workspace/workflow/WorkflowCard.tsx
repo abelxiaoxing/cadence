@@ -58,7 +58,7 @@ export function WorkflowRunState({ run }: { run: WorkflowRun }) {
   const { tx } = useT();
   return (
     <span>
-      {tx(run.phase)} ·{" "}
+      {!workflowPaused(run) && `${tx(run.phase)} · `}
       <span className={`workflow-status ${run.status}`}>{tx(run.status)}</span>
     </span>
   );
@@ -368,7 +368,7 @@ function WorkflowCardView({
         <button
           type="button"
           className="danger"
-          disabled={busy || !canCancelWorkflow?.(run)}
+          disabled={paused || busy || !canCancelWorkflow?.(run)}
           onClick={stop}
         >
           {t("Cancel workflow — request stop")}

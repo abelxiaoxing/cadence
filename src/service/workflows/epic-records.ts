@@ -424,7 +424,9 @@ export function resolveRevisionAgreement(
       snapshot.parentAgreementDigest !== prevDigest ||
       snapshot.contractDigest !== ref.contractDigest ||
       snapshot.agreementDigest !== ref.agreementDigest ||
-      snapshot.commandId !== ref.commandId
+      snapshot.commandId !== ref.commandId ||
+      canonicalJson(snapshot.plan.imageModel ?? null) !==
+        canonicalJson(baseProposal.plan.imageModel ?? null)
     ) {
       throw new ContractError("corrupt-selected");
     }

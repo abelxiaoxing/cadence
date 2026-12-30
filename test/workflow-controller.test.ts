@@ -3,12 +3,64 @@ import {
   MODEL_REQUEST_FAILED,
   modelFailureText,
   modelRequestFailed,
+  workerFailureEvidence,
 } from "../src/service/workflow-controller.ts";
 import {
   formatStepEvidence,
   workflowResult,
   workflowResultDetail,
 } from "../src/service/workflow-result.ts";
+
+it("projects only closed worker counters and labels, never an exception, request or signed URL", () => {
+  const row = {
+    stage: "prompt",
+    class: "prompt-preflight-failed",
+    preflight: "UNKNOWN",
+    actualResponseStatus: "UNKNOWN",
+    sdkEvents: 0,
+    modelOutputBytes: 0,
+    retryAttempts: 0,
+    requestPrepared: false,
+  };
+  const output = (over: object) =>
+    JSON.stringify({
+      ...row,
+      outcome: "failed",
+      cleanupSettled: true,
+      error: "private-fault https://fixture.invalid/?sig=canary",
+      headers: { authorization: "secret" },
+      payload: { thinking: "private" },
+      ...over,
+    });
+  expect(workerFailureEvidence(output({}))).toEqual(row);
+  for (const corrupt of [
+    { cleanupSettled: false },
+    { class: "private-fault" },
+    { stage: "private-fault" },
+    { retryAttempts: -1 },
+    { actualResponseStatus: 999 },
+    { requestPrepared: "false" },
+  ])
+    expect(workerFailureEvidence(output(corrupt))).toBeUndefined();
+  for (const [error, category] of [
+    ["fetch failed", "transport-failure"],
+    ["ETIMEDOUT", "provider-timeout"],
+    ["invalid_api_key", "model-auth-unavailable"],
+  ]) {
+    const result = workerFailureEvidence(
+      output({
+        stage: "assistant-final",
+        class: "model-request-failed",
+        error,
+      }),
+    );
+    expect(result).toEqual({
+      ...row,
+      stage: "assistant-final",
+      class: category,
+    });
+  }
+});
 
 it("terminal model failure requires its fixed diagnostic and settled cleanup, not HTTP or model prose", () => {
   const observed = {

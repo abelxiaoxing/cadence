@@ -4,6 +4,8 @@ import type {
   Api,
   AuthResult,
   CredentialStore,
+  ImageApi,
+  ImageModel,
   Model,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -27,6 +29,10 @@ import {
   type WorkerPublicRequest,
 } from "../service-contract.ts";
 import { decodeWorkerRuntime, type WorkerRuntime } from "../worker-model.ts";
+import {
+  decodeImageModelSelector,
+  type ImageModelSelector,
+} from "../worker-public.ts";
 import { isLoopbackPlaceholderApiKey } from "../worker-redaction.ts";
 import type { AuthNetwork } from "./auth-network.ts";
 import {
@@ -34,6 +40,7 @@ import {
   type PublicIdentifierCheck,
   projectModelCatalog,
   validateCatalogModel,
+  validateImageModel,
 } from "./model-catalog.ts";
 import {
   captureEnvironment,
@@ -56,6 +63,7 @@ import {
   sameSettings,
   sdkRefusal,
   selectedEnvironment,
+  selectedModelHeaders,
   snapshotLiterals,
   sourceIdentity,
   stablePrivate,
@@ -82,12 +90,19 @@ export interface ModelContextOptions {
   /** Real host-owned process route; absent adapters retain DIRECT-only refusal. */
   network?: AuthNetwork;
 }
-interface Selected {
+interface SourcePin {
+  sourceIdentity: string;
+  credential: { identity: string };
+  env: Record<string, string>;
+}
+interface Selected extends SourcePin {
   selection: ModelSelection;
   model: Model<Api>;
-  sourceIdentity: string;
-  credentialIdentity: string;
-  env: Record<string, string>;
+}
+interface SelectedImage extends SourcePin {
+  selection: ImageModelSelector;
+  model: ImageModel<ImageApi>;
+  providerConfig: string;
 }
 /** Server-only material. It must never be passed to a history/client/logging port. */
 export interface ServerModelEnvelope {
@@ -95,6 +110,7 @@ export interface ServerModelEnvelope {
   request: WorkerPublicRequest;
   cwd: string;
   model: Model<Api>;
+  imageModel?: ImageModel<ImageApi>;
   auth: {
     ok: true;
     apiKey?: string;
@@ -109,6 +125,8 @@ export interface ServerModelEnvelope {
 export interface PreparedModelContext {
   /** Re-resolve the same pinned source at an SDK request boundary, including compaction. */
   refreshAuth(): Promise<ServerModelEnvelope["auth"]>;
+  /** No worker-supplied selector. Only an authorized Engineer receives this capability. */
+  refreshImageAuth?(): Promise<ServerModelEnvelope["auth"]>;
   consume<T>(
     encode: (material: ServerModelEnvelope) => string,
     use: (serialized: string) => T,
@@ -118,6 +136,7 @@ export interface ModelPreparationInput {
   /** Admission-owned preferences; later workers/refreshes never reload them. */
   runtime?: WorkerRuntime;
   request: WorkerPublicRequest;
+  imageModel?: ImageModelSelector;
   operationId: string;
   epoch: string;
   signal: AbortSignal;
@@ -132,14 +151,42 @@ export interface ModelPreparationInput {
     settlement(result: AuthPreparationSettlement): void;
   };
 }
-export interface TrackedModelPreparation {
-  result: Promise<ModelPreparation>;
+interface Tracked<T> {
+  result: Promise<T>;
   /** This preparation's original SDK AND accounting completion; no auth material. */
   settled: Promise<void>;
 }
+export type TrackedModelPreparation = Tracked<ModelPreparation>;
+type Refused = { status: "refused"; error: PublicError };
 export type ModelPreparation =
   | { status: "prepared"; prepared: PreparedModelContext }
-  | { status: "refused"; error: PublicError };
+  | Refused;
+type ImageRenewal =
+  | { status: "renewed"; take(): ServerModelEnvelope["auth"] }
+  | Refused;
+
+const AUXILIARY_UNAVAILABLE = "auxiliary-model-unavailable";
+class ImageUnavailable extends Error {
+  constructor() {
+    super(AUXILIARY_UNAVAILABLE);
+  }
+}
+
+function imageProjection(model: ImageModel<ImageApi>): ImageModel<ImageApi> {
+  // Deliberate allowlist: Pi resolves headers only on the private auth path.
+  return {
+    type: model.type,
+    id: model.id,
+    provider: model.provider,
+    api: model.api,
+    baseUrl: model.baseUrl,
+    name: model.name,
+    input: model.input,
+    output: model.output,
+    cost: model.cost,
+    inputLimits: model.inputLimits,
+  };
+}
 
 function committed(result: PersistenceResult): void {
   if (result.status !== "committed")
@@ -149,12 +196,13 @@ function committed(result: PersistenceResult): void {
 function refusal(
   error: unknown,
   effect: PublicError["effect"] = "none",
-): ModelPreparation {
+): Refused {
   return {
     status: "refused",
     error: publicError(
       error instanceof ContractError ? error.code : "auth-unavailable",
       effect,
+      error instanceof ImageUnavailable ? AUXILIARY_UNAVAILABLE : undefined,
     ),
   };
 }
@@ -262,6 +310,9 @@ export class OwnerModelContext {
   ) => WorkerRuntime;
   #thinking?: (model: Model<Api>) => readonly string[];
   #selected = new Map<string, Selected>();
+  // Image grants never enter #selected. Only an observed SDK renewal may
+  // advance the same OAuth credential for other workers and model types.
+  #oauthPins = new Map<string, SourcePin["credential"]>();
   #retained = new Set<string>();
   #pending = 0;
   #loading = false;
@@ -358,16 +409,7 @@ export class OwnerModelContext {
         ? strings(config?.apiKey)
         : []),
       ...strings(config?.headers),
-      ...strings(
-        Array.isArray(config?.models)
-          ? config.models.find((m) => data(m).id === selection.model)?.headers
-          : undefined,
-      ),
-      ...strings(
-        config?.modelOverrides
-          ? data(data(config.modelOverrides)[selection.model] ?? {})?.headers
-          : undefined,
-      ),
+      ...selectedModelHeaders(config, selection.model, "chat").flatMap(strings),
       ...strings(selected.model.headers),
       ...Object.values(selected.env),
       ...Object.entries(this.#launch).flatMap(([key, value]) =>
@@ -664,7 +706,7 @@ export class OwnerModelContext {
             !!model &&
             sourceIdentity(after, provider) === entry.sourceIdentity &&
             stablePrivate(after.credentials[provider] ?? null) ===
-              entry.credentialIdentity &&
+              entry.credential.identity &&
             JSON.stringify(clonePrivate(model)) === JSON.stringify(entry.model);
           if (retain) {
             // Provider-level apiKey/headers templates and the re-resolved
@@ -697,6 +739,12 @@ export class OwnerModelContext {
             keptSelected.set(id, entry);
             keptRetained.add(id);
           }
+        }
+        for (const [provider, pin] of this.#oauthPins) {
+          if (
+            stablePrivate(after.credentials[provider] ?? null) !== pin.identity
+          )
+            this.#oauthPins.delete(provider);
         }
         this.#selected.clear();
         for (const [id, entry] of keptSelected) this.#selected.set(id, entry);
@@ -783,11 +831,7 @@ export class OwnerModelContext {
     const validated = this.validateModel(selector, current);
     this.#options.owner.assertQuiescent();
     const selection = { sourceSelectionId: randomUUID(), ...selector };
-    const selected = {
-      ...validated,
-      model: clonePrivate(validated.model),
-      selection,
-    };
+    const selected = this.pin(selection, validated, current);
     const after = this.catalogSource();
     if (!sameAuth(current, after)) throw new ContractError("stale");
     beforeInstall();
@@ -816,6 +860,7 @@ export class OwnerModelContext {
     this.#loading = true;
     this.#catalogCache = undefined;
     this.#selected.clear();
+    this.#oauthPins.clear();
     this.#retained.clear();
     this.#runtime = undefined;
     this.#readSettings = undefined;
@@ -910,21 +955,83 @@ export class OwnerModelContext {
     if (this.#selected.size >= LIMITS.maxPageEntries)
       throw new ContractError("capacity");
     const selector = decodeModelSelector(input);
-    const validated = this.validateModel(selector, this.catalogSource());
+    const current = this.catalogSource();
+    const validated = this.validateModel(selector, current);
     const selection = { sourceSelectionId: randomUUID(), ...selector };
-    this.#selected.set(selection.sourceSelectionId, {
-      ...validated,
-      model: clonePrivate(validated.model),
-      selection,
-    });
+    this.#selected.set(
+      selection.sourceSelectionId,
+      this.pin(selection, validated, current),
+    );
     return { ...selection };
+  }
+  private pin<
+    S extends ImageModelSelector,
+    M extends Model<Api> | ImageModel<ImageApi>,
+  >(
+    selection: S,
+    validated: {
+      model: M;
+      sourceIdentity: string;
+      credentialIdentity: string;
+      env: Record<string, string>;
+    },
+    current: PiSnapshot,
+  ) {
+    const { provider } = selection;
+    const {
+      model,
+      sourceIdentity,
+      credentialIdentity: identity,
+      env,
+    } = validated;
+    let credential = this.#oauthPins.get(provider);
+    if (!credential || credential.identity !== identity) {
+      credential = { identity };
+      if (current.credentials[provider]?.type === "oauth")
+        this.#oauthPins.set(provider, credential);
+    }
+    return {
+      selection,
+      model: clonePrivate(model),
+      sourceIdentity,
+      credential,
+      env,
+    };
+  }
+  private pinImage(
+    selector: ImageModelSelector,
+    snapshot: PiSnapshot,
+  ): SelectedImage {
+    try {
+      if (
+        !this.#runtime ||
+        Boolean(this.#snapshot?.auth) !== Boolean(snapshot.auth)
+      )
+        throw new ImageUnavailable();
+      const validated = validateImageModel(
+        this.#runtime,
+        selector,
+        snapshot,
+        this.#launch,
+        this.catalogLiterals(snapshot),
+      );
+      this.authRoute(validated.env);
+      return {
+        ...this.pin(selector, validated, snapshot),
+        providerConfig: stablePrivate(
+          snapshot.providers[selector.provider] ?? null,
+        ),
+      };
+    } catch {
+      throw new ImageUnavailable();
+    }
   }
   private validateModel(
     input: ModelSelector,
     current: PiSnapshot,
     literals = this.catalogLiterals(current),
     checkIdentifier?: PublicIdentifierCheck,
-  ): Omit<Selected, "selection"> {
+  ) {
     if (!this.#runtime || !this.#thinking)
       throw new ContractError("unavailable");
     return validateCatalogModel(
@@ -948,36 +1055,47 @@ export class OwnerModelContext {
     if (!this.#source || !this.#snapshot || !this.#runtime)
       throw new ContractError("unavailable");
     const snapshot = installed ?? readPiSnapshot(this.#source);
+    this.assertSource(selected, snapshot, resolvingOAuth);
+    return snapshot;
+  }
+  private assertSource(
+    selected: Selected | SelectedImage,
+    snapshot: PiSnapshot,
+    resolvingOAuth: boolean,
+  ): void {
+    if (!this.#snapshot || !this.#runtime)
+      throw new ContractError("unavailable");
+    const { provider, model: id } = selected.selection;
     // getModel can invoke a registered provider's synchronous getModels. Guard
     // function transports BEFORE calling it, including unchanged-choice reads.
     if (
       this.#runtime.getError() ||
-      this.#runtime.getRegisteredNativeProvider(selected.selection.provider) ||
-      this.#runtime.getRegisteredProviderConfig(selected.selection.provider)
+      this.#runtime.getRegisteredNativeProvider(provider) ||
+      this.#runtime.getRegisteredProviderConfig(provider)
     )
       throw new ContractError("stale");
-    const model = this.#runtime.getModel(
-      selected.selection.provider,
-      selected.selection.model,
-    );
+    const model =
+      "providerConfig" in selected
+        ? this.#runtime.getModelOfType("image", provider, id)
+        : this.#runtime.getModel(provider, id);
     if (
       !sameModels(snapshot, this.#snapshot) ||
       (this.#snapshot.auth && !snapshot.auth) ||
-      sourceIdentity(snapshot, selected.selection.provider) !==
-        selected.sourceIdentity ||
+      sourceIdentity(snapshot, provider) !== selected.sourceIdentity ||
       (!resolvingOAuth &&
-        stablePrivate(
-          snapshot.credentials[selected.selection.provider] ?? null,
-        ) !== selected.credentialIdentity) ||
+        stablePrivate(snapshot.credentials[provider] ?? null) !==
+          selected.credential.identity) ||
+      ("providerConfig" in selected &&
+        stablePrivate(snapshot.providers[provider] ?? null) !==
+          selected.providerConfig) ||
       JSON.stringify(clonePrivate(model)) !== JSON.stringify(selected.model) ||
       this.#runtime.getError() ||
-      this.#runtime.getRegisteredNativeProvider(selected.selection.provider) ||
-      this.#runtime.getRegisteredProviderConfig(selected.selection.provider)
+      this.#runtime.getRegisteredNativeProvider(provider) ||
+      this.#runtime.getRegisteredProviderConfig(provider)
     )
       throw new ContractError("stale");
     exactEnvironment(this.#launch, selected, snapshot);
     this.authRoute(selected.env);
-    return snapshot;
   }
   private authRoute(scoped: Record<string, string>): void {
     if (this.#options.network) this.#options.network.assert(scoped);
@@ -1003,6 +1121,17 @@ export class OwnerModelContext {
     return this.prepareTracked(input).result;
   }
   prepareTracked(input: ModelPreparationInput): TrackedModelPreparation {
+    return this.#prepareTracked(input);
+  }
+  #prepareTracked(input: ModelPreparationInput): TrackedModelPreparation;
+  #prepareTracked(
+    input: ModelPreparationInput,
+    renewImage: SelectedImage,
+  ): Tracked<ImageRenewal>;
+  #prepareTracked(
+    input: ModelPreparationInput,
+    renewImage?: SelectedImage,
+  ): Tracked<ModelPreparation | ImageRenewal> {
     // Preparations run one at a time and wait their turn without a count
     // limit: every live worker of an owner may have one outstanding. Caller
     // cancellation does NOT refund an outstanding original or its settlement
@@ -1080,9 +1209,14 @@ export class OwnerModelContext {
     input.signal.addEventListener("abort", reportClosed, { once: true });
     if (closed) reportClosed();
     const previous = this.#tail;
-    const operation = (async (): Promise<ModelPreparation> => {
+    const operation = (async (): Promise<ModelPreparation | ImageRenewal> => {
       try {
         const request = decodeWorkerPublicRequest(input.request);
+        let selector: ImageModelSelector | undefined;
+        if (input.imageModel !== undefined) {
+          if (request.purpose !== "edit") throw new ContractError("forbidden");
+          selector = decodeImageModelSelector(input.imageModel);
+        }
         const operationId = decodeId(input.operationId);
         const epoch = decodeId(input.epoch);
         if (epoch !== this.#options.owner.lease.registration.epoch)
@@ -1096,6 +1230,9 @@ export class OwnerModelContext {
           JSON.stringify(selected.selection) !== JSON.stringify(request.model)
         )
           throw new ContractError("stale");
+        const target = renewImage ?? selected;
+        const provider = target.selection.provider;
+        let image = renewImage;
         const check = () => {
           if (closed || input.signal.aborted) throw new ContractError("stale");
           const stillCurrent = current();
@@ -1108,9 +1245,18 @@ export class OwnerModelContext {
             generation !== this.#generation
           )
             throw new ContractError("stale");
-          return this.fresh(selected);
+          const snapshot = this.fresh(selected);
+          if (image) {
+            try {
+              this.assertSource(image, snapshot, false);
+            } catch {
+              throw new ImageUnavailable();
+            }
+          }
+          return snapshot;
         };
-        check();
+        const snapshot = check();
+        if (selector) image = this.pinImage(selector, snapshot);
         const workerRuntime = input.runtime
           ? decodeWorkerRuntime(input.runtime)
           : this.workerSettings(
@@ -1152,23 +1298,27 @@ export class OwnerModelContext {
         const operationSignal = new AbortController().signal;
         let original: Promise<AuthResult | undefined>;
         try {
-          original = runtime.getAuth(selected.model, {
+          original = runtime.getAuth(target.model, {
             signal: operationSignal,
-            env: { ...selected.env },
+            env: { ...target.env },
             minOAuthValidityMs: validityMs,
           });
         } catch {
           original = Promise.reject(new ContractError("auth-unavailable"));
         }
         let material: ServerModelEnvelope | undefined;
+        let renewed: ServerModelEnvelope["auth"] | undefined;
         let failure: unknown;
         const recorded = original.then(
           (auth) => {
             let outcome: "resolved" | "refused" = "resolved";
             try {
-              const latest = this.fresh(selected, true);
-              const credential =
-                latest.credentials[selected.selection.provider];
+              const latest = this.fresh(
+                selected,
+                provider === selected.selection.provider,
+              );
+              if (renewImage) this.assertSource(renewImage, latest, true);
+              const credential = latest.credentials[provider];
               if (
                 credential?.type === "oauth" &&
                 credential.expires < Date.now() + validityMs
@@ -1176,39 +1326,38 @@ export class OwnerModelContext {
                 throw new ContractError("auth-unavailable");
               // Non-OAuth source changes never count as routine renewal.
               if (
-                sourceIdentity(initial, selected.selection.provider) !==
-                sourceIdentity(latest, selected.selection.provider)
+                sourceIdentity(initial, provider) !==
+                sourceIdentity(latest, provider)
               )
                 throw new ContractError("stale");
-              const projected = authProjection(auth, selected.model.api);
+              const projected = authProjection(auth, target.model.api);
               this.authRoute(projected.env ?? {});
-              material = {
-                runtime: workerRuntime,
-                request,
-                cwd: input.cwd ?? this.#options.cwd,
-                model: {
-                  ...selected.model,
-                  baseUrl: projected.baseUrl ?? selected.model.baseUrl,
-                },
-                auth: projected,
-              };
-              delete material.model.headers; // Parent resolution includes literal model headers.
-              assertWorkerEnvelopeSize(JSON.stringify(material));
+              if (renewImage) {
+                assertWorkerEnvelopeSize(JSON.stringify(projected));
+                renewed = projected;
+              } else {
+                material = {
+                  runtime: workerRuntime,
+                  request,
+                  cwd: input.cwd ?? this.#options.cwd,
+                  model: {
+                    ...selected.model,
+                    baseUrl: projected.baseUrl ?? selected.model.baseUrl,
+                  },
+                  ...(image
+                    ? { imageModel: imageProjection(image.model) }
+                    : {}),
+                  auth: projected,
+                };
+                delete material.model.headers; // Parent resolution includes literal model headers.
+                assertWorkerEnvelopeSize(JSON.stringify(material));
+              }
               // Advance only an observed original resolution, not arbitrary file
               // changes between admissions. Opaque OAuth credentials provide no
               // public proof of account identity; external unobserved replacements
               // conservatively require a new selection, never secret-derived IDs.
-              for (const entry of this.#selected.values()) {
-                if (
-                  entry.selection.provider === selected.selection.provider &&
-                  entry.sourceIdentity === selected.sourceIdentity &&
-                  entry.credentialIdentity ===
-                    stablePrivate(
-                      initial.credentials[selected.selection.provider] ?? null,
-                    )
-                )
-                  entry.credentialIdentity = stablePrivate(credential ?? null);
-              }
+              if (credential?.type === "oauth")
+                target.credential.identity = stablePrivate(credential);
             } catch (error) {
               failure = error;
               outcome = "refused";
@@ -1254,20 +1403,47 @@ export class OwnerModelContext {
         if (!input.journal) committed(taskResult(record));
         if (trackingFailed) throw new ContractError("quarantine");
         check();
-        if (failure || !material)
-          throw failure ?? new ContractError("auth-unavailable");
+        if (failure) throw failure;
+        const preparedIdentity = target.credential.identity;
+        const assertValid = () => {
+          const snapshot = check();
+          if (preparedIdentity !== target.credential.identity)
+            throw new ContractError("stale");
+          const credential = snapshot.credentials[provider];
+          if (
+            credential?.type === "oauth" &&
+            credential.expires < Date.now() + validityMs
+          )
+            throw new ContractError("auth-unavailable");
+          return credential;
+        };
+        if (renewImage) {
+          if (!renewed) throw new ImageUnavailable();
+          const auth = renewed;
+          return {
+            status: "renewed",
+            take() {
+              assertValid();
+              return auth;
+            },
+          };
+        }
+        if (!material) throw new ContractError("auth-unavailable");
         const preparedMaterial = material;
-        const preparedIdentity = selected.credentialIdentity;
+        const refreshInput = () => ({
+          ...input,
+          request,
+          runtime: workerRuntime,
+          operationId: randomUUID(),
+          imageModel: undefined,
+        });
+        const pinnedImage = image;
         let used = false;
         return {
           status: "prepared",
           prepared: Object.freeze({
             refreshAuth: async () => {
-              const next = this.prepareTracked({
-                ...input,
-                runtime: workerRuntime,
-                operationId: randomUUID(),
-              });
+              const next = this.prepareTracked(refreshInput());
               // A reporting refusal/abort does not settle original OAuth or its
               // writeback. Keep the request and all owner fences until it does.
               const result = await next.result;
@@ -1286,6 +1462,24 @@ export class OwnerModelContext {
                 },
               );
             },
+            ...(pinnedImage
+              ? {
+                  refreshImageAuth: async () => {
+                    try {
+                      const next = this.#prepareTracked(
+                        refreshInput(),
+                        pinnedImage,
+                      );
+                      const result = await next.result;
+                      await next.settled;
+                      if (result.status === "renewed") return result.take();
+                    } catch {
+                      // Never forward SDK, account or source diagnostics.
+                    }
+                    throw new ImageUnavailable();
+                  },
+                }
+              : {}),
             consume: <T>(
               encode: (value: ServerModelEnvelope) => string,
               use: (serialized: string) => T,
@@ -1293,16 +1487,7 @@ export class OwnerModelContext {
               if (used) throw new ContractError("consumed-grant");
               used = true;
               try {
-                const snapshot = check();
-                if (preparedIdentity !== selected.credentialIdentity)
-                  throw new ContractError("stale");
-                const credential =
-                  snapshot.credentials[selected.selection.provider];
-                if (
-                  credential?.type === "oauth" &&
-                  credential.expires < Date.now() + validityMs
-                )
-                  throw new ContractError("auth-unavailable");
+                const credential = assertValid();
                 const serialized = encode(clonePrivate(preparedMaterial));
                 if (typeof serialized !== "string")
                   throw new ContractError("invalid");
@@ -1318,6 +1503,7 @@ export class OwnerModelContext {
                   throw new ContractError("auth-unavailable");
                 return use(serialized);
               } catch (error) {
+                if (error instanceof ImageUnavailable) throw error;
                 throw new ContractError(
                   error instanceof ContractError
                     ? error.code

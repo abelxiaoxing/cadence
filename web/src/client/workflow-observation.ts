@@ -216,6 +216,12 @@ class RunScope {
       entry.timer = setTimeout(() => this.schedule(entry), delay);
     }
   }
+  refresh(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry || this.authDenied) return;
+    this.denied = false;
+    this.schedule(entry);
+  }
   subscribe(id: string, changed: () => void) {
     let entry = this.entries.get(id);
     if (!entry) {
@@ -226,10 +232,7 @@ class RunScope {
     if (!entry.value && !entry.controller) this.schedule(entry);
     return {
       snapshot: () => entry.value,
-      refresh: () => {
-        if (!this.authDenied) this.denied = false;
-        this.schedule(entry);
-      },
+      refresh: () => this.refresh(id),
       release: () => {
         entry.listeners.delete(changed);
         if (!entry.listeners.size) {
@@ -255,6 +258,10 @@ export function attachRunStream(
   if (stream) streams.set(reader, stream);
   else streams.delete(reader);
   scopes.get(reader)?.setStream(stream);
+}
+/** Paused runs have no poll. A local recovery must also work without WS. */
+export function refreshWatchedRun(reader: RunReader, id: string) {
+  scopes.get(reader)?.refresh(id);
 }
 export function watchRun(reader: RunReader, id: string, changed: () => void) {
   let scope = scopes.get(reader);

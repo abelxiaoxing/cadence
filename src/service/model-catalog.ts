@@ -1,5 +1,5 @@
 /** Shared readonly model projection and validation. No session, owner or auth call. */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, ImageApi, ImageModel, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   ContractError,
@@ -14,6 +14,7 @@ import {
   thinkingLevels,
 } from "../service-contract.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
+import type { ImageModelSelector } from "../worker-public.ts";
 import { sanitizeText, TextSanitizer } from "../worker-redaction.ts";
 import {
   environment,
@@ -162,6 +163,54 @@ export function validateCatalogModel(
     !thinking(model).includes(input.thinking)
   )
     throw new ContractError("unsupported-context");
+  return validateSource(
+    runtime,
+    model,
+    input,
+    current,
+    launch,
+    literals,
+    checkIdentifier,
+  );
+}
+
+/** An exact, private lookup. Never add image models to the chat catalog or
+ * require an images transport in the owner: trusted extensions live in Pi's worker. */
+export function validateImageModel(
+  runtime: ModelRuntime,
+  input: ImageModelSelector,
+  current: PiSnapshot,
+  launch: LaunchEnvironment,
+  literals: readonly string[],
+) {
+  if (
+    runtime.getError() ||
+    runtime.getRegisteredNativeProvider(input.provider) ||
+    runtime.getRegisteredProviderConfig(input.provider)
+  )
+    throw new ContractError("unsupported-context");
+  const model = runtime.getModelOfType("image", input.provider, input.model);
+  if (
+    model?.type !== "image" ||
+    model.api !== input.api ||
+    model.provider !== input.provider ||
+    model.id !== input.model ||
+    !model.output.includes("image") ||
+    !publicModelIdentifier(model.api, literals)
+  )
+    throw new ContractError("unsupported-context");
+  return validateSource(runtime, model, input, current, launch, literals);
+}
+
+function validateSource<M extends Model<Api> | ImageModel<ImageApi>>(
+  runtime: CatalogModels,
+  model: M,
+  input: Pick<ModelSelector, "provider" | "model">,
+  current: PiSnapshot,
+  launch: LaunchEnvironment,
+  literals: readonly string[],
+  checkIdentifier?: PublicIdentifierCheck,
+) {
   const safeId = checkIdentifier
     ? checkIdentifier(input.provider) && checkIdentifier(input.model)
     : publicModelIdentifier(input.provider, literals) &&
@@ -188,7 +237,13 @@ export function validateCatalogModel(
     model,
     sourceIdentity: sourceIdentity(current, input.provider),
     credentialIdentity: stablePrivate(credential ?? null),
-    env: selectedEnvironment(current, input.provider, input.model, launch),
+    env: selectedEnvironment(
+      current,
+      input.provider,
+      input.model,
+      launch,
+      model.type,
+    ),
   };
   // exactEnvironment only needs the provider, not an allocated source ID.
   exactEnvironment(launch, { ...selected, selection: input }, current);

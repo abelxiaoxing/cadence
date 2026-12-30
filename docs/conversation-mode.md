@@ -219,6 +219,34 @@ If cleanup would discard the only confirmed copy, the owner retains the original
 This consumes disk space.
 Save the needed files yourself before removing it; resuming in a new checkout does not import retained files.
 
+### Authorizing one Engineer image model
+
+To let a delivery use a particular Pi image model, put the following marker on its own **first line** in the message that starts implementation (after `/cadence` on entry).
+Replace the example provider, model ID and image API with the exact values from your owner's Pi profile:
+
+```text
+[cadence-image studio/renderer studio-images]
+Generate one paid concept using the project's protected tool, key front-view-v1. Save the original and a preview. Do not retry or upload references.
+```
+
+This grants access to **one model**, not a spending limit, a new chat model or permission to bypass the project's paid-operation checks.
+State which operations and costs you authorize; the trusted tool must enforce them.
+The marker is not a coordinator tool argument.
+A quoted example, an earlier discussion, a generated design submission, a resume note and project files do not grant access.
+Once admitted, the selection stays with that run across attempts and restarts.
+A continuation is a new delivery and needs its own grant.
+Older agreements without a selection stay chat-only.
+**Resume does not add a grant.**
+If the paused job needs a new permission, first inspect existing receipts and files, then decide separately whether to end it and authorize a new delivery.
+
+Configure the image entry in Pi with `type: "image"`, its own `api` and an endpoint, and enable its trusted image implementation before starting.
+An extension can contribute `images` under the same provider as chat, without registering replacement credentials, endpoints or chat models.
+The Engineer exposes the authorized image through `ctx.modelRegistry.getAvailableOfType("image", provider)`.
+For generation, register a `generate_once_` tool in the extension factory as below.
+Each reserved invocation may call `ctx.modelRegistry.generateImages` once; use the returned model unchanged.
+The Coordinator, planner, researchers and independent verifier receive no image-generation grant.
+Trusted extensions still run host code; this is not a sandbox or a guarantee about billing inside a provider.
+
 ### Preventing repeat generation
 
 An extension author can opt an Engineer tool into run-wide protection by naming it `generate_once_<name>` and declaring a **required string** argument `cadenceKey`.
@@ -325,6 +353,17 @@ Select a filter again to return to the timeline.
 Expand a step to see its original status and evidence.
 
 #### Resume a paused wave
+
+The Coordinator's acceptance reply records dispatch, not completion.
+The workflow card shows the current state; **Paused** means the workflow is not running.
+`retry-limit` is a Wave breaker and can also mean the Wave failed without a retry.
+Model-request retries count Pi attempts within a worker, not assignment corrections, replacement workers or new Wave attempts.
+Check the failed worker, stage, class, SDK events, model output and request observations.
+Preparing a request does not prove it was sent, and a missing HTTP status does not rule out a request.
+For registration, extension or authentication failures, fix the owner's Pi environment first.
+Check for saved outputs before retrying anything that may have incurred a charge.
+After a restart, reopen the linked conversation to see the persisted pause.
+Reading it does not resume work.
 
 **Resume** checks a sealed local candidate again in a fresh worktree, including any replay onto a moved target branch.
 If the wave paused before it had a seal, it starts again from the target branch.

@@ -2,6 +2,7 @@
 import { ROUTE_INPUT_BYTES } from "../route-session.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
+import { requestFailure } from "../worker-retry.ts";
 import {
   ContractError,
   integer,
@@ -15,6 +16,7 @@ import {
   decodeWriteScope,
 } from "./contracts/epic.ts";
 import {
+  decodeWorkerFailure,
   entries,
   fields,
   WORKFLOW_LIMITS,
@@ -468,6 +470,44 @@ export class ConflictRepair extends AttemptFailure {
     readonly instructions: string,
   ) {
     super(message, [step]);
+  }
+}
+
+/** Only fixed labels and numeric observations from a finalized worker snapshot.
+ * Unknown/partial older records are not evidence of a zero count or a cause. */
+export function workerFailureEvidence(output: string) {
+  for (const line of output.split("\n").reverse()) {
+    if (!line.startsWith("{") || line.length > 2048) continue;
+    try {
+      const row = JSON.parse(line);
+      if (row.outcome !== "failed" || row.cleanupSettled !== true) continue;
+      let category = row.class;
+      if (category === "owner-auth-refused" || category === "auth-unavailable")
+        category = "model-auth-unavailable";
+      if (category === "model-request-failed") {
+        const reason = requestFailure(
+          typeof row.actualResponseStatus === "number"
+            ? row.actualResponseStatus
+            : undefined,
+          typeof row.error === "string" ? row.error : "",
+        );
+        if (reason === "timeout") category = "provider-timeout";
+        if (reason === "network") category = "transport-failure";
+        if (reason === "auth") category = "model-auth-unavailable";
+      }
+      return decodeWorkerFailure({
+        stage: row.stage,
+        class: category,
+        sdkEvents: row.sdkEvents,
+        preflight: row.preflight,
+        requestPrepared: row.requestPrepared,
+        actualResponseStatus: row.actualResponseStatus,
+        retryAttempts: row.retryAttempts,
+        modelOutputBytes: row.modelOutputBytes,
+      });
+    } catch {
+      /* No free-form fallback from stderr. */
+    }
   }
 }
 

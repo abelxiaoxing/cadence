@@ -54,6 +54,7 @@ import {
   type WorkflowStep,
 } from "../contracts/workflow.ts";
 import { hash, type PrivateFiles } from "../private-files.ts";
+import { workerFailureEvidence } from "../workflow-controller.ts";
 import { WorkflowHistoryScanner } from "../workflow-history.ts";
 import { workflowResultDetail } from "../workflow-result.ts";
 import {
@@ -564,6 +565,36 @@ export class WorkflowReader {
         run.changedFiles = changed.changedFiles;
         if (changed.changedFilesTotal !== undefined)
           run.changedFilesTotal = changed.changedFilesTotal;
+      }
+    }
+    // Older runs retained only a generic preview. Project the last failed
+    // worker's own terminal counters, without migrating state or replaying it.
+    if (run.status === "paused") {
+      const failed = run.steps.findLast(
+        (s) => s.status === "failed" && s.childRunId,
+      );
+      if (failed && !failed.workerFailure) {
+        try {
+          const file = this.o.files.read(
+            this.path(run.id, `results/${hash(failed.id)}.json`),
+            RECORD_BYTES,
+          );
+          const record =
+            file &&
+            (parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES) as {
+              stepId?: unknown;
+              result?: { output?: unknown };
+            });
+          if (
+            record?.stepId === failed.id &&
+            typeof record.result?.output === "string"
+          ) {
+            const evidence = workerFailureEvidence(record.result.output);
+            if (evidence) failed.workerFailure = evidence;
+          }
+        } catch {
+          /* Missing diagnostic evidence does not hide a paused run. */
+        }
       }
     }
     for (const step of run.steps) {

@@ -41,9 +41,12 @@ import {
   type DeliveryPlacement,
   decodeContinuationInput,
   decodeDeliveryObservation,
+  decodeImageGrant,
+  decodeStoredWorkflowPlan,
   decodeWorkflowPlan,
   decodeWorkflowRun,
   deliveryOutcomes,
+  type ImageGrant,
   isArchivedPlan,
   isHistoricalTestFirst,
   type ProposalInput,
@@ -59,7 +62,7 @@ import {
 } from "../contracts/workflow.ts";
 import { assertConversationDirectory } from "../conversation-contexts.ts";
 import type { AcceptedWorkResult } from "../owner.ts";
-import { hash } from "../private-files.ts";
+import { deriveDeliveryRunId, hash } from "../private-files.ts";
 import { RepositoryCoordination } from "../repository-coordination.ts";
 import { RUN_ENVIRONMENT_POLICY } from "../run-environment.ts";
 import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
@@ -445,6 +448,7 @@ export class WorkflowQueries {
     request: ProposalInput,
     model: ChoiceVersion,
     submittedDesign?: SubmittedDesignSnapshot,
+    imageGrant?: ImageGrant,
   ) {
     this.store.floor();
     const secrets = this.store.secrets();
@@ -635,8 +639,15 @@ export class WorkflowQueries {
         plan.limits = frozenContract.limits;
       }
     }
-    // Owner-bound links, frozen GoalContract and schema marker must fit the stored plan.
-    canonicalJson(plan, WORKFLOW_LIMITS.bytes);
+    // Only the Send whose delivery was claimed can authorize an image route.
+    // Recheck the expanded worker context as well as the sealed record size.
+    if (imageGrant !== undefined) {
+      const grant = decodeImageGrant(imageGrant);
+      if (deriveDeliveryRunId(grant.sendId) !== commandId)
+        throw new ContractError("forbidden");
+      plan.imageModel = grant.imageModel;
+      decodeStoredWorkflowPlan(plan);
+    } else canonicalJson(plan, WORKFLOW_LIMITS.bytes);
     // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
     // no expansion, redirection or command may run before admission.
     if (process.platform !== "win32") {
@@ -2425,6 +2436,7 @@ export class WorkflowQueries {
         request.plan,
         request.model,
         submittedDesign,
+        request.imageGrant,
       );
       proposal = built.proposal;
       runtime = built.runtime;

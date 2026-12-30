@@ -56,6 +56,7 @@ import {
   modelRequestFailed,
   routeFailureText,
   settledWorkerCleanup,
+  workerFailureEvidence,
 } from "../workflow-controller.ts";
 import { recordedCommand } from "../workflow-diagnostics.ts";
 import {
@@ -579,8 +580,13 @@ export class WorkflowRunner {
     };
     let selectedMessageId: string | undefined;
     const workerRuntime = live.runtime;
+    const imageModel =
+      initial && kind === "implementation" && purpose === "edit"
+        ? plan?.imageModel
+        : undefined;
     const auth = this.store.o.models.prepareTracked({
       runtime: workerRuntime,
+      ...(imageModel ? { imageModel } : {}),
       request,
       cwd: runCwd,
       operationId: op,
@@ -606,10 +612,30 @@ export class WorkflowRunner {
     try {
       const prepared = await auth.result;
       if (!current()) throw new ContractError("stale");
-      if (prepared.status !== "prepared")
+      if (prepared.status !== "prepared") {
+        const category =
+          prepared.error?.detail === "auxiliary-model-unavailable"
+            ? "auxiliary-model-unavailable"
+            : prepared.error?.code === "auth-unavailable"
+              ? "model-auth-unavailable"
+              : undefined;
+        if (category) {
+          step.workerFailure = {
+            stage: "auth-model",
+            class: category,
+            sdkEvents: 0,
+            preflight: "UNKNOWN",
+            requestPrepared: false,
+            actualResponseStatus: "UNKNOWN",
+            retryAttempts: 0,
+            modelOutputBytes: 0,
+          };
+          this.closeStep(live, step, `${attribution}: ${category}`);
+        }
         throw new Error(
-          `${attribution}: ${prepared.error?.code ?? "auth-unavailable"}`,
+          `${attribution}: ${category ?? prepared.error?.code ?? "auth-unavailable"}`,
         );
+      }
       if (step.timing) {
         step.timing.preparedAt = Date.now();
         this.store.save(live);
@@ -967,6 +993,13 @@ export class WorkflowRunner {
         modelRequestFailed(completed.output)
           ? modelFailureText(completed.output)
           : undefined;
+      if (completed.closed && completed.outcome === "failed") {
+        const evidence = workerFailureEvidence(completed.output);
+        if (evidence) step.workerFailure = evidence;
+      }
+      const diagnostic =
+        step.workerFailure &&
+        `${kind}: ${step.workerFailure.stage} / ${step.workerFailure.class}`;
       const planningFailure =
         kind === "planning" &&
         completed.closed &&
@@ -989,12 +1022,13 @@ export class WorkflowRunner {
       if (refused) transcript.notice = diagnosticText(refused, 512);
       else if (planningFailure) transcript.notice = planningFailure;
       else if (retryNotice) transcript.notice = retryNotice;
+      else if (diagnostic) transcript.notice = diagnostic;
       writer.close();
       this.finishStep(
         live,
         step,
         completed,
-        refused ?? planningFailure ?? retryNotice,
+        refused ?? planningFailure ?? retryNotice ?? diagnostic,
         readonly ? undefined : report,
       );
       if (refused && explicitlyBound)

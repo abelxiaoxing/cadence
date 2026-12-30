@@ -1412,6 +1412,31 @@ function coordinatorFixture() {
 }
 
 it.each(["steer", "queue"] as const)(
+  "a %s image directive belongs only to its own witnessed user entry",
+  async (mode) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null, "Draw");
+    const marker = "[cadence-image codex/art openai-images]\nDraw";
+    const b = f.input(a, mode, marker, { coordinator: true });
+    await f.deliver(a.worker, []);
+    expect(f.command.mock.lastCall?.[2]).not.toHaveProperty("imageGrant");
+    a.worker.turn(b, marker, a.commandId, "toolUse");
+    await f.deliver(a.worker, []);
+    expect(f.command.mock.lastCall?.[2]).toMatchObject({
+      imageGrant: {
+        sendId: b,
+        imageModel: { provider: "codex", model: "art", api: "openai-images" },
+      },
+    });
+    const c = f.input(a, mode, "Next", { coordinator: true });
+    a.worker.turn(c, "Next", a.commandId, "toolUse");
+    await f.deliver(a.worker, []);
+    expect(f.command.mock.lastCall?.[2]).not.toHaveProperty("imageGrant");
+    await f.finish(a.worker);
+  },
+);
+
+it.each(["steer", "queue"] as const)(
   "a delivered %s, not its admission or withdrawal, switches the coordinator's evidence",
   async (mode) => {
     const f = coordinatorFixture();

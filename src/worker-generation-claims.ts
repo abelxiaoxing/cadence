@@ -65,6 +65,12 @@ export class GenerationClaims {
     if (event.toolName.startsWith(prefix)) return this.reserve(event, signal);
   }
 
+  /** A marked name is not proof of an admitted invocation. */
+  reservation(id: string, name: string) {
+    const call = this.calls.get(id);
+    if (call?.name === name && !this.owner?.closed()) return call.ticket;
+  }
+
   private async reserve(event: ToolCallEvent, signal?: AbortSignal) {
     const {
       toolName: name,

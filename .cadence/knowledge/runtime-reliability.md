@@ -30,6 +30,27 @@ Anchors: `src/coordinator-status.ts#CoordinatorGuard`, `src/coordinator-context.
 
 Anchors: `src/service/workflow-report.ts`, `src/service/workflows/transcript.ts#TranscriptWriter`, `src/service/workflows/runner.ts`, `src/service/workflows/store.ts`, `test/workflow-runtime.test.ts`, `test/workflow-transcript.test.ts`
 
+### Engineer 的图片权限和对话绑定
+
+Pi 1.11/1.12 的同名原生和配置注册会互相删除。
+Engineer 在 Pi 刷新扩展注册之前按实例组合图片实现，不接受扩展替换绑定模型、认证或端点。
+普通 Pi 不变。
+只有本次用户 Send 能向协议加入 `imageModel`；恢复不能扩大权限。
+静态 `generate_once_` 工具的执行域须持有原始预留票据。
+Owner 在同一认证队列按票据仅刷新一次指定图片模型的认证，不复用对话密钥，不接收 Worker 指定的模型。
+可信扩展不是沙箱。
+
+Anchors: `src/worker-providers.ts#engineerProviders`, `src/service/model-context.ts#pinImage`, `src/worker-generation-claims.ts#GenerationClaims`, `test/worker-providers.test.mjs`, `test/service-conversation-workflow.test.ts`
+
+### 暂停不代表模型请求仍在运行
+
+协调器只回报受理结果。
+重启后按持久化暂停状态展示，旧记录可以从同一步骤的最终诊断只读投影枚举和计数；不展示异常或请求正文。
+缺少预检和 HTTP 观测不能断言网络故障。
+Wave 熔断 `retry-limit` 也包含未分类的执行失败，不能据此推断模型重试或任务修复次数。
+
+Anchors: `src/service/workflow-controller.ts#workerFailureEvidence`, `src/service/workflows/reader.ts#projectRun`, `web/src/components/workspace/workflow/WorkerFailure.tsx`, `test/workflow-reader.test.ts`, `test/web/workflow.test.tsx`
+
 ## 批量见证
 
 ### 将进程数量和逐文件证据解耦

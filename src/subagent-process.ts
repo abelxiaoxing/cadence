@@ -158,6 +158,7 @@ export interface ProcessSpec {
   /** Ordinary-chat capture, a live preview only; never a task recording receipt. */
   onFrame?: (frame: CaptureFrame) => void;
   onAuth?: () => Promise<RequestAuth>;
+  onImageAuth?: (ticket: string) => Promise<RequestAuth>;
   /** One outstanding owner checkpoint per child; join the original on close. */
   onRouteCheck?: (
     text: string,
@@ -956,9 +957,20 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         )
           return;
         if (settled || stopping) return;
-        let row: { id: number };
+        let row: { id: number; imageTicket?: string };
         try {
-          row = closed(message, ["kind", "id"]) as { id: number };
+          const image =
+            spec.onImageAuth && Object.hasOwn(message, "imageTicket");
+          row = closed(
+            message,
+            image ? ["kind", "id", "imageTicket"] : ["kind", "id"],
+          ) as typeof row;
+          if (
+            image &&
+            (typeof row.imageTicket !== "string" ||
+              !/^[a-f0-9]{32}$/u.test(row.imageTicket))
+          )
+            throw new Error("Invalid image auth request");
         } catch {
           stop("failed");
           return;
@@ -969,7 +981,9 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         }
         const original = (async () => {
           try {
-            const auth = await spec.onAuth?.();
+            const auth = await (row.imageTicket
+              ? spec.onImageAuth?.(row.imageTicket)
+              : spec.onAuth?.());
             if (
               !auth ||
               Buffer.byteLength(JSON.stringify(auth)) >
@@ -982,6 +996,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
               0,
             );
             for (const value of [
+              !row.imageTicket &&
               isLoopbackPlaceholderApiKey(
                 spec.expectedRequest?.model.provider,
                 auth.apiKey,
@@ -1527,6 +1542,7 @@ function launchEncoded(
     | "onFrame"
     | "onCoordinator"
     | "onAuth"
+    | "onImageAuth"
     | "onRouteCheck"
     | "inputs"
     | "conversationPayload"
@@ -1860,6 +1876,15 @@ export function launchWorkflowWorker(
   return prepared.consume(
     (material) => {
       if (
+        material.imageModel &&
+        (!options.initial ||
+          !options.onRouteCheck ||
+          !options.agentDir ||
+          material.request.purpose !== "edit" ||
+          !prepared.refreshImageAuth)
+      )
+        throw new Error("auxiliary-model-not-authorized");
+      if (
         material.request.purpose !== "edit" &&
         (material.request.purpose === "plan") !== Boolean(options.onRouteCheck)
       )
@@ -1887,14 +1912,45 @@ export function launchWorkflowWorker(
       if (!encoded || encoded.input !== input)
         throw new Error("Invalid workflow launch");
       const secrets = [...encoded.secrets, ...options.ownerSecrets];
+      const imageAuth = options.initial && prepared.refreshImageAuth;
+      const checkpoint = options.onRouteCheck;
+      // A paid request spends only the image permission on this launch's
+      // reservation. The generation receipt still needs its own settlement.
+      const tickets = imageAuth && checkpoint ? new Set<string>() : undefined;
       return launchEncoded(
         encoded,
         signal,
         {
           secrets,
           onAuth: () => prepared.refreshAuth(),
+          onImageAuth:
+            imageAuth && tickets
+              ? async (ticket) => {
+                  if (!tickets.delete(ticket))
+                    throw new Error("auxiliary-model-not-authorized");
+                  return imageAuth();
+                }
+              : undefined,
           maySignal: options.maySignal,
-          onRouteCheck: options.onRouteCheck,
+          onRouteCheck:
+            tickets && checkpoint
+              ? async (text, literals) => {
+                  if (
+                    text.startsWith("generation:") &&
+                    !text.startsWith("generation:reserve:")
+                  )
+                    tickets.delete(text.slice(text.lastIndexOf(":") + 1));
+                  const reply = await checkpoint(text, literals);
+                  if (
+                    reply &&
+                    typeof reply === "object" &&
+                    reply.generation === "reserved" &&
+                    reply.ticket
+                  )
+                    tickets.add(reply.ticket);
+                  return reply;
+                }
+              : checkpoint,
           onLifecycle: options.onLifecycle,
           onNative: (native, capture) =>
             options.onNative(native, capture?.selected?.messageId),

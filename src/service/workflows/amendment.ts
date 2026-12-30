@@ -1432,7 +1432,11 @@ export function commitAmendmentDecision(
     baseAgreement.proposal.roleModels,
     baseAgreement.proposal.continuation,
   );
-  if (recomputedAgreement !== draft.proposedAgreementDigest) {
+  if (
+    recomputedAgreement !== draft.proposedAgreementDigest ||
+    canonicalJson(draft.plan.imageModel ?? null) !==
+      canonicalJson(baseAgreement.proposal.plan.imageModel ?? null)
+  ) {
     throw new ContractError("corrupt-selected");
   }
 

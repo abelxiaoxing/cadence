@@ -1264,11 +1264,31 @@ export function sourceIdentity(snapshot: PiSnapshot, provider: string): string {
   }
   return stablePrivate(credential ?? null);
 }
+/** Pi matches definitions and header overrides by model type as well as ID. */
+export function selectedModelHeaders(
+  config: Data | undefined,
+  id: string,
+  type: "chat" | "image",
+): unknown[] {
+  const definition = Array.isArray(config?.models)
+    ? config.models.find((entry) => {
+        const m = data(entry);
+        return m.id === id && (m.type ?? "chat") === type;
+      })
+    : undefined;
+  const overrides =
+    type === "image" ? config?.imageModelOverrides : config?.modelOverrides;
+  return [
+    definition?.headers,
+    overrides ? data(data(overrides)[id] ?? {}).headers : undefined,
+  ];
+}
 export function selectedEnvironment(
   snapshot: PiSnapshot,
   provider: string,
   model: string,
   launch: LaunchEnvironment,
+  type: "chat" | "image" = "chat",
 ): Record<string, string> {
   const credential = snapshot.credentials[provider];
   const scoped =
@@ -1281,15 +1301,8 @@ export function selectedEnvironment(
   // without one, so unused variables never report auth-unavailable.
   if (!credential && config?.apiKey !== undefined) values.push(config.apiKey);
   if (config?.headers) values.push(...Object.values(data(config.headers)));
-  const definition = Array.isArray(config?.models)
-    ? config.models.find((m) => data(m).id === model)
-    : undefined;
-  const override = config?.modelOverrides
-    ? data(config.modelOverrides)[model]
-    : undefined;
-  for (const entry of [definition, override])
-    if (entry && data(entry).headers)
-      values.push(...Object.values(data(data(entry).headers)));
+  for (const headers of selectedModelHeaders(config, model, type))
+    if (headers) values.push(...Object.values(data(headers)));
   const env = { ...scoped };
   for (const value of values) {
     if (value === "") continue;

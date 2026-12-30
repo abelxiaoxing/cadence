@@ -33,6 +33,47 @@ const ISSUE_STATES: Partial<Record<WorkflowStep["status"], true>> = {
 };
 export type TimelineIssue = "current" | "recovered" | "history" | "cleanup";
 
+/** A retry-limit breaker may be a general execution failure. Only show a
+ * worker on its own wave and attempt, not the last failure in run history. */
+export function pausedWorkerStep(run: WorkflowRun): WorkflowStep | undefined {
+  const epic = run.epic;
+  const active = epic?.activePause ?? epic?.activeBreaker;
+  if (
+    !epic ||
+    !active ||
+    run.status !== "paused" ||
+    (epic.activePause && epic.activePause.kind !== "breaker")
+  )
+    return;
+  const wave = epic.waves[active.waveIndex];
+  if (!wave) return;
+  const attempt = epic.waveSummaries?.[active.waveIndex];
+  const task = active.taskId
+    ? wave.tasks.find((item) => item.id === active.taskId)
+    : undefined;
+  const worker = run.steps.findLast((step) => {
+    if (!step.childRunId && !step.workerFailure) return false;
+    if (attempt && step.attemptNo !== attempt.attemptNo) return false;
+    const cited = active.evidence.includes(step.id);
+    const assigned = task?.stepId === step.id;
+    if (step.milestoneId !== undefined) {
+      if (!wave.milestoneIds.includes(step.milestoneId)) return false;
+    } else if (step.waveIndex !== undefined) {
+      if (step.waveIndex !== wave.index) return false;
+    } else if (epic.totalWaves !== 1 && !cited && !assigned) return false;
+    return (
+      cited ||
+      (active.reason === "retry-limit" &&
+        (!active.taskId ||
+          assigned ||
+          workflowAgentLabel(step.id) === active.taskId))
+    );
+  });
+  return worker && (worker.status === "failed" || worker.status === "timeout")
+    ? worker
+    : undefined;
+}
+
 /** Project only loaded evidence. A completed plan supersedes failed planners,
  * never another assignment, an earlier wave or a cleanup operation. */
 export function timelineIssues(
@@ -64,6 +105,7 @@ export function timelineIssues(
     const reviewer = step.kind === "review";
     if (reviewer && step.status === "completed") verifierApproved = true;
     if (step.expectedRed || !ISSUE_STATES[step.status]) continue;
+    const { attemptNo, milestoneId } = step;
     let category: TimelineIssue = "current";
     if (
       step.kind === "git" &&
@@ -72,6 +114,15 @@ export function timelineIssues(
       )
     )
       category = "cleanup";
+    else if (
+      attemptNo !== undefined &&
+      milestoneId !== undefined &&
+      run.epic?.waveSummaries?.some(
+        (wave) =>
+          wave.milestoneId === milestoneId && wave.attemptNo > attemptNo,
+      )
+    )
+      category = "history";
     else if (planner && planAccepted && step.status === "failed")
       category = "recovered";
     else if (reviewer && verifierApproved && step.status === "rejected")
@@ -113,8 +164,8 @@ export function liveWorkflowRuns(runs: Iterable<WorkflowRun>): WorkflowRun[] {
   const active: WorkflowRun[] = [];
   for (const run of runs) {
     if (
-      (workflowLive(run) && !workflowPaused(run)) ||
-      run.steps.some((step) => step.status === "running")
+      !workflowPaused(run) &&
+      (workflowLive(run) || run.steps.some((step) => step.status === "running"))
     )
       active.push(run);
   }

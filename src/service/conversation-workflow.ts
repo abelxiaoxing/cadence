@@ -48,6 +48,9 @@ import {
 } from "./contracts/workbench.ts";
 import {
   clipUnits,
+  type ImageGrant,
+  INVALID_IMAGE_DIRECTIVE,
+  imageModelForSend,
   type ProposalInput,
   recordedInvestigations,
   researchInput,
@@ -885,6 +888,11 @@ export class ConversationWorkflow {
       design = undefined;
     }
     const discussOnlySubmission = submitting && design?.next === "discuss";
+    // Preserve the actual Send, not a redacted prompt or generated design summary.
+    const sentImageModel =
+      c.intent === "message" || c.intent === "enter"
+        ? imageModelForSend(c.text)
+        : undefined;
     const persistedDesign = onBranch ? design : storedDesign;
     const next: CadenceConversation = {
       id: state.id,
@@ -1299,6 +1307,15 @@ export class ConversationWorkflow {
                 "conflict",
                 "A delivery was already started or attempted for this message. Use cadence_status to observe it.",
               );
+            const imageModel =
+              origin.commandId === c.commandId
+                ? sentImageModel
+                : origin.inputImageModel;
+            if (imageModel === null)
+              return refusal(
+                "invalid-image-directive",
+                INVALID_IMAGE_DIRECTIVE,
+              );
             // Claim synchronously before validation/owner admission so parallel
             // tool calls in the same message cannot double-start deliveries.
             origin.deliveryClaimed = true;
@@ -1310,6 +1327,7 @@ export class ConversationWorkflow {
               origin.commandId,
               investigations,
               branchDesign(origin.user),
+              imageModel ? { sendId: origin.commandId, imageModel } : undefined,
             );
             if ("releaseClaim" in outcome && outcome.releaseClaim)
               origin.deliveryClaimed = false;
@@ -1405,6 +1423,7 @@ export class ConversationWorkflow {
     sendId: string,
     investigations: string[],
     draft: DesignDraft | undefined,
+    imageGrant?: ImageGrant,
   ): { reply: Record<string, unknown>; releaseClaim?: boolean } {
     if (draft && !draft.submitted)
       return {
@@ -1488,7 +1507,12 @@ export class ConversationWorkflow {
       admitted = this.o.workflows.command(
         runId,
         epoch,
-        { action: "deliver", plan: input, model },
+        {
+          action: "deliver",
+          plan: input,
+          model,
+          ...(imageGrant ? { imageGrant } : {}),
+        },
         { definite: true, consumedDesign },
       );
     } catch (error) {

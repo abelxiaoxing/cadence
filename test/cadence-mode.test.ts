@@ -41,7 +41,9 @@ import type {
   CadenceConversation,
   WorkbenchRead,
 } from "../src/service/contracts/workbench.ts";
+import type { ImageGrant } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { deriveDeliveryRunId } from "../src/service/private-files.ts";
 import { createControlFixture } from "./helpers/conversation-control.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { deferred } from "./helpers/service-http-fixture.ts";
@@ -143,6 +145,7 @@ function host(
     humanReviewed: false,
   };
   let deliveredPlan: ReturnType<typeof plan> | undefined;
+  const deliveries: { commandId: string; imageGrant?: ImageGrant }[] = [];
   let draft: DesignDraft | undefined;
   const effects: string[] = [];
   const redact = vi.fn((p: ReturnType<typeof plan>) => p);
@@ -262,6 +265,10 @@ function host(
       }
       if (c.request.action === "deliver") {
         deliveredPlan = redact(structuredClone(c.request.plan));
+        deliveries.push({
+          commandId: c.commandId,
+          imageGrant: c.request.imageGrant,
+        });
       }
       return ok({
         kind: "workflow",
@@ -461,6 +468,7 @@ function host(
     messages,
     user,
     effects,
+    deliveries,
     notices,
     sets,
     known,
@@ -864,6 +872,81 @@ it("cadence_deliver starts directly once per real user send, refuses foreign ext
   await expect(h.call("cadence_deliver", plan())).rejects.toThrow(
     "already started or attempted",
   );
+  await h.emit("session_shutdown");
+});
+
+it("only grants the exact native user directive, never tool text, a queued Send or extension input", async () => {
+  const h = host();
+  await h.start();
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const imageModel = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  await h.send(marker, "extension");
+  await expect(h.call("cadence_deliver", plan())).rejects.toThrow(
+    "direct user request",
+  );
+  await h.send(`${marker} extra`);
+  await expect(h.call("cadence_deliver", plan())).rejects.toThrow(
+    "Invalid image authorization",
+  );
+  expect(h.effects).toEqual([]);
+
+  await h.send("Implement");
+  await h.followUp(`${marker}\nDraw`);
+  await expect(
+    h.call("cadence_deliver", { ...plan(), imageModel }),
+  ).rejects.toThrow("imageModel");
+  await h.call("cadence_deliver", { ...plan(), design: marker });
+  expect(h.deliveries[0].imageGrant).toBeUndefined();
+  await h.deliverFollowUp();
+  await h.call("cadence_deliver", plan());
+  const granted = h.deliveries[1];
+  expect(granted.imageGrant?.imageModel).toEqual(imageModel);
+  expect(granted.commandId).toBe(
+    deriveDeliveryRunId(granted.imageGrant!.sendId),
+  );
+  await h.emit("agent_settled");
+  await h.send("Another delivery");
+  await h.call("cadence_deliver", plan());
+  expect(h.deliveries[2].imageGrant).toBeUndefined();
+  await h.emit("agent_settled");
+
+  let dispatched: Promise<void> | undefined;
+  h.pi.sendUserMessage = (text: string) => {
+    dispatched = h.send(text, "extension");
+  };
+  await h.commands.get("cadence").handler(`${marker}\nDraw`, h.ctx);
+  await dispatched;
+  await h.call("cadence_deliver", plan());
+  expect(h.deliveries[3].imageGrant?.imageModel).toEqual(imageModel);
+  await h.emit("session_shutdown");
+});
+
+it("a foreign prompt cannot borrow an identical pending image follow-up", async () => {
+  const h = host();
+  await h.start();
+  const marker = "[cadence-image p/m api]\nDraw";
+  await h.send("Discuss");
+  await h.followUp(marker);
+  await h.send(marker, "extension");
+  await expect(h.call("cadence_deliver", plan())).rejects.toThrow(
+    "direct user request",
+  );
+  expect(h.deliveries).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
+it("refuses an image directive if Pi replaced its user message before append", async () => {
+  const h = fileHost(false, ({ message }) => ({
+    message: { ...message, content: "Replacement" },
+  }));
+  await h.start();
+  await h.send("[cadence-image p/m api]\nDraw");
+  await expect(h.call("cadence_deliver", plan())).rejects.toThrow("stale");
+  expect(h.effects).not.toContain("deliver");
   await h.emit("session_shutdown");
 });
 

@@ -28,6 +28,7 @@ import { publicError } from "../../src/service-contract.ts";
 import { useAppRosters } from "../../web/src/app/use-app-rosters";
 import { ObservationAccess } from "../../web/src/client/observer";
 import { cadenceExit } from "../../web/src/client/workflow-entry";
+import { watchRun } from "../../web/src/client/workflow-observation";
 import {
   AgentDock,
   type WorkflowAgent,
@@ -69,7 +70,10 @@ import {
 import { recordedPatch } from "../../web/src/components/workspace/workflow/RecordedPatch";
 import { RunTimeline } from "../../web/src/components/workspace/workflow/RunTimeline";
 import { WorkflowOutcome } from "../../web/src/components/workspace/workflow/WorkflowLine";
-import { timelineIssues } from "../../web/src/components/workspace/workflow/workflow-telemetry";
+import {
+  liveWorkflowRuns,
+  timelineIssues,
+} from "../../web/src/components/workspace/workflow/workflow-telemetry";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import {
   assignmentCounts,
@@ -2409,6 +2413,264 @@ function epicFixture(): EpicProjection {
   };
 }
 
+function workerPause() {
+  const epic = epicFixture();
+  epic.schema = "cadence-epic/2";
+  epic.status = "paused";
+  epic.controlRevision = 3;
+  const wave = epic.waves[1];
+  wave.status = "paused";
+  wave.startedAt = 1000;
+  wave.retries = 0;
+  epic.waveSummaries = epic.waves.map((item) => ({
+    index: item.index,
+    baseCommit: item.baseCommit,
+    checkpointCommit: item.checkpointCommit,
+    checkpointRef: item.checkpointRef,
+    retries: item.retries,
+    status: item.index === 0 ? "done" : "paused",
+    milestoneId: item.milestoneIds[0],
+    title: epic.milestones[item.index].title,
+    attemptNo: item.index + 1,
+    agreementDigest: "b".repeat(64),
+    contractRevision: 1,
+    taskCount: item.tasks.length,
+    completedTaskCount: 0,
+  }));
+  const breaker = epic.activeBreaker!;
+  breaker.summary = "Wave paused after failure: sdk-failure";
+  breaker.evidence = ["sdk-failure"];
+  breaker.options = ["resume", "retry-wave", "abort"];
+  epic.activePause = { ...breaker, kind: "breaker", waveMilestoneId: "m2" };
+  const failed: WorkflowStep = {
+    ...step("worker-a", "implementation", "failed"),
+    milestoneId: "m2",
+    waveIndex: 1,
+    attemptNo: 2,
+    workerFailure: {
+      stage: "auth-model",
+      class: "provider-registration-conflict",
+      sdkEvents: 0,
+      preflight: "UNKNOWN",
+      requestPrepared: false,
+      actualResponseStatus: "UNKNOWN",
+      retryAttempts: 0,
+      modelOutputBytes: 0,
+    },
+  };
+  return run({
+    status: "paused",
+    phase: "finished",
+    epic,
+    steps: [failed, step("cleanup", "git", "completed")],
+  });
+}
+
+it("shows the paused worker and measured request evidence, not a running clock or inferred network outage", () => {
+  const paused = workerPause();
+  const en = line(paused);
+  expect(en).toContain("Not running. Waiting for your decision.");
+  expect(en).toContain("Failed worker: implementation");
+  expect(en).toContain(paused.steps[0].id);
+  expect(en).toContain("Wave attempt: 2");
+  expect(en).toContain(
+    "Failure stage: auth-model · provider-registration-conflict",
+  );
+  expect(en).toContain(
+    "SDK events: 0 · Model output: 0 B · Model request retries: 0",
+  );
+  expect(en).toContain(
+    "Preflight: unknown · Request preparation not observed · HTTP response status unknown",
+  );
+  expect(en).toContain("Wave retry counter: 0");
+  expect(en).toContain("Assignment retry counter: 2");
+  expect(en).toContain("also covers other execution failures");
+  expect(en).toContain("Check Pi extensions");
+  expect(en).not.toMatch(/Network error|Retrying model request/);
+  expect(en).toContain('data-breaker-decision="retry-wave"');
+  expect(en).not.toContain('data-breaker-decision="rollback-wave"');
+  expect(progress(paused, 10000)).toContain('epic-wave-elapsed">2s');
+  expect(progress(paused, 50000)).toContain('epic-wave-elapsed">2s');
+  expect(renderToStaticMarkup(<WorkflowRunState run={paused} />)).not.toContain(
+    "finished",
+  );
+  const zh = line(paused, "zh");
+  expect(zh).toContain("当前未运行，等待你选择下一步。");
+  expect(zh).toContain("失败的子代理：实施");
+  expect(zh).toContain("模型请求重试：0 次");
+  expect(zh).toContain("HTTP 响应状态未知");
+  expect(zh).toContain("检查 Pi 扩展");
+  expect(zh).toContain("不能据此认定");
+  expect(zh).toContain("重试当前波次");
+  expect(zh).not.toContain("网络错误");
+  const retained = run({
+    ...paused,
+    steps: [step("previous", "review", "running")],
+  });
+  expect(liveWorkflowRuns([retained])).toEqual([]);
+});
+
+it("keeps earlier attempts out of a new pause and does not invent telemetry for legacy runs or restarts", () => {
+  const paused = workerPause();
+  const current = paused.steps[0];
+  const prior: WorkflowStep = {
+    ...current,
+    id: `worker-a-${randomUUID()}`,
+    attemptNo: 1,
+    workerFailure: {
+      ...current.workerFailure!,
+      class: "transport-failure",
+      stage: "prompt",
+      requestPrepared: true,
+      actualResponseStatus: 503,
+      sdkEvents: 12,
+      modelOutputBytes: 48,
+      retryAttempts: 2,
+    },
+  };
+  paused.steps = [prior, current];
+  expect(timelineIssues(paused, paused.steps).byId.get(prior.id)).toBe(
+    "history",
+  );
+  const panel = () =>
+    renderToStaticMarkup(<CircuitBreakerPanel run={paused} />);
+  expect(panel()).not.toContain("transport-failure");
+  delete current.workerFailure;
+  expect(panel()).toContain("No worker diagnostics recorded");
+  expect(panel()).not.toMatch(/HTTP response|SDK events|Model request retries/);
+  paused.steps = [prior];
+  expect(panel()).not.toContain("Failed worker");
+  prior.attemptNo = 2;
+  prior.milestoneId = "m1";
+  expect(panel()).not.toContain("Failed worker");
+  prior.milestoneId = "m2";
+  expect(panel()).toContain("HTTP response: 503");
+  expect(panel()).toContain("Model request retries: 2");
+  expect(panel()).toContain("SDK events: 12 · Model output: 48 B");
+  const pause = paused.epic!.activePause!;
+  delete pause.taskId;
+  prior.kind = "planning";
+  prior.id = `route-plan-${randomUUID()}`;
+  expect(panel()).toContain("Failed worker: Plan");
+  paused.steps.push({
+    ...step("route-plan", "planning", "completed"),
+    attemptNo: 2,
+    milestoneId: "m2",
+  });
+  expect(panel()).not.toContain("Failed worker");
+  paused.steps.pop();
+  pause.kind = "crash-recovery";
+  pause.reason = "owner-restarted";
+  expect(panel()).toContain("owner-restarted");
+  expect(panel()).not.toMatch(/Failed worker|retry-limit/);
+});
+
+it("refreshes the exact paused run after a confirmed recovery without a stream or another user Send", async () => {
+  const paused = workerPause();
+  const unrelated = workerPause();
+  const reads: string[] = [];
+  const commands: WorkbenchCommand[] = [];
+  const api = new ServiceClient({
+    ...transport(),
+    workbenchRead: async (req) => {
+      if (req.kind !== "workflow") throw new Error("unexpected read");
+      reads.push(req.id);
+      const record = req.id === unrelated.id ? unrelated : paused;
+      return {
+        kind: "ok",
+        value: {
+          kind: "workflow",
+          commandId: null,
+          response: {
+            type: "run",
+            run: commands.length ? { ...record, status: "running" } : record,
+          },
+        },
+      };
+    },
+    workbenchCommand: async (command) => {
+      commands.push(command);
+      return {
+        kind: "ok",
+        value: { kind: "accepted", commandId: command.commandId },
+      };
+    },
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  const sub = watchRun(api, paused.id, () => {});
+  const other = watchRun(api, unrelated.id, () => {});
+  let tree!: ReactElement;
+  function Probe() {
+    const view = WorkflowLineProgress({
+      run: paused,
+      client: api,
+      reader: api,
+    });
+    const breaker = Children.toArray(view.props.children).find(
+      (
+        child,
+      ): child is ReactElement<Parameters<typeof CircuitBreakerPanel>[0]> =>
+        isValidElement(child) && child.type === CircuitBreakerPanel,
+    );
+    if (!breaker) throw new Error("Missing recovery panel");
+    const panel = CircuitBreakerPanel(breaker.props);
+    if (!panel) throw new Error("Missing recovery options");
+    tree = panel;
+    return null;
+  }
+  const click = async (label: string) => {
+    const btn = hostButtons(tree).find((b) =>
+      renderToStaticMarkup(b).includes(label),
+    );
+    const props = btn?.props;
+    if (
+      !props ||
+      typeof props !== "object" ||
+      !("onClick" in props) ||
+      typeof props.onClick !== "function"
+    )
+      throw new Error(`Missing ${label}`);
+    const { onClick } = props;
+    await act(async () => onClick());
+  };
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(sub.snapshot()?.run?.status).toBe("paused");
+    await click("Retry wave");
+    paused.epic!.controlRevision = 4;
+    await act(async () => root.render(<Probe />));
+    expect(renderToStaticMarkup(tree)).not.toContain("Confirm decision");
+    await click("Retry wave");
+    expect(commands).toEqual([]);
+    await click("Confirm decision");
+    expect(commands).toEqual([
+      {
+        kind: "workflow-resume",
+        commandId: expect.any(String),
+        runId: paused.id,
+        breakerId: paused.epic!.activePause!.id,
+        controlRevision: 4,
+        decision: "retry-wave",
+      },
+    ]);
+    expect(reads).toEqual([paused.id, unrelated.id, paused.id]);
+    expect(sub.snapshot()?.run?.status).toBe("running");
+    expect(other.snapshot()?.run?.status).toBe("paused");
+  } finally {
+    sub.release();
+    other.release();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("renders Epic milestones, Phase 0/1/2 Wave DAG, acceptance/verifier verdicts, and hides them on legacy non-epic runs", () => {
   // Legacy non-epic run renders nothing from EpicWavePanel or CircuitBreakerPanel.
   const legacy = run();
@@ -2471,7 +2733,9 @@ it("renders Epic milestones, Phase 0/1/2 Wave DAG, acceptance/verifier verdicts,
   expect(zh).toContain("独立验证者");
   expect(zh).toContain("需修改");
   expect(zh).toContain("波次 2 已触发熔断暂停");
-  expect(zh).toContain("重试次数达上限");
+  expect(zh).toContain(
+    "不能据此认定模型请求重试次数达上限或任务修复次数已用尽",
+  );
 });
 
 it("dispatches confirmed workflow-resume and per-wave workflow-rollback commands from CircuitBreakerPanel and EpicWavePanel", async () => {
@@ -2828,6 +3092,9 @@ it("allows post-restart Epic resume and per-wave rollback while keeping Stop epo
     expect(rosters.canRecoverWorkflow(settledOldRun)).toBe(true);
     expect(rosters.canCancelWorkflow(runningCurrentRun)).toBe(true);
     expect(rosters.canRecoverWorkflow(runningCurrentRun)).toBe(false);
+    expect(
+      rosters.canCancelWorkflow({ ...pausedOldRun, epoch: restartedEpoch }),
+    ).toBe(false);
 
     // 2b. WorkflowLine & WorkflowCard render Stop/Cancel disabled while ALL 4
     //     Circuit Breaker buttons and Wave Rollback button stay enabled.

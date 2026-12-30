@@ -724,7 +724,7 @@ export interface OwnerAuthChannel {
   removeListener(event: "message", listener: (value: unknown) => void): unknown;
   removeListener(event: "disconnect", listener: () => void): unknown;
   send(
-    message: { kind: "auth"; id: number },
+    message: { kind: "auth"; id: number; imageTicket?: string },
     callback: (error: Error | null) => void,
   ): unknown;
 }
@@ -744,6 +744,7 @@ export function ownerAuth(
   let pending:
     | {
         id: number;
+        image: boolean;
         resolve: (auth: OwnerAuthPayload) => void;
         reject: (error: Error) => void;
       }
@@ -767,7 +768,9 @@ export function ownerAuth(
     const waiting = pending;
     pending = undefined;
     if (!reply.ok || !reply.auth?.ok) {
-      fail("owner-auth-refused");
+      fail(
+        waiting.image ? "auxiliary-model-unavailable" : "owner-auth-refused",
+      );
       waiting.reject(new Error("Owner authentication refused"));
       return;
     }
@@ -777,7 +780,7 @@ export function ownerAuth(
   channel.on("message", message);
   channel.on("disconnect", disconnect);
   return {
-    resolve(): Promise<OwnerAuthPayload> {
+    resolve(imageTicket?: string): Promise<OwnerAuthPayload> {
       if (isClosed || !channel.connected)
         return Promise.reject(new Error("Owner authentication unavailable"));
       const original = tail.then(
@@ -788,11 +791,18 @@ export function ownerAuth(
               return;
             }
             const id = ++sequence;
-            pending = { id, resolve, reject };
+            pending = { id, image: imageTicket !== undefined, resolve, reject };
             try {
-              channel.send({ kind: "auth", id }, (error) => {
-                if (error) disconnect();
-              });
+              channel.send(
+                {
+                  kind: "auth",
+                  id,
+                  ...(imageTicket === undefined ? {} : { imageTicket }),
+                },
+                (error) => {
+                  if (error) disconnect();
+                },
+              );
             } catch {
               disconnect();
             }

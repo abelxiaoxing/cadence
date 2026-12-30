@@ -28,6 +28,7 @@ import { RetainedStepResult } from "../RetainedStepResult";
 import { WorkflowStepSummary } from "../WorkflowEvidence";
 import { assignStepsToWaves } from "./epic-projections";
 import { MemberIcon, PeekTranscript } from "./SubagentTelemetry";
+import { WorkerFailure } from "./WorkerFailure";
 import { formatElapsed, workflowLive } from "./workflow-helpers";
 import {
   memberSurface,
@@ -188,6 +189,7 @@ function renderStepDetailBody({
   return (
     <div className="workflow-step-body">
       <code>{step.id}</code>
+      {step.workerFailure && <WorkerFailure step={step} />}
       {step.model && (
         <p className="inspector-note">
           {t("Model: {model}", { model: modelLabel(step.model) })}

@@ -19,7 +19,6 @@ import {
   type CanCancelWorkflow,
   type CanRecoverWorkflow,
   cancelWorkflow,
-  workflowLive,
   workflowRecoverable,
 } from "../components/workspace/workflow/workflow-helpers";
 import { useT } from "../i18n/locale";
@@ -271,7 +270,7 @@ export function useAppRosters({
   const canCancelWorkflow = useCallback<CanCancelWorkflow>(
     (run) =>
       allocated(run.epoch) &&
-      workflowLive(run) &&
+      (run.status === "queued" || run.status === "running") &&
       !(carriedIds?.has(run.id) ?? false),
     [allocated, carriedIds],
   );

@@ -451,6 +451,8 @@ export function observeContinuationSeed(
   if (
     canonicalJson({
       ...currentAgreementTerms(original),
+      // A fresh user grant belongs to this Send, not to the retained seed.
+      ...(plan.imageModel ? { imageModel: plan.imageModel } : {}),
       continueFrom: id,
       checks: plan.checks,
     }) !== canonicalJson(plan) ||

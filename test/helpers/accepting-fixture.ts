@@ -91,8 +91,13 @@ export async function acceptingFixture(
     models?: string[];
     images?: boolean;
     testOutputs?: boolean;
+    prepare?: (agentDir: string, root: string) => void;
     responses?: {
       strict?: boolean;
+      engineer?: (
+        input: unknown[],
+        authenticated: boolean,
+      ) => { name: string; args: object } | undefined;
       coordinator: (request: {
         tools: { name: string; strict?: boolean; parameters: object }[];
         input: unknown[];
@@ -242,6 +247,27 @@ export async function acceptingFixture(
       if (typeof reply === "string") finish(res, reply);
       else callTool(res, `call_${contacts}`, reply.name, reply.args);
       return;
+    }
+    if (options.responses?.engineer && toolNames.includes("cadence_verdict")) {
+      if (input.messages.at(-1)?.role === "tool")
+        finish(res, "Review submitted.", false);
+      else
+        callTool(res, "review", "cadence_verdict", {
+          verdict: "approved",
+          summary: "Fixture outputs checked.",
+          findings: [],
+        });
+      return;
+    }
+    if (options.responses?.engineer && toolNames.includes("cadence_report")) {
+      const next = options.responses.engineer(
+        input.input,
+        req.headers.authorization === "Bearer fabricated-accepting-key",
+      );
+      if (next) {
+        callTool(res, `call_${contacts}`, next.name, next.args);
+        return;
+      }
     }
     if (providerMode === "invalid-status") {
       // Bound the fixture too: a missing coordinator guard must fail the
@@ -521,6 +547,7 @@ export async function acceptingFixture(
     }),
     { mode: 0o600 },
   );
+  options.prepare?.(agentDir, root);
   mkdirSync(join(root, ".cadence/assistant"), { recursive: true, mode: 0o700 });
   writeFileSync(join(root, "existing.txt"), "pre-existing dirt is preserved\n");
   const command =

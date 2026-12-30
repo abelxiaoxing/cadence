@@ -18,6 +18,7 @@ import {
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
 } from "../src/service/contracts/workflow.ts";
+import { deriveDeliveryRunId } from "../src/service/private-files.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { sanitizeText } from "../src/worker-redaction.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
@@ -146,6 +147,44 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+it("the owner refuses swapped Send identities and binds image permission into idempotency", () => {
+  const f = planningFixture();
+  try {
+    const sendId = randomUUID();
+    const runId = deriveDeliveryRunId(sendId);
+    const imageModel = {
+      provider: "codex",
+      model: "art",
+      api: "openai-images",
+    };
+    const request = {
+      action: "deliver" as const,
+      plan: plan(),
+      model: f.version,
+      imageGrant: { sendId, imageModel },
+    };
+    expect(() => f.workflows.command(randomUUID(), f.epoch, request)).toThrow(
+      "forbidden",
+    );
+    expect(() => f.deliver({ ...plan(), imageModel })).toThrow("imageModel");
+    f.workflows.command(runId, f.epoch, request);
+    f.workflows.store.active.delete(runId);
+    expect(f.workflows.proposal(runId).plan.imageModel).toEqual(imageModel);
+    const { imageGrant: _grant, ...withoutGrant } = request;
+    expect(() => f.workflows.command(runId, f.epoch, withoutGrant)).toThrow(
+      "conflict",
+    );
+    expect(() =>
+      f.workflows.command(runId, f.epoch, {
+        ...request,
+        imageGrant: { sendId, imageModel: { ...imageModel, model: "other" } },
+      }),
+    ).toThrow("conflict");
+  } finally {
+    f.close();
+  }
+});
 
 it("publishProposal auto-discovers ignored node_modules when links is omitted, disables on [], skips when installs=true, and binds into digest", () => {
   const f = planningFixture({
