@@ -45,15 +45,16 @@ const FORBIDDEN = [
   [/pi-packages/i, "reference repository route"],
 ];
 const lines = block.split("\n");
+// The reference repository may be named only on a line that is itself about
+// evidence, read-only use or provenance: that is attribution, not a product
+// route. Judged per line, so such a line cannot excuse a route elsewhere.
+const EVIDENCE = /evidence|read-only|provenance/i;
 for (const [pattern, what] of FORBIDDEN) {
-  if (
-    what === "reference repository route" &&
-    lines.some((l) => /evidence|read-only|provenance/i.test(l))
-  ) {
-    continue; // evidence-only reference mention is not a product route
-  }
-  if (pattern.test(block))
-    throw new Error(`managed index must not contain ${what}`);
+  const offending =
+    what === "reference repository route"
+      ? lines.some((l) => pattern.test(l) && !EVIDENCE.test(l))
+      : pattern.test(block);
+  if (offending) throw new Error(`managed index must not contain ${what}`);
 }
 
 // Every `path`-style backticked route must exist (file, directory, or command).
