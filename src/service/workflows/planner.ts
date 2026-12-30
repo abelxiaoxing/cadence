@@ -38,6 +38,7 @@ import {
   WorkflowRefusal,
 } from "../workflow-git.ts";
 import { assertBaseline, observeRunner } from "./acceptance.ts";
+import { assetEvidence, guardAssetCleanup } from "./asset-evidence.ts";
 import {
   ensureWaveDetail,
   projectStoreEpic,
@@ -357,21 +358,24 @@ export class WorkflowPlanner {
         ? live.epic.contract
         : undefined) ??
       plan.contract;
+    const assets = await assetEvidence(live, integration, this.store);
     const prompt = this.runner.boundedPrompt(
-      buildWaveRoutePrompt({
-        previousFiles,
-        previousRefusal:
-          last?.status === "failed" &&
-          (!wave?.startedAt || (last.timing?.createdAt ?? 0) >= wave.startedAt)
-            ? diagnosticText(last.text, 512, this.store.secrets())
-            : undefined,
-        plan,
-        reserved,
-        head,
-        branch,
-        contract: activeContract,
-        epic: live.epic,
-      }),
+      (assets ? `${assets}\n` : "") +
+        buildWaveRoutePrompt({
+          previousFiles,
+          previousRefusal:
+            last?.status === "failed" &&
+            (!wave?.startedAt ||
+              (last.timing?.createdAt ?? 0) >= wave.startedAt)
+              ? diagnosticText(last.text, 512, this.store.secrets())
+              : undefined,
+          plan,
+          reserved,
+          head,
+          branch,
+          contract: activeContract,
+          epic: live.epic,
+        }),
       "",
     );
     const { step, result } = await this.runner.worker(
@@ -568,8 +572,8 @@ export class WorkflowPlanner {
       {
         summary: string;
         stat: string;
+        assets: string;
         fixed: RecordedBaseline;
-        commit?: string;
       }
     >();
     // Advance alongside HEAD inside the same Git lease. `done` is for scheduling:
@@ -585,7 +589,13 @@ export class WorkflowPlanner {
         .filter((id) => done.has(id))
         .map((id) => {
           const entry = done.get(id)!;
-          return `Upstream ${id} (already integrated): ${entry.summary}\n${entry.stat}`;
+          return [
+            `Upstream ${id} (integration diffstat): ${entry.stat}`,
+            entry.assets,
+            `Worker summary (not evidence): ${entry.summary}`,
+          ]
+            .filter(Boolean)
+            .join("\n");
         })
         .join("\n");
     };
@@ -634,7 +644,7 @@ export class WorkflowPlanner {
       }
       if (canonicalJson(receipt.fixed.runner) !== canonicalJson(runner))
         throw new Error("Assignment runner differs from integration");
-      const { stat, commit } = await this.integrateChild(
+      const { stat, commit, assets } = await this.integrateChild(
         live,
         cwd,
         child,
@@ -647,9 +657,9 @@ export class WorkflowPlanner {
       );
       done.set(task.id, {
         stat,
+        assets,
         fixed: receipt.fixed,
         summary: receipt.summary,
-        ...(commit ? { commit } : {}),
       });
       mark(task.id, "completed", commit ? { commit } : {});
     };
@@ -835,11 +845,19 @@ export class WorkflowPlanner {
                 this.store.secrets(),
               )
             : "No changed files";
+          const assets = await assetEvidence(
+            live,
+            cwd,
+            this.store,
+            commit ?? preBase,
+            taskScope.allow,
+          );
+          if (assets) this.runner.checkpoint(live, `${task.id}-assets`, assets);
           done.set(task.id, {
             stat,
+            assets,
             fixed: receipt.fixed,
             summary: receipt.summary,
-            ...(commit ? { commit } : {}),
           });
           priorIds.push(task.id);
           mark(task.id, "completed", commit ? { commit } : {});
@@ -882,7 +900,7 @@ export class WorkflowPlanner {
     integrated: { frozen: Record<string, string> },
     routeHotspots: readonly string[],
     scopeTracker: WriteScopeTracker,
-  ): Promise<{ stat: string; commit: string | null }> {
+  ) {
     const delivery = live.delivery!;
     const base = await delivery.assertTip(child);
     const amended = receipt.amendedPaths ?? [];
@@ -944,12 +962,13 @@ export class WorkflowPlanner {
           this.store.secrets(),
         )
       : "No changed files";
-    await this.runner.gitStep(
+    const applied = await this.runner.gitStep(
       live,
       cwd,
       `integrate-${task.id}`,
       async (git) => {
         const before = await delivery.assertTip();
+        let applied = before;
         for (const [file, digest] of Object.entries(
           receipt.fixed.frozenFiles,
         )) {
@@ -978,6 +997,7 @@ export class WorkflowPlanner {
             immediateEscalation: true,
           });
           delivery.update(picked);
+          applied = picked;
           delivery.applied(child, picked);
           await delivery.pinCheckpoint(picked, "dev", git, cwd);
         } else delivery.applied(child, before);
@@ -986,8 +1006,17 @@ export class WorkflowPlanner {
           ...receipt.fixed.frozenFiles,
         };
         assertInputs(cwd, integrated.frozen);
+        return applied;
       },
     );
+    const assets = await assetEvidence(
+      live,
+      child,
+      this.store,
+      applied,
+      taskScope.allow,
+    );
+    if (assets) this.runner.checkpoint(live, `${task.id}-assets`, assets);
     await delivery.removeChild(
       child,
       (path, check) =>
@@ -1001,10 +1030,13 @@ export class WorkflowPlanner {
           },
         ),
       {
-        prepareCleanup: () => this.store.unlinkLinks(live, child),
+        prepareCleanup: async () => {
+          await guardAssetCleanup(live, child, this.store, applied);
+          this.store.unlinkLinks(live, child);
+        },
         secrets: () => this.store.secrets(),
       },
     );
-    return { stat, commit };
+    return { stat, commit, assets };
   }
 }

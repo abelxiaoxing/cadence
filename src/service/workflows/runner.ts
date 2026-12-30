@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { loadAgentDefinitions } from "../../agent-registry.ts";
+import type { EngineerTurn, OwnerFeedback } from "../../route-session.ts";
 import {
   launchWorkflowWorker,
   type ProcessSpec,
@@ -78,6 +79,7 @@ import {
   workflowResult,
 } from "../workflow-result.ts";
 import { gateKey } from "./acceptance.ts";
+import { declaredAssets } from "./asset-declarations.ts";
 import type { BatchCommand } from "./batch.ts";
 import type { WorkflowResearch } from "./research.ts";
 import { selector, workerModel } from "./role-models.ts";
@@ -433,8 +435,13 @@ export class WorkflowRunner {
     roots: string[] | undefined,
     kind: WorkflowStep["kind"],
     stepLabel?: string,
-    checkRoute?: ProcessSpec["onRouteCheck"],
-    initial?: import("../../route-session.ts").EngineerTurn,
+    checkRoute?: (
+      text: string,
+      secrets: readonly string[],
+      stepId?: string,
+    ) => Promise<OwnerFeedback>,
+    initial?: EngineerTurn,
+    visual?: readonly string[],
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
@@ -489,6 +496,10 @@ export class WorkflowRunner {
     const baseContext = plan
       ? workflowContext(plan)
       : "Read applicable project documentation. Cite evidence and separate observations from assumptions.";
+    const isolate =
+      !visual?.length &&
+      declaredAssets(live.activeAgreement?.contract ?? plan?.contract).visual
+        .length > 0;
     // The whole approved agreement may fill the context field. Placement is
     // owner instruction metadata, not a reason to truncate or reject that plan.
     const resolvedRoots = roots?.length
@@ -537,7 +548,7 @@ export class WorkflowRunner {
       context: knowledge.text
         ? `${baseContext}\n\n${knowledge.text}`
         : baseContext,
-      instructions: `${role.content}\n\n${placement}`,
+      instructions: `${role.content}\n\n${placement}${isolate ? "\nVisual review is isolated. Reference saved assets by path, not pixels. Do not regenerate when evidence is unavailable." : ""}`,
       prompt: text(prompt, 32768, true),
       handoff: { graphRevision: 1, inputs: [] },
     });
@@ -696,13 +707,14 @@ export class WorkflowRunner {
         launchWorkflowWorker(prepared.prepared, runCwd, dispatchSignal(live), {
           ownerSecrets: this.store.secrets(),
           initial,
+          visual: isolate ? "isolate" : visual,
           agentDir: this.store.o.models.agentDirectory,
           onRouteCheck:
             checkRoute &&
             (async (text, secrets) => {
               const literals = [...this.store.secrets(), ...secrets];
               try {
-                const objection = await checkRoute(text, literals);
+                const objection = await checkRoute(text, literals, step.id);
                 return typeof objection === "string"
                   ? diagnosticText(objection, 2048, literals)
                   : objection;

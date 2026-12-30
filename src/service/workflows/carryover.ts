@@ -19,6 +19,7 @@ import {
   planFusion,
   wipBackupRef,
 } from "../workflow-landing.ts";
+import { guardAssetCleanup } from "./asset-evidence.ts";
 import { waveLandingWitness } from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowRunner } from "./runner.ts";
@@ -951,7 +952,8 @@ Write only: ${request.paths.join(", ")}`;
               !before.lines.some((line) => now.has(line)),
           });
         }
-        // Nothing of this is kept here: what counts is in the objects above.
+        // The conflict blobs above do not prove unrelated assets recoverable.
+        await guardAssetCleanup(live, child, this.store, request.candidate);
         await git(["checkout", "--force", "--detach", request.candidate]);
       });
     } finally {
@@ -973,6 +975,7 @@ Write only: ${request.paths.join(", ")}`;
           // One-shot child: untracked or ignored output the worker left is
           // pruned before the residue check, so the child is removed.
           prepareCleanup: async () => {
+            await guardAssetCleanup(live, child, this.store, request.candidate);
             await gitRun(child, ["clean", "-fdx"]);
           },
         },

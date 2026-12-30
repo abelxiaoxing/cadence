@@ -97,6 +97,7 @@ import {
   submitAmendmentDraft,
   updateEpicBreakpoints,
 } from "./amendment.ts";
+import { declaredAssets } from "./asset-declarations.ts";
 import {
   ensureWaveDetail,
   findCommandReceipt,
@@ -627,6 +628,7 @@ export class WorkflowQueries {
           "Multiple milestones require a new local-merge delivery.",
         );
       }
+      declaredAssets(frozenContract);
       plan.contract = frozenContract;
       if (parseRawSpec) delete plan.spec;
       if (plan.limits !== undefined || maxWorkers !== undefined) {

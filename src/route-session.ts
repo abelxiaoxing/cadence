@@ -210,17 +210,25 @@ export interface EngineerTurn {
   prompt: string;
   writes?: string[];
   protected: string[];
+  generation?: never;
 }
-export type OwnerFeedback = string | null | EngineerTurn;
+/** Nonterminal control reply, never a new assignment or a memory checkpoint. */
+export interface GenerationAck {
+  generation: "reserved" | "recorded" | "duplicate";
+  ticket?: string;
+  prompt: "";
+}
+export type OwnerFeedback = string | null | EngineerTurn | GenerationAck;
+export type RouteCheck = (
+  text: string,
+  signal?: AbortSignal,
+) => Promise<EngineerTurn | GenerationAck | undefined>;
 export function routeCheckClient(
   channel: NodeJS.Process,
   unavailable: () => void,
-) {
+): RouteCheck {
   let sequence = 0;
-  return (
-    text: string,
-    signal?: AbortSignal,
-  ): Promise<EngineerTurn | undefined> =>
+  return (text, signal) =>
     new Promise((resolve, reject) => {
       const id = ++sequence;
       let settled = false;
@@ -245,7 +253,7 @@ export function routeCheckClient(
           kind?: unknown;
           id?: unknown;
           objection?: unknown;
-          next?: EngineerTurn;
+          next?: EngineerTurn | GenerationAck;
         } | null;
         if (reply?.kind !== "route-check") return;
         if (

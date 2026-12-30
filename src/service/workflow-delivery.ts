@@ -19,7 +19,7 @@ import type {
   DeliveryObservation,
   WorkflowStep,
 } from "./contracts/workflow.ts";
-import { hash } from "./private-files.ts";
+import { type FileSnapshot, hash, PrivateFiles } from "./private-files.ts";
 import type { RepositoryCoordination } from "./repository-coordination.ts";
 import {
   assertCandidate,
@@ -164,6 +164,7 @@ function residueMessage(
 
 export class WorkflowDelivery {
   private token: string | undefined;
+  private retentionMarker?: FileSnapshot;
   /** Reservation of each live child worktree, by its path. */
   private readonly children = new Map<string, string>();
   /** Private checkpoint refs pinned by this run (active wave + any cleanup-failed). */
@@ -286,6 +287,15 @@ export class WorkflowDelivery {
     }
     if (safeDirectory(this.home)) throw new ContractError("conflict");
     safeDirectory(this.home, true);
+  }
+
+  /** Self-heal can run before workflow crash recovery. Use the existing
+   * retention marker before any worker can write a declared asset. */
+  retainUntilRemoved(runId: string): void {
+    this.retentionMarker ??= new PrivateFiles(this.home).create(
+      join(this.home, ".cadence-retain"),
+      decodeId(runId),
+    );
   }
 
   /** Reserves the named task branch at the baseline and creates the detached
@@ -722,7 +732,6 @@ export class WorkflowDelivery {
   async forceRemoveChild(
     path: string,
     remove: (path: string) => Promise<void>,
-    options: { prepareCleanup?: () => Promise<void> | void } = {},
   ): Promise<boolean> {
     const artifact = this.view.artifacts?.find((a) => a.path === path);
     const releaseLease = () => {
@@ -744,7 +753,6 @@ export class WorkflowDelivery {
       return true;
     }
     try {
-      await options.prepareCleanup?.();
       await remove(path);
       if (safeDirectory(path))
         throw new Error("Worktree removal was not confirmed");
@@ -808,7 +816,6 @@ export class WorkflowDelivery {
   async cleanupPausedWorktree(
     remove: (path: string) => Promise<void>,
     options: {
-      prepareCleanup?: () => Promise<void> | void;
       retainRef?: string | null;
       deleteCheckpointRefs?: (
         refs: readonly { ref: string; oid: string }[],
@@ -817,7 +824,6 @@ export class WorkflowDelivery {
   ): Promise<boolean> {
     const path = this.view.worktreeRoot;
     try {
-      await options.prepareCleanup?.();
       if (safeDirectory(path)) {
         await remove(path);
       }
@@ -914,7 +920,11 @@ export class WorkflowDelivery {
       this.view.cleanup = {
         status: "retained",
         reason: diagnosticText(
-          error instanceof Error ? error.message : "Cleanup unavailable",
+          error instanceof WorkflowRefusal
+            ? error.detail
+            : error instanceof Error
+              ? error.message
+              : "Cleanup unavailable",
           1536,
           options.secrets?.() ?? [],
         ),
@@ -930,6 +940,21 @@ export class WorkflowDelivery {
 
   finish(): void {
     this.resources.finish();
+    if (
+      this.retentionMarker &&
+      this.view.workspace?.state === "removed" &&
+      this.view.artifacts?.every((a) => a.state === "removed") !== false
+    ) {
+      try {
+        new PrivateFiles(this.home).remove(
+          join(this.home, ".cadence-retain"),
+          this.retentionMarker,
+        );
+        rmdirSync(this.home);
+      } catch {
+        /* Never remove a changed marker or a nonempty home. */
+      }
+    }
     if (this.view.workspace && this.view.workspace.state !== "removed")
       this.view.workspace.state = "retained";
     for (const child of this.view.artifacts ?? [])

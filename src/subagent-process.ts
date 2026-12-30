@@ -1471,6 +1471,7 @@ function encodeEnvelope(
   material: Envelope & {
     ownerAuth?: true;
     engineer?: EngineerTurn;
+    visual?: "isolate" | readonly string[];
     agentDir?: string;
   },
   captured?: {
@@ -1847,6 +1848,7 @@ export function launchWorkflowWorker(
     onRouteCheck?: ProcessSpec["onRouteCheck"];
     agentDir?: string;
     initial?: EngineerTurn;
+    visual?: "isolate" | readonly string[];
     onLifecycle?: ProcessSpec["onLifecycle"];
     ownerSecrets: readonly string[];
     maySignal(): boolean;
@@ -1871,6 +1873,7 @@ export function launchWorkflowWorker(
           ...(options.initial && material.request.purpose === "edit"
             ? { engineer: options.initial }
             : {}),
+          ...(options.visual?.length ? { visual: options.visual } : {}),
           ...(options.agentDir ? { agentDir: options.agentDir } : {}),
           cwd,
           model: { ...material.model },

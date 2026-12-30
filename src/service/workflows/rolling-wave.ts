@@ -55,6 +55,13 @@ import {
 } from "../workflow-git.ts";
 import { readAcceptanceBaseline } from "../workflow-seed.ts";
 import { observeRunner } from "./acceptance.ts";
+import {
+  AssetRetention,
+  assetEvidence,
+  detachedCheckout,
+  guardAssetCleanup,
+  protectedAssets,
+} from "./asset-evidence.ts";
 import { restoreContinuation } from "./continuation.ts";
 import {
   createInitialEpicLedgerV2,
@@ -1033,6 +1040,8 @@ export class RollingWaveOrchestrator {
     try {
       // Prepare integration worktree once for this active execution slice.
       delivery.prepareHome();
+      if (protectedAssets(live).length)
+        delivery.retainUntilRemoved(live.run.id);
       await this.runner.gitStep(
         live,
         this.store.cwd,
@@ -1165,7 +1174,10 @@ export class RollingWaveOrchestrator {
             p,
             targetRev,
           );
+          const changed = live.activeAgreement?.revision !== agreement.revision;
           live.activeAgreement = agreement;
+          if (changed && protectedAssets(live).length)
+            delivery.retainUntilRemoved(live.run.id);
           waveBaseProposal = agreement.proposal;
           waveContract = agreement.contract;
         } else {
@@ -1718,6 +1730,12 @@ export class RollingWaveOrchestrator {
           }
         }
 
+        const landedAssets = await assetEvidence(
+          live,
+          integration,
+          this.store,
+          landedCommit,
+        );
         let waveMilestoneLabel: string;
         if (isEpicLedgerV2(mergedLedger)) {
           const mid = mergedLedger.waves[waveIndex].milestoneId;
@@ -1833,7 +1851,7 @@ export class RollingWaveOrchestrator {
         this.runner.checkpoint(
           live,
           `epic-wave-${waveIndex}-done`,
-          `Wave ${waveIndex} (${waveMilestoneLabel}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).`,
+          `Wave ${waveIndex} (${waveMilestoneLabel}) merged at ${landedCommit.slice(0, 12)} (${checkpointRef}).${landedAssets ? `\n${landedAssets}` : ""}`,
         );
 
         // Post-wave settlement gate: honor terminal Cancel (T32) or pause-now
@@ -1910,6 +1928,29 @@ export class RollingWaveOrchestrator {
       // checks before entering the wave loop.
       const latest = getLedger();
       if (
+        error instanceof AssetRetention &&
+        !live.abort.signal.aborted &&
+        !isPauseNowAborted(live) &&
+        this.store.o.owner.state === "idle"
+      ) {
+        return await this.pauseWithBreaker(
+          live,
+          latest,
+          latest.currentWave,
+          createCircuitBreaker({
+            id: `breaker-w${latest.currentWave}-asset-${Date.now().toString(36)}`,
+            reason: "conflict-or-scope",
+            waveIndex: latest.currentWave,
+            summary: error.detail,
+            completedWaves: completedWaveIds(latest),
+            evidence: [
+              "Wave alignment stopped before discarding declared output.",
+            ],
+          }),
+          integration,
+        );
+      }
+      if (
         !(error instanceof EpicPaused) &&
         isEpicLedgerV2(latest) &&
         isPauseNowAborted(live) &&
@@ -1955,7 +1996,7 @@ export class RollingWaveOrchestrator {
       "restore-paused-candidate",
       async (git) => {
         await delivery.assertTip();
-        await git(["checkout", "--detach", sealed.oid]);
+        await git(detachedCheckout(live, sealed.oid));
         if ((await gitHead(cwd)) !== sealed.oid)
           throw new ContractError("stale");
         await delivery.pinCheckpoint(sealed.oid, "delivery", git);
@@ -2037,10 +2078,15 @@ export class RollingWaveOrchestrator {
         integration,
         "wave-align-head",
         async (git) => {
+          await guardAssetCleanup(live, integration, this.store, targetHead);
           await git(["checkout", "--force", "--detach", targetHead]);
+          await this.store.cleanAddedResidue(
+            live,
+            integration,
+            baselineResidue,
+          );
         },
       );
-      await this.store.cleanAddedResidue(live, integration, baselineResidue);
       delivery.moved(targetHead);
     } else if (
       delivery.view.candidate !== null ||
@@ -2309,11 +2355,20 @@ export class RollingWaveOrchestrator {
             await this.runner.withGitLease(
               live,
               async () => {
+                this.store.assertOwnerForSettlement(live);
                 await this.runner.recordGitStep(
                   live,
                   this.store.cwd,
                   "cleanup-paused-worktree",
                   async (git) => {
+                    await guardAssetCleanup(
+                      live,
+                      path,
+                      this.store,
+                      sealPointer ?? undefined,
+                    );
+                    this.store.unlinkLinks(live, path);
+                    this.store.assertOwnerForSettlement(live);
                     await git(["worktree", "remove", "--force", path]);
                   },
                   undefined,
@@ -2324,7 +2379,6 @@ export class RollingWaveOrchestrator {
             );
           },
           {
-            prepareCleanup: () => this.store.unlinkLinks(live, integration),
             retainRef: sealPointer?.checkpointRef ?? null,
             deleteCheckpointRefs: async (refs) => {
               const deleted: string[] = [];
@@ -2351,11 +2405,12 @@ export class RollingWaveOrchestrator {
         worktreeCleaned = false;
       }
       if (!worktreeCleaned) {
-        live.delivery.view.cleanup = {
-          status: "retained",
-          reason:
-            "Paused worktree retained because immediate cleanup was not confirmed.",
-        };
+        if (live.delivery.view.cleanup.status !== "retained")
+          live.delivery.view.cleanup = {
+            status: "retained",
+            reason:
+              "Paused worktree retained because immediate cleanup was not confirmed.",
+          };
         const home = dirname(integration);
         const marker = join(home, ".cadence-retain");
         if (
@@ -2445,11 +2500,12 @@ export class RollingWaveOrchestrator {
     // Mark the retained worktree home BEFORE throwing EpicPaused so self-heal
     // never sweeps a paused worktree if the process exits before state.json writes.
     if (integration && live.delivery?.view.workspace?.state === "ready") {
-      live.delivery.view.cleanup = {
-        status: "retained",
-        reason:
-          "Paused worktree retained for diagnosis. Resume uses the sealed candidate, not unreported edits.",
-      };
+      if (live.delivery.view.cleanup.status !== "retained")
+        live.delivery.view.cleanup = {
+          status: "retained",
+          reason:
+            "Paused worktree retained for diagnosis. Resume uses the sealed candidate, not unreported edits.",
+        };
       const home = dirname(integration);
       const marker = join(home, ".cadence-retain");
       if (
@@ -2536,30 +2592,31 @@ export class RollingWaveOrchestrator {
     const protectedSettlement = Boolean(options.protectedSettlement);
     for (const artifact of [...delivery.view.artifacts]) {
       if (artifact.state === "removed") continue;
-      await delivery.forceRemoveChild(
-        artifact.path,
-        async (path) => {
-          await this.runner.withGitLease(
-            live,
-            async () => {
-              await this.runner.recordGitStep(
-                live,
-                this.store.cwd,
-                `cleanup-wave-child-${artifact.id}`,
-                async (git) => {
-                  await git(["worktree", "remove", "--force", path]);
-                },
-                undefined,
-                protectedSettlement,
-              );
-            },
-            { protectedSettlement },
-          );
-        },
-        {
-          prepareCleanup: () => this.store.unlinkLinks(live, artifact.path),
-        },
-      );
+      await delivery.forceRemoveChild(artifact.path, async (path) => {
+        await this.runner.withGitLease(
+          live,
+          async () => {
+            if (protectedSettlement) this.store.assertOwnerForSettlement(live);
+            else this.store.assertRunning(live);
+            await this.runner.recordGitStep(
+              live,
+              this.store.cwd,
+              `cleanup-wave-child-${artifact.id}`,
+              async (git) => {
+                await guardAssetCleanup(live, path, this.store);
+                this.store.unlinkLinks(live, path);
+                if (protectedSettlement)
+                  this.store.assertOwnerForSettlement(live);
+                else this.store.assertRunning(live);
+                await git(["worktree", "remove", "--force", path]);
+              },
+              undefined,
+              protectedSettlement,
+            );
+          },
+          { protectedSettlement },
+        );
+      });
     }
   }
 
@@ -2595,7 +2652,15 @@ export class RollingWaveOrchestrator {
           { protectedSettlement },
         ),
       {
-        prepareCleanup: () => this.store.unlinkLinks(live, integration),
+        prepareCleanup: async () => {
+          await guardAssetCleanup(
+            live,
+            integration,
+            this.store,
+            delivery.view.candidate ?? undefined,
+          );
+          this.store.unlinkLinks(live, integration);
+        },
         secrets: () => this.store.secrets(),
         deleteCheckpointRefs: async (refs) => {
           const deleted: string[] = [];
@@ -2647,6 +2712,8 @@ export class RollingWaveOrchestrator {
     }
     if (delivery) {
       delivery.prepareHome();
+      if (protectedAssets(live).length)
+        delivery.retainUntilRemoved(live.run.id);
       await this.runner.gitStep(
         live,
         this.store.cwd,
@@ -2793,6 +2860,14 @@ export class RollingWaveOrchestrator {
         "Delivery canceled during landing; landed commit preserved.",
       );
     }
+    const landedAssets = await assetEvidence(
+      live,
+      integration,
+      this.store,
+      candidate,
+    );
+    if (landedAssets)
+      this.runner.checkpoint(live, "landed-assets", landedAssets);
     await this.cleanupMergedDelivery(live, integration, {
       protectedSettlement: isPauseNowAborted(live),
     });

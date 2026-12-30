@@ -40,6 +40,7 @@ import {
   receiptBinding,
   runDeclaredTests,
 } from "./acceptance.ts";
+import { assetEvidence } from "./asset-evidence.ts";
 import {
   EngineerCrashed,
   EngineerExhausted,
@@ -604,6 +605,7 @@ export async function runEngineer(
         : "",
       failure instanceof ConflictRepair ? failure.instructions : "",
       failure ? store.ownerContextBrief(live) : "",
+      await assetEvidence(live, cwd, store),
       "Implement code and tests as needed. Review the diff, update relevant knowledge and documentation, then report completed with changed executable test files in tests (exclude helpers and fixtures).",
       prompt,
     ]
@@ -654,6 +656,10 @@ export async function runEngineer(
         `${id}-verified`,
         "Checks passed and source identity confirmed after Engineer shutdown.",
       );
+      if (!scopedTask) {
+        const assets = await assetEvidence(live, cwd, store);
+        if (assets) runner.checkpoint(live, `${id}-assets`, assets);
+      }
       const amended = amendedProtectedPaths();
       return {
         ...value,

@@ -1876,7 +1876,7 @@ const observedHooks = (stream: (...args: any[]) => any) => {
     `
     "use strict";
     const modelState = new WorkerModelState(() => {}, () => {});
-    const requestedThinkingLevel = "off", failure = undefined;
+    const requestedThinkingLevel = "off", failure = undefined, visual = undefined;
     const refuse = () => { throw new Error("Unexpected refusal"); };
     ${source.slice(start, end)}
     return {

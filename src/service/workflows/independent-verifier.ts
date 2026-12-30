@@ -20,6 +20,7 @@ import type {
 import { AttemptFailure } from "../workflow-controller.ts";
 import { gitRun } from "../workflow-git.ts";
 import { verifierVerdictReport } from "../workflow-report.ts";
+import { declaredAssets } from "./asset-declarations.ts";
 import {
   ensureWaveDetail,
   projectStoreEpic,
@@ -27,7 +28,12 @@ import {
 } from "./epic-store.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, WorkflowFailure } from "./types.ts";
+import { dispatchSignal, type Live, WorkflowFailure } from "./types.ts";
+import {
+  checkVisualEvidence,
+  unverifiedVisual,
+  visualInstructions,
+} from "./visual-evidence.ts";
 
 /** Maximum bytes of raw `git diff` included directly in the verifier prompt;
  * the verifier also has readonly tools to inspect any file in full. */
@@ -328,7 +334,11 @@ export async function runIndependentVerifier(params: {
     checkLogs,
     checkedCommands,
   });
-  const prompt = runner.boundedPrompt(rawPrompt, "");
+  const { visual } = declaredAssets(contract, activeMilestoneIds);
+  const prompt = runner.boundedPrompt(
+    visual.length ? `${visualInstructions(visual)}\n${rawPrompt}` : rawPrompt,
+    "",
+  );
   const workerId = `verify-wave-${waveIndex}-attempt-${attempt}`;
   const { result, step } = await runner.worker(
     live,
@@ -340,9 +350,39 @@ export async function runIndependentVerifier(params: {
     undefined,
     "review",
     `independent-verifier: wave ${waveIndex} (#${attempt})`,
+    undefined,
+    undefined,
+    visual.length ? visual : undefined,
   );
-  runner.success(result, step);
-  const parsed = verifierVerdictReport(result.text, store.secrets());
+  let parsed = verifierVerdictReport(result.text, store.secrets());
+  // Only a settled preflight refusal can produce an owner-authored blocker.
+  // Unknown closure, cancellation and provider errors keep their real outcome.
+  const refusal =
+    visual.length &&
+    result.closed &&
+    result.outcome === "failed" &&
+    result.output.split("\n").some((line) => {
+      try {
+        const failure = JSON.parse(line);
+        return (
+          failure.stage === "preflight" &&
+          failure.cleanupSettled === true &&
+          failure.cleanupFailures === 0 &&
+          /^visual-(reading-disabled|model-text-only|model-not-unmetered|transport-unsupported|local-direct-only)$/u.test(
+            failure.class,
+          )
+        );
+      } catch {
+        return false;
+      }
+    });
+  if (refusal) {
+    store.assertRunning(live);
+    parsed = unverifiedVisual(
+      visual[0],
+      "Visual preflight refused. Enable read and images and select a direct, unmetered local vision model for planning.",
+    );
+  } else runner.success(result, step);
   if (!parsed) {
     step.status = "failed";
     step.text =
@@ -354,6 +394,15 @@ export async function runIndependentVerifier(params: {
       step.id,
     );
   }
+  if (visual.length && !refusal) {
+    parsed = await checkVisualEvidence(
+      cwd,
+      visual,
+      parsed,
+      dispatchSignal(live),
+    );
+    store.assertRunning(live);
+  }
   const fullVerdict = decodeEpicVerifierVerdict({
     verdict: parsed.verdict,
     summary: parsed.summary,
@@ -363,9 +412,12 @@ export async function runIndependentVerifier(params: {
     findings: parsed.findings,
     reviewedAt: parsed.reviewedAt ?? Date.now(),
     attempt,
-    checkedCommands: parsed.checkedCommands ?? checkedCommands,
+    checkedCommands: visual.length
+      ? checkedCommands
+      : (parsed.checkedCommands ?? checkedCommands),
   });
-  step.status = fullVerdict.verdict === "approved" ? "completed" : "rejected";
+  if (!refusal)
+    step.status = fullVerdict.verdict === "approved" ? "completed" : "rejected";
   step.text = diagnosticText(
     `${fullVerdict.verdict}: ${fullVerdict.summary}${fullVerdict.findings.length ? ` (${fullVerdict.findings.length} finding${fullVerdict.findings.length === 1 ? "" : "s"})` : ""}`,
     1024,

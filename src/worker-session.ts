@@ -8,6 +8,10 @@ import type {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import * as defaultPiCodingAgent from "@earendil-works/pi-coding-agent";
+import {
+  GenerationClaims,
+  type GenerationOwner,
+} from "./worker-generation-claims.ts";
 import type { EngineerRecovery } from "./worker-recovery.ts";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
 import type { ToolIngress } from "./worker-tools.ts";
@@ -155,6 +159,7 @@ export async function openWorkerSession(
   nested?: (event: unknown) => Promise<void>,
   recovery?: EngineerRecovery,
   piModule: typeof defaultPiCodingAgent = defaultPiCodingAgent,
+  generationOwner?: GenerationOwner,
 ) {
   const {
     createAgentSession,
@@ -178,6 +183,7 @@ export async function openWorkerSession(
     name: string,
     factory: ReturnType<typeof createToolSearchExtension>,
   ) => ({ name, factory, builtin: true as const, replaceable: true });
+  let guarded = false;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -230,15 +236,23 @@ export async function openWorkerSession(
             pi.on("agent_before_settle", (event) =>
               recovery.beforeSettle(event),
             );
-          pi.on("tool_call", (event) => {
+          const generation = conversation
+            ? undefined
+            : new GenerationClaims(pi, toolkit, generationOwner);
+          pi.on("tool_call", (event, ctx) => {
             if (event.parentToolCallId && event.toolName.startsWith("cadence_"))
               return { block: true, reason: "Submit directly to the owner" };
             if (toolkit.settled())
               return { block: true, reason: "Engineer already closed" };
             // Pi resolves file arguments (including @ and Unicode spaces).
             // scopedFileOperations authorizes the actual absolute path.
+            return generation?.before(event, ctx.signal);
           });
           // This hook also covers tools registered after session_start (MCP).
+          if (generation)
+            pi.on("tool_result", (event, ctx) =>
+              generation.after(event, ctx.signal),
+            );
           if (ingress) pi.on("tool_result", (event) => ingress.result(event));
           if (nested) {
             pi.on("tool_execution_start", (e) =>
@@ -251,11 +265,14 @@ export async function openWorkerSession(
               e.parentToolCallId ? nested(e) : undefined,
             );
           }
+          guarded = true;
         },
       },
     ],
   });
   await resourceLoader.reload();
+  // Pi collects extension load errors rather than rejecting reload().
+  if (!conversation && !guarded) throw new Error("Worker guards unavailable");
   const excluded = [
     "bash",
     "powershell",

@@ -65,6 +65,26 @@ After Phase 2 gates, a fresh readonly Verifier checks contract, diff and logs vi
 
 Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/service/workflows/protected-tests.ts#lockProtectedTests`, `src/service/workflows/independent-verifier.ts#verifyWithIndependentReviewer`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`
 
+### Visual evidence belongs to the existing independent review
+
+Only active milestone acceptance declares local review paths.
+The pinned verifier checks image support, prices and direct local HTTP before inference.
+Its guarded read binds source bytes to decoded previews, matching projected pixels to a successful transport and assistant turn.
+The owner rechecks file identity and supplies actual check IDs.
+Missing evidence escalates; an observation is not a gate or human approval.
+Replays and joint tips cannot inherit changed pixels.
+
+Anchors: `src/worker-visual.ts#VisualReview`, `src/service/workflows/independent-verifier.ts#runIndependentVerifier`, `src/service/workflows/visual-evidence.ts#assertVisualLanding`, `test/visual-review.test.mjs`, `test/visual-review-process.test.mjs`
+
+### Asset references are checkout observations, not copies
+
+Resolve declared assets from the active contract, current checkout and exact Epic checkpoint pins.
+Guard all declared paths before disposal, not only the bounded prompt sample.
+A path or Git entry alone cannot prove recoverability of the on-disk bytes.
+Retain the allocation on uncertainty; don't transfer unverified residue into a fresh checkout.
+
+Anchors: `src/service/workflows/asset-declarations.ts#declaredAssets`, `src/service/workflows/asset-evidence.ts#guardAssetCleanup`, `src/service/workflow-delivery.ts#retainUntilRemoved`, `test/asset-evidence.test.ts`, `test/epic-pause-now-fault-injection.test.ts`
+
 ## Correction
 
 ### Bounded feedback uses one original launch

@@ -666,6 +666,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       const WAVE0_TRANSCRIPT_SECRET =
         "VERBOSE_WAVE0_TRANSCRIPT_SHOULD_NOT_LEAK";
       let allowWave1Success = false;
+      let resumedEngineer = "";
 
       f.workflows.runner.worker = async (
         live,
@@ -732,6 +733,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
 
         implementedWaves.push(waveIndex);
         let summary = `completed wave ${waveIndex}`;
+        if (allowWave1Success && waveIndex === 1) resumedEngineer = _prompt;
         if (waveIndex === 0) {
           writeFileSync(join(cwd, "wave0.txt"), "wave0 OK\n");
           summary = `completed wave 0 (${WAVE0_TRANSCRIPT_SECRET})`;
@@ -772,7 +774,7 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       const runId = randomUUID();
       const spec = [
         "## Milestones",
-        "- [m1] Wave 0 foundation — wave0.txt exists",
+        "- [m1] Wave 0 foundation — wave0.txt exists [preserve-asset:wave0.txt]",
         "- [m2] Wave 1 feature — wave1.txt contains OK",
         "- [m3] Wave 2 polish — wave2.txt exists",
         "## Non-Goals",
@@ -863,6 +865,11 @@ describe("Epic rolling-wave admission, 1-wave degeneration, circuit breaker, and
       expect(implementedWaves.filter((w) => w === 0)).toHaveLength(1);
       expect(plannedWaves).toContain(1);
       expect(plannedWaves).toContain(2);
+      const blob = f.git("rev-parse", `${wave0Commit}:wave0.txt`);
+      expect(resumedEngineer).toContain(
+        `Wave 0 recoverable at ${wave0Commit} blob=${blob}`,
+      );
+      expect(resumedEngineer).not.toContain(WAVE0_TRANSCRIPT_SECRET);
 
       const finalLedger = readV2Ledger(f.workflows.store, runId);
       expect(finalLedger.status).toBe("completed");

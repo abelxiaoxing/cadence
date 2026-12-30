@@ -21,6 +21,7 @@ import {
   routeCheckClient,
 } from "./route-session.ts";
 import { loadPiAiApi, loadPiSdk } from "./service/pi-sdk.ts";
+import { validAssetPath } from "./service/workflows/asset-declarations.ts";
 import {
   BROWSER_COMMAND_ENTRY,
   WEBUI_SESSION_ENTRY,
@@ -71,6 +72,7 @@ import { WorkerRetry } from "./worker-retry.ts";
 import { openWorkerSession } from "./worker-session.ts";
 import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
 import { ToolIngress } from "./worker-tools.ts";
+import { VisualReview, visualRefusal } from "./worker-visual.ts";
 import { bindWorkerWorkspace } from "./worker-workspace.ts";
 
 interface ConversationTarget {
@@ -340,7 +342,7 @@ try {
     "model",
     "auth",
     ...(Object.hasOwn(parsedObj, "runtime") ? ["runtime"] : []),
-    ...["ownerAuth", "engineer", "agentDir"].filter((key) =>
+    ...["ownerAuth", "engineer", "agentDir", "visual"].filter((key) =>
       Object.hasOwn(parsedObj, key),
     ),
     ...(Object.hasOwn(parsedObj, "conversation") ? ["conversation"] : []),
@@ -475,6 +477,30 @@ try {
           ),
         )
       : decodeWorkerRuntime(envelope.runtime);
+  let visual: VisualReview | undefined;
+  if (envelope.visual !== undefined && envelope.visual !== "isolate") {
+    const paths = envelope.visual;
+    if (
+      conversation ||
+      envelope.ownerAuth !== true ||
+      publicRequest.purpose !== "verify" ||
+      !investigation ||
+      !Array.isArray(paths) ||
+      !paths.length ||
+      paths.length > 64 ||
+      paths.some((p) => !validAssetPath(p, true))
+    )
+      refuse("parse", "invalid-visual-review");
+    const issue = visualRefusal(model, workerRuntime, !!proxy);
+    if (issue) refuse("preflight", issue);
+    visual = new VisualReview(
+      (investigation.roots as string[])[0],
+      paths,
+      model.baseUrl,
+      sdk.codingAgent.resizeImage,
+      workerRuntime.settings.images.autoResize,
+    );
+  }
   stage = "network";
   try {
     // SDK settings supply request timeouts, not the CLI's dispatcher setup.
@@ -723,6 +749,7 @@ try {
     : undefined;
   toolkit = createWorkerToolkit({
     initial,
+    visual,
     guard,
     checkRoute: routeClient
       ? (text, signal) => {
@@ -731,6 +758,8 @@ try {
               "Call the checkpoint alone, without other tool calls",
             );
           return routeClient(text, signal).then((next) => {
+            if (next?.generation)
+              throw new Error("Unexpected generation acknowledgment");
             if (next && engineer) modelState?.memory?.checkpoint(next.prompt);
             return next;
           });
@@ -811,6 +840,12 @@ try {
       },
       recovery,
       sdk.codingAgent,
+      engineer && routeClient
+        ? {
+            check: routeClient,
+            closed: () => !!(failure || pendingAbort || !process.connected),
+          }
+        : undefined,
     );
   const created = sessionRuntime ?? (await createAgentSession(options));
   session = created.session;
@@ -837,6 +872,7 @@ try {
       activeSession.agent,
       {
         ...workerRuntime.settings.images,
+        ...(envelope.visual === "isolate" ? { blockImages: true } : {}),
         supportsImages: model.input?.includes("image"),
       },
       sdk.codingAgent.resizeImage,
@@ -963,6 +999,10 @@ try {
       ...restOptions,
       maxRetries: 0,
     } as NonNullable<typeof options>;
+    if (visual) {
+      snapshot.transport = "sse";
+      snapshot.fetch = visual.transport(summary ? [] : context.messages);
+    }
     // A summary may have its own cancellable Pi retries. Do not let its
     // status, timing or callbacks replace those of the interrupted request.
     if (summary)
@@ -1147,6 +1187,7 @@ try {
             content.filter((item) => own(item, "type") === "toolCall").length >
               1;
           const reason = own(message, "stopReason");
+          visual?.assistantEnd(reason);
           providerReason =
             reason === "error"
               ? describeProvider(own(message, "errorMessage"))

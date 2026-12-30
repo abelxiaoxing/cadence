@@ -229,6 +229,7 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
     const WAVE0_BUILDER_SECRET = "WAVE0_BUILDER_TRANSCRIPT_SECRET_TOKEN";
     const stage1Worktrees = new Map<string, string>();
     const observedPlannerPrompts = new Map<number, string>();
+    const observedEngineerPrompts = new Map<string, string>();
     const observedPlannerDesigns = new Map<number, string>();
     const observedVerifierPrompts = new Map<number, string>();
     let wave1PlannerObservedHead = "";
@@ -376,6 +377,7 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       }
 
       // Implementation builders (Stage 1 parallel worktrees, Stage 2 integration, Wave 1).
+      observedEngineerPrompts.set(name, prompt);
       let summary = `implemented ${name}`;
       if (name === "w0-alpha") {
         stage1Worktrees.set("w0-alpha", cwd);
@@ -426,7 +428,7 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
         goal: "Build alpha/beta core in Wave 0 and consumer in Wave 1",
         spec: [
           "## Milestones",
-          "- [m1] Core alpha/beta modules and index — src/index.ts exports ALPHA and BETA",
+          "- [m1] Core alpha/beta modules and index — src/index.ts exports ALPHA and BETA [preserve-asset:src/alpha.ts]",
           "- [m2] Consumer module — src/consumer.ts imports ALPHA and BETA from Wave 0 HEAD",
           "## Non-Goals",
           "- No remote git push",
@@ -485,6 +487,23 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(wave1PlannerObservedFiles.alpha).toContain("ALPHA");
       expect(wave1PlannerObservedFiles.beta).toContain("BETA");
       expect(wave1PlannerObservedFiles.index).toContain("./alpha.ts");
+      const blob = git(
+        "rev-parse",
+        `${wave0MergedCommitAtWave1Start}:src/alpha.ts`,
+      );
+      const downstream = observedEngineerPrompts.get("w0-index")!;
+      expect(downstream).toContain(
+        `HEAD blob=${blob}; HEAD blob integrated at`,
+      );
+      expect(downstream).not.toContain(alphaWt!);
+      const wave1Engineer = observedEngineerPrompts.get("w1-consumer")!;
+      for (const prompt of [wave1Prompt, wave1Engineer]) {
+        expect(prompt).toContain(
+          `Wave 0 recoverable at ${wave0MergedCommitAtWave1Start} blob=${blob}`,
+        );
+        expect(prompt).not.toContain(WAVE0_BUILDER_SECRET);
+        expect(prompt).not.toContain(alphaWt!);
+      }
 
       // 4. Independent Readonly Verifier ran on BOTH waves in clean context (no Builder transcript)
       //    and saw actual wave diffs + host check logs.
@@ -557,6 +576,9 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(activeWorktrees).toHaveLength(1);
       expect(existsSync(alphaWt!)).toBe(false);
       expect(existsSync(betaWt!)).toBe(false);
+      expect(
+        existsSync(join(dirname(dirname(alphaWt!)), ".cadence-retain")),
+      ).toBe(false);
     } finally {
       lease.release();
     }

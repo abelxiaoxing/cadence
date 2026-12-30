@@ -64,14 +64,14 @@ function writeRepoFile(root: string, rel: string, body: string) {
   writeFileSync(full, body);
 }
 
-function twoWavePlan(maxParallel = 2): WorkflowPlan {
+function twoWavePlan(maxParallel = 2, declarations = ""): WorkflowPlan {
   return preparePlanArguments({
     goal: "Two-wave Epic for Phase 4 pause-now fault injection",
     spec: [
       "Global spec for pause-now testing.",
       "",
       "## Milestones",
-      "- m1: Create first wave outputs | Acceptance: wave 1 files exist",
+      `- m1: Create first wave outputs | Acceptance: wave 1 files exist${declarations}`,
       "- m2: Create second wave output | Acceptance: src/m2.txt exists",
       "",
       "## Acceptance",
@@ -458,6 +458,91 @@ function createFaultHarness(hooks: FaultHooks = {}) {
 }
 
 describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settlement", () => {
+  it("keeps sole ignored integration and untracked child assets on pause-now", async () => {
+    let child = "";
+    let integration = "";
+    const h = createFaultHarness({
+      routeForWave: () =>
+        ["t-a", "t-b"].map((id) => ({
+          id,
+          title: id,
+          writes: [`src/${id}.txt`],
+          instructions: `Write src/${id}.txt`,
+          stage: 1 as const,
+          writeScope: { allow: [`src/${id}.txt`] },
+        })),
+      async onEngineer({ cwd, live, workflows, epoch }) {
+        child = cwd;
+        integration = live.delivery!.view.worktreeRoot;
+        writeRepoFile(child, "src/t-a.txt", "only child copy");
+        writeRepoFile(integration, "render.png", "only integration copy");
+        workflows.command(randomUUID(), epoch, {
+          action: "pause",
+          runId: live.run.id,
+          mode: "now",
+        });
+        return "handled";
+      },
+    });
+    writeRepoFile(h.root, ".git/info/exclude", "render.png\n");
+    const runId = h.deliver(
+      twoWavePlan(
+        1,
+        " [preserve-asset:render.png] [preserve-asset:src/t-a.txt]",
+      ),
+    );
+    await h.workflows.join(runId);
+    const view = h.workflows.view(runId);
+    if (view.kind !== "workflow" || view.response.type !== "run")
+      throw new Error("expected run");
+    const run = view.response.run;
+    expect(run.status, run.notice).toBe("paused");
+    expect(run.delivery?.cleanup.reason).toContain("render.png");
+    expect(run.delivery?.cleanup.reason).toContain("ignored");
+    expect(run.delivery?.artifacts?.[0]).toMatchObject({
+      state: "retained",
+      path: child,
+    });
+    expect(run.notice).toContain(child);
+    expect(child).not.toBe(integration);
+    expect(readFileSync(join(child, "src/t-a.txt"), "utf8")).toBe(
+      "only child copy",
+    );
+    expect(readFileSync(join(integration, "render.png"), "utf8")).toBe(
+      "only integration copy",
+    );
+    expect(
+      readFileSync(join(dirname(integration), ".cadence-retain"), "utf8"),
+    ).toBe(runId);
+    expect(h.git("ls-files", "--", "render.png", "src/t-a.txt")).toBe("");
+  });
+
+  it("stops a forced retry alignment rather than overwriting a changed declared output", async () => {
+    let cwd = "";
+    const h = createFaultHarness({
+      async onEngineer(ctx) {
+        cwd = ctx.cwd;
+        writeRepoFile(cwd, "src/m1.txt", "sole changed bytes");
+        throw new Error("interrupted before report");
+      },
+    });
+    writeRepoFile(h.root, "src/m1.txt", "original");
+    h.git("add", "--", "src/m1.txt");
+    h.git("commit", "-qm", "prior version");
+    const runId = h.deliver(twoWavePlan(1, " [preserve-asset:src/m1.txt]"));
+    await h.workflows.join(runId);
+    const view = h.workflows.view(runId);
+    if (view.kind !== "workflow" || view.response.type !== "run")
+      throw new Error("expected run");
+    const run = view.response.run;
+    expect(run.status, run.notice).toBe("paused");
+    expect(run.delivery?.cleanup.reason).toContain("changed vs HEAD");
+    expect(run.notice).toContain(cwd);
+    expect(readFileSync(join(cwd, "src/m1.txt"), "utf8")).toBe(
+      "sole changed bytes",
+    );
+    expect(readFileSync(join(h.root, "src/m1.txt"), "utf8")).toBe("original");
+  });
   it("T15: mid-Phase-1 parallel pause-now stops new dispatch, joins all started workers, settles cleanly without retries, and resumes to completion", async () => {
     const started = new Set<string>();
     const settled = new Set<string>();

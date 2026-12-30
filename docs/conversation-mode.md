@@ -170,6 +170,67 @@ Keep the originals in the appropriate workspace.
 Compare one pair at a time, record paths and observations as text, and read a crop again when detail matters.
 An omitted or unavailable image is not evidence that the scene passed review.
 
+### Local visual review and protected assets
+
+Ask for local review explicitly and put the exact paths in the **milestone acceptance** (or `## Acceptance` for a single milestone without a milestone list).
+For example:
+
+```markdown
+## Milestones
+
+- [render] Render preview — save [preserve-asset:art/scene.blend] and inspect [visual-local:shots/front.png] for clipped labels.
+- [layout] Check layout — compare [visual-local:shots/front.png] with [visual-local:shots/narrow.png].
+```
+
+Use plain checkout-relative files with forward slashes, up to 256 UTF-8 bytes per path, not URLs, globs, credentials, dependency trees, links or temporary directories.
+The tags do not grant writes, request generation, add files to Git or copy anything.
+Put a required output in an agreed delivery path.
+A file saved only in scratch, outside the checkout or in a removed workspace is not a durable deliverable.
+
+`visual-local` also protects the file.
+The existing independent readonly Verifier uses the pinned **planning** model (or the inherited model), not the Engineer's conversation or a newly selected service.
+It must allow `read` and image input, with Pi image blocking off.
+Use a direct numeric loopback URL (`127.0.0.1` or `[::1]`), zero catalog rates and a Pi HTTP adapter with guarded fetch (Responses, Chat Completions or Anthropic Messages).
+No proxies or redirects.
+Only opt in if you know the local endpoint is unmetered and does not forward data.
+Cadence cannot verify what runs behind it.
+Check pixels for sensitive information yourself.
+Other workers in this delivery do not receive tool image previews.
+This does not sandbox trusted extensions, change ordinary chat or remove user attachments.
+
+The reviewer opens named PNG, JPEG or WebP files in batches of at most two.
+It checks previews, not the original's fine detail.
+With resizing off, provide previews that already fit.
+Split large sets across milestones: the verdict has room for 64 findings in total.
+Each required file needs its own observation or objective issue.
+The review step ties findings to paths, source digests and the owner's actual check steps.
+A subjective suggestion is not a defect or human approval.
+Missing, changed or unreadable evidence, an unsupported model or a preview absent from the successful request cannot pass.
+Inspect the saved result before resuming; never pay to regenerate merely because review failed.
+
+`preserve-asset` works without vision.
+The owner reports what is saved in this checkout, integrated in Git or recoverable from a prior Wave checkpoint.
+Previews list at most eight paths; protection covers all declarations.
+If cleanup would discard the only confirmed copy, the owner retains the original worktree, reports its location and may pause rather than reset it.
+This consumes disk space.
+Save the needed files yourself before removing it; resuming in a new checkout does not import retained files.
+
+### Preventing repeat generation
+
+An extension author can opt an Engineer tool into run-wide protection by naming it `generate_once_<name>` and declaring a **required string** argument `cadenceKey`.
+Use one stable non-secret business ID per intended output, for example `front-view-v1` (1–256 UTF-8 bytes, no controls or surrounding whitespace).
+Reuse it across tools, assignments, retries and Waves.
+This is not authorization to use a paid tool.
+
+Before execution the owner records the key digest and step in private run storage.
+Unknown, succeeded and failed all block another call with this key in this run, even after restart.
+Check the original step, saved file and provider receipt if uncertain.
+Do not invent a new key to bypass a refusal.
+A successful tool result alone proves neither saving nor visual review, approval or integration.
+The key can appear in the usual tool arguments.
+The receipt contains no image, prompt, raw key or credential.
+This does not deduplicate across new runs or cover arbitrary shell commands, unmarked tools, ordinary Pi sessions or retries inside a provider.
+
 ## Models and project knowledge
 
 The first native use defaults to the current Pi provider/model/API/thinking selection.

@@ -39,6 +39,7 @@ import {
   safeWorkflowFile,
 } from "../workflow-git.ts";
 import { assertBaseline } from "./acceptance.ts";
+import { detachedCheckout, guardAssetCleanup } from "./asset-evidence.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
@@ -462,7 +463,7 @@ export class WorkflowMerge {
       cwd,
       "replay-onto-target",
       async (git, attempt) => {
-        await git(["checkout", "--detach", frontier]);
+        await git(detachedCheckout(live, frontier));
         delivery.moved(frontier);
         // A zero-change delivery is sealed at its own base: `base^..base`
         // has nothing to replay, so the frontier's tree is the candidate's.
@@ -496,6 +497,7 @@ export class WorkflowMerge {
         // Only the isolated, owner-sealed tree can be restored. It still has
         // to pass normal verification and Finalize before branch delivery.
         await delivery.assertTip();
+        await guardAssetCleanup(live, cwd, this.store, sealed);
         await git(["checkout", "--force", "--detach", sealed]);
         delivery.restored(sealed, base);
         if (picked && !live.landing.branchOnly) this.runner.success(picked);

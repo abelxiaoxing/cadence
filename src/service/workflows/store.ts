@@ -67,6 +67,7 @@ import {
   provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
+import { protectedAssets } from "./asset-evidence.ts";
 import {
   checkpointQuery,
   epicLedgerPath,
@@ -799,7 +800,7 @@ export class WorkflowStore {
       }
       // A crash during later finalization cannot resurrect an already removed
       // worktree, just as it cannot undo an independently confirmed merge.
-      if (run.delivery.cleanup.status !== "removed")
+      if (run.delivery.cleanup.status === "pending")
         run.delivery.cleanup = {
           status: "retained",
           reason:
@@ -1865,10 +1866,24 @@ export class WorkflowStore {
   ): Promise<void> {
     const links = this.confirmedLinks(live, cwd);
     const now = await worktreeResidue(cwd);
+    const protectedPaths = protectedAssets(live);
     for (const rel of now) {
       if (baseline.has(rel)) continue;
       const clean = rel.replace(/\/$/u, "");
       if (!clean || workflowCovers(links, clean)) continue;
+      if (
+        protectedPaths.some(
+          (path) => path === clean || path.startsWith(`${clean}/`),
+        )
+      ) {
+        const note = diagnosticText(
+          `Declared asset residue retained in ${cwd}: ${clean}.`,
+          1024,
+          this.secrets(),
+        );
+        if (!live.notes.includes(note)) live.notes.push(note);
+        continue;
+      }
       const target = resolve(cwd, clean);
       const within = relative(cwd, target);
       if (!within || within.startsWith("..") || target === cwd) continue;

@@ -33,6 +33,7 @@ import {
   uncommitted,
 } from "../workflow-landing.ts";
 import { assertBaseline } from "./acceptance.ts";
+import { detachedCheckout, guardAssetCleanup } from "./asset-evidence.ts";
 import type { WorkflowCarryOver } from "./carryover.ts";
 import { waveLandingWitness } from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
@@ -62,6 +63,7 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
+import { assertVisualLanding } from "./visual-evidence.ts";
 export class WorkflowLander {
   constructor(
     private readonly store: WorkflowStore,
@@ -206,7 +208,7 @@ export class WorkflowLander {
           cwd,
           "follow-landing",
           async (git) => {
-            await git(["checkout", "--detach", carried.commit]);
+            await git(detachedCheckout(live, carried.commit));
           },
           isPauseNowAborted(live) ? { protectedSettlement: true } : false,
         );
@@ -353,6 +355,7 @@ export class WorkflowLander {
           cwd,
           "own-commit",
           async (git) => {
+            await guardAssetCleanup(live, cwd, this.store, own);
             await git(["checkout", "--force", "--detach", own]);
           },
           { protectedSettlement: true },
@@ -547,6 +550,7 @@ export class WorkflowLander {
       )
         throw error;
       await this.runner.gitStep(live, cwd, "leave-behind", async (git) => {
+        await guardAssetCleanup(live, cwd, this.store, tip);
         await git(["checkout", "--force", "--detach", tip]);
       });
       if (baselineResidue)
@@ -572,11 +576,12 @@ export class WorkflowLander {
     const tip = members[members.length - 1].commit;
     if ((await gitHead(cwd)) !== tip)
       await this.runner.gitStep(live, cwd, "group-tip", async (git) => {
-        await git(["checkout", "--detach", tip]);
+        await git(detachedCheckout(live, tip));
       });
     const groupBaseline = new Set(await worktreeResidue(cwd));
     const restoreTip = async () => {
       await this.runner.gitStep(live, cwd, "group-reset", async (git) => {
+        await guardAssetCleanup(live, cwd, this.store, tip);
         await git(["checkout", "--force", "--detach", tip]);
       });
       await this.store.cleanAddedResidue(live, cwd, groupBaseline);
@@ -776,6 +781,10 @@ export class WorkflowLander {
               { live, proposal: p },
             ];
             for (const member of members) {
+              await assertVisualLanding(
+                member.live,
+                delivery.view.worktreeRoot,
+              );
               assertBaseline(
                 this.store,
                 member.live,

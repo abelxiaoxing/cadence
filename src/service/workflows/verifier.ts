@@ -40,6 +40,7 @@ import {
   type Offer,
   Unlandable,
 } from "./types.ts";
+import { assertVisualLanding } from "./visual-evidence.ts";
 
 export class WorkflowVerifier {
   private readonly store: WorkflowStore;
@@ -150,6 +151,8 @@ export class WorkflowVerifier {
       );
     const proofs = new Map<string, ReturnType<typeof assertAcceptanceSteps>>();
     for (const [id, { live: owner, proposal }] of owners) {
+      if (options.group || !shouldRunIndependentVerifier(owner, proposal))
+        await assertVisualLanding(owner, cwd);
       assertBaseline(this.store, owner, cwd, proposal, live);
       proofs.set(
         id,

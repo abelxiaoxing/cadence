@@ -1,9 +1,11 @@
 /** One editing process. A report is a synchronization point, never a receipt.
  * The child cannot proceed until the owner returns feedback or closes the call. */
+import { randomBytes } from "node:crypto";
 import type { EngineerTurn, OwnerFeedback } from "../../route-session.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import type { WorkflowStep } from "../contracts/workflow.ts";
+import type { FileSnapshot } from "../private-files.ts";
 import { AcceptanceInputError } from "../workflow-acceptance.ts";
 import { AttemptFailure, ConflictRepair } from "../workflow-controller.ts";
 import { implementationReport } from "../workflow-report.ts";
@@ -62,11 +64,67 @@ export class EngineerSession {
     const amendments: string[] = [];
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
+    // Tickets live only in this launch. Losing one leaves an unknown receipt;
+    // no later worker (including a retry of the same Wave) can finish it.
+    const pending = new Map<
+      string,
+      { keyDigest: string; step: string; file: FileSnapshot }
+    >();
+    let checking = false;
     const checkpoint = async (
       text: string,
       secrets: readonly string[],
+      stepId?: string,
     ): Promise<OwnerFeedback> => {
-      if (done || failure) throw new ContractError("stale");
+      if (done || failure || checking) throw new ContractError("stale");
+      if (text.startsWith("generation:")) {
+        store.assertRunning(live);
+        if (
+          !stepId ||
+          !live.run.steps.some(
+            (s) =>
+              s.id === stepId &&
+              s.kind === "implementation" &&
+              s.status === "running",
+          )
+        )
+          throw new ContractError("stale");
+        const path = (digest: string) =>
+          store.path(live.run.id, `generation/${digest}.json`);
+        const keyDigest = /^generation:reserve:([a-f0-9]{64})$/u.exec(
+          text,
+        )?.[1];
+        if (keyDigest) {
+          // No await: the sole owner checks for any prior disposition and
+          // exclusively creates + syncs the reservation before replying.
+          const target = path(keyDigest);
+          if (store.files.read(target))
+            return { generation: "duplicate", prompt: "" };
+          const ticket = randomBytes(16).toString("hex");
+          const file = store.write(target, {
+            keyDigest,
+            step: stepId,
+            status: "unknown",
+          });
+          pending.set(ticket, { keyDigest, step: stepId, file });
+          return { generation: "reserved", ticket, prompt: "" };
+        }
+        const finish = /^generation:(succeeded|failed):([a-f0-9]{32})$/u.exec(
+          text,
+        );
+        if (!finish) throw new ContractError("stale");
+        const claim = pending.get(finish[2]);
+        if (!claim || claim.step !== stepId) throw new ContractError("stale");
+        pending.delete(finish[2]);
+        store.write(
+          path(claim.keyDigest),
+          { keyDigest: claim.keyDigest, step: stepId, status: finish[1] },
+          claim.file,
+        );
+        return { generation: "recorded", prompt: "" };
+      }
+      if (pending.size) throw new ContractError("stale");
+      checking = true;
       let feedback: string;
       let submitted = false;
       try {
@@ -164,6 +222,8 @@ export class EngineerSession {
           ...amendments,
           feedback,
         ].join("\n");
+      } finally {
+        checking = false;
       }
       const scope = boundaries();
       if (initial.writes && !scope.writes)

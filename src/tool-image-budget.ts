@@ -22,7 +22,7 @@ type Resize = typeof resizeImage;
 type Block = ImageContent | TextContent;
 
 const CURRENT_IMAGES = 2;
-const PREVIEW = {
+export const PREVIEW = {
   maxWidth: 960,
   maxHeight: 960,
   maxBytes: 256 * 1024, // Pi measures the base64 encoding.

@@ -39,6 +39,7 @@ import type { WorkerRuntime } from "./worker-model.ts";
 import { canonicalJson, type Purpose } from "./worker-public.ts";
 import { sanitizeData } from "./worker-redaction.ts";
 import { captureShell } from "./worker-tools.ts";
+import type { VisualReview } from "./worker-visual.ts";
 import {
   scopedFileOperations,
   type WorkerWorkspace,
@@ -49,6 +50,7 @@ export interface WorkerToolkitOptions {
   workspace: WorkerWorkspace;
   purpose: Purpose;
   coordinator?: boolean;
+  visual?: VisualReview;
   guard?: import("./coordinator-status.ts").CoordinatorGuard;
   writerDelivery?: WriterObservation;
   reporting?: boolean;
@@ -149,12 +151,20 @@ export function createWorkerToolkit(
       names,
       runtime.settings,
     );
-    customTools.push(...observation.tools);
+    for (const tool of observation.tools) {
+      customTools.push(
+        purpose === "verify" && options.visual && tool.name === "read"
+          ? options.visual.bindRead(tool)
+          : tool,
+      );
+    }
     if (purpose === "plan") {
       customTools.push(createRouteTool(options.secrets, options.checkRoute));
       names.push("cadence_route");
     } else if (purpose === "verify") {
-      customTools.push(createVerdictTool(options.secrets, options.checkRoute));
+      customTools.push(
+        createVerdictTool(options.secrets, options.checkRoute, options.visual),
+      );
       names.push("cadence_verdict");
     }
   } else {
@@ -657,6 +667,7 @@ export function prepareVerdictArguments(input: unknown): unknown {
 export function createVerdictTool(
   secrets: readonly string[] = [],
   check?: WorkerToolkitOptions["checkRoute"],
+  visual?: VisualReview,
 ): ToolDefinition {
   return {
     name: "cadence_verdict",
@@ -671,6 +682,7 @@ export function createVerdictTool(
       if (Buffer.byteLength(rawText) > VERDICT_INPUT_BYTES)
         throw new Error("Verdict exceeds 32 KiB");
       const decoded = decodeVerifierVerdict(prepared, secrets);
+      visual?.bindFindings(decoded);
       const clean = sanitizeData(decoded, secrets);
       if (Buffer.byteLength(clean) > VERDICT_INPUT_BYTES)
         throw new Error("Sanitized verdict exceeds 32 KiB");

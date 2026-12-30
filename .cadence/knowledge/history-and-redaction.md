@@ -62,6 +62,16 @@ Measure elapsed time from admission to settlement.
 
 Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workflows/store.ts#writePrivateReport`, `test/workflow-step-pages.test.ts`
 
+### Marked generation is claimed before execution
+
+Only Engineer hooks reserve a non-secret business key through owner IPC.
+Exclusive creation of `generation/<digest>.json` per run precedes execution.
+The original launch alone may replace unknown with observed success or failure.
+All states block replay.
+Never treat a control reply as a report, memory checkpoint or proof of saving an asset.
+
+Anchors: `src/worker-generation-claims.ts#GenerationClaims`, `src/service/workflows/engineer.ts#EngineerSession`, `test/generation-claims.test.mjs`
+
 ## Retained history readers and format-3 proofs
 
 ### Cooperative read quantums apply only to client reads, never owner authority decisions

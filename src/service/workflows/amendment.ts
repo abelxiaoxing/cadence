@@ -49,6 +49,7 @@ import { hash } from "../private-files.ts";
 import { proposalDigest } from "../workflow-acceptance.ts";
 import { type ProjectConfig, projectConfig } from "../workflow-derived.ts";
 import { WorkflowRefusal } from "../workflow-git.ts";
+import { declaredAssets } from "./asset-declarations.ts";
 import {
   AMENDMENT_DRAFT_SCHEMA,
   computeDraftDigest,
@@ -1042,6 +1043,7 @@ export function submitAmendmentDraft(
     strict: false,
     stripMilestones: false,
   });
+  declaredAssets(nextContract);
 
   const candidate = {
     ...basePlan,
