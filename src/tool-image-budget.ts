@@ -1,14 +1,25 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { createHash } from "node:crypto";
+import type {
+  ImageContent,
+  TextContent,
+  TranscriptContext,
+} from "@earendil-works/pi-ai";
 import type {
   AgentSession,
   ContextWithSystemEvent,
+  ResizedImage,
   resizeImage,
 } from "@earendil-works/pi-coding-agent";
 import { validateImageBytes } from "./image-content.ts";
 
 type Messages = ContextWithSystemEvent["messages"];
-type ImageSettings = { autoResize?: boolean; blockImages?: boolean };
+type ImageSettings = {
+  autoResize?: boolean;
+  blockImages?: boolean;
+  supportsImages?: boolean;
+};
 type Resize = typeof resizeImage;
+type Block = ImageContent | TextContent;
 
 const CURRENT_IMAGES = 2;
 const PREVIEW = {
@@ -18,30 +29,149 @@ const PREVIEW = {
   jpegQuality: 78,
 };
 
+export interface ImageProjection {
+  contextMs: number;
+  imageMs: number;
+  imageLimit: number;
+  toolImages: number;
+  historyImages: number;
+  omittedImages: number;
+}
+
 function note(text: string): TextContent {
   return { type: "text", text };
 }
 
-async function preview(
-  image: ImageContent,
-  resize: Resize,
-): Promise<(ImageContent | TextContent)[]> {
-  const bytes = Buffer.from(image.data, "base64");
-  if (image.data.length <= PREVIEW.maxBytes) {
-    // Project extensions may already have supplied a thumbnail. Don't start
-    // another Photon worker for it or change its coordinate mapping.
-    try {
-      const { width, height } = validateImageBytes(bytes, image.mimeType);
-      if (width <= PREVIEW.maxWidth && height <= PREVIEW.maxHeight)
-        return [image];
-    } catch {
-      // The upload header reader covers fewer formats than Pi.
+// Match image data URIs and recognizable raw PNG, JPEG, GIF and WebP values,
+// not arbitrary long identifiers, opaque signatures or user-authored text.
+const INLINE_IMAGE =
+  /(?:data:image\/[\w.+-]+;base64,|(?:iVBORw0KGgo|\/9j\/|R0lGOD[lh]|UklGR[\w+/]{6}XRUJQ)[\w+/]{20})[\w+/]*={0,2}/gi;
+function withoutPixels(text: string): string {
+  return text.length < 20
+    ? text
+    : text.replace(INLINE_IMAGE, "[Inline image omitted.]");
+}
+
+/** Pi's compactor sends serialized tool text in a synthetic user prompt,
+ * bypassing transformContext. Never run this over an actual user turn. */
+export function projectSummaryImages(
+  context: TranscriptContext,
+): TranscriptContext {
+  let messages: TranscriptContext["messages"] | undefined;
+  for (const [i, message] of context.messages.entries()) {
+    if (message.role !== "user") continue;
+    const source = message.content;
+    if (typeof source === "string") {
+      const content = withoutPixels(source);
+      if (content === source) continue;
+      messages ??= context.messages.slice();
+      messages[i] = { ...message, content };
+      continue;
+    }
+    let content: Block[] | undefined;
+    for (const [j, block] of source.entries()) {
+      if (block.type !== "text") continue;
+      const text = withoutPixels(block.text);
+      if (text === block.text) continue;
+      content ??= source.slice();
+      content[j] = { ...block, text };
+    }
+    if (content) {
+      messages ??= context.messages.slice();
+      messages[i] = { ...message, content };
     }
   }
-  try {
-    const small = await resize(bytes, image.mimeType, PREVIEW);
+  return messages ? { ...context, messages } : context;
+}
+
+/** A retry can see the same pixels in a fresh Pi clone. Keep at most one
+ * batch of successful previews, keyed by bytes, never by file or tool ID. */
+export function cachedPreviewResize(resize: Resize): Resize {
+  const cache = new Map<string, ResizedImage>();
+  return async (bytes, mimeType) => {
+    const key = createHash("sha256")
+      .update(mimeType)
+      .update("\0")
+      .update(bytes)
+      .digest("hex");
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const small = await resize(bytes, mimeType, PREVIEW);
     if (
       small &&
+      small.data.length <= PREVIEW.maxBytes &&
+      small.width <= PREVIEW.maxWidth &&
+      small.height <= PREVIEW.maxHeight
+    ) {
+      if (cache.size >= CURRENT_IMAGES)
+        cache.delete(cache.keys().next().value!);
+      cache.set(key, small);
+    }
+    return small;
+  };
+}
+
+// Retain ordinary extension metadata. Avoid cloning duplicate pixels buried
+// in display details; never traverse unbounded or cyclic extension objects.
+function imageMetadata(value: unknown): boolean {
+  let left = 256;
+  function visit(item: unknown, depth: number): boolean {
+    if (--left < 0 || depth > 12) return true;
+    if (typeof item === "string") {
+      INLINE_IMAGE.lastIndex = 0;
+      return INLINE_IMAGE.test(item);
+    }
+    if (!item || typeof item !== "object") return false;
+    if (ArrayBuffer.isView(item) || item instanceof ArrayBuffer) return true;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+      if (!descriptor || !("value" in descriptor)) return true;
+      if (key === "type" && descriptor.value === "image") return true;
+      if (visit(descriptor.value, depth + 1)) return true;
+    }
+    return false;
+  }
+  return visit(value, 0);
+}
+
+const UNAVAILABLE = "[Tool preview unavailable; image not inspected.]";
+async function preview(image: ImageContent, resize: Resize): Promise<Block[]> {
+  try {
+    const { data, mimeType } = image;
+    if (
+      !data ||
+      typeof data !== "string" ||
+      data.length % 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(data)
+    )
+      return [note(UNAVAILABLE)];
+    const bytes = Buffer.from(data, "base64");
+    if (data.length <= PREVIEW.maxBytes) {
+      // Project extensions may already have supplied a thumbnail. Don't start
+      // another Photon worker for it or change its coordinate mapping.
+      try {
+        const { width, height } = validateImageBytes(bytes, mimeType);
+        if (
+          width <= PREVIEW.maxWidth &&
+          height <= PREVIEW.maxHeight &&
+          (mimeType !== "image/png" ||
+            bytes.toString("ascii", bytes.length - 8, bytes.length - 4) ===
+              "IEND") &&
+          (mimeType !== "image/jpeg" ||
+            bytes.readUInt16BE(bytes.length - 2) === 0xffd9)
+        )
+          return [image];
+      } catch {
+        // The upload header reader covers fewer formats than Pi.
+      }
+    }
+    const small = await resize(bytes, mimeType, PREVIEW);
+    if (
+      small &&
+      small.width > 0 &&
+      small.height > 0 &&
+      small.data &&
       small.width <= PREVIEW.maxWidth &&
       small.height <= PREVIEW.maxHeight &&
       small.data.length <= PREVIEW.maxBytes
@@ -55,48 +185,163 @@ async function preview(
   } catch {
     // Never echo a decoder exception or silently substitute the full image.
   }
-  return [note("[Tool preview unavailable; image not inspected.]")];
+  return [note(UNAVAILABLE)];
 }
 
-/** Only the pending tool batch needs pixels. Work backwards so parallel
- * results share one budget, without consulting disk or changing the transcript. */
+function imageLimit(settings: ImageSettings) {
+  return settings.blockImages || settings.supportsImages === false
+    ? 0
+    : CURRENT_IMAGES;
+}
+
+/** Only the pending tool batch needs pixels. Pi converts extension messages
+ * to user messages, so budget those here, while provenance is still visible. */
 export async function projectToolImages(
   messages: Messages,
   settings: ImageSettings,
   resize: Resize,
   signal?: AbortSignal,
+  stats?: ImageProjection,
+  attachments?: {
+    original: Map<number, Map<string, number>>;
+    collecting: boolean;
+  },
 ): Promise<Messages> {
-  if (settings.blockImages) return messages; // Pi's converter blocks all images.
-  let remaining = CURRENT_IMAGES;
+  signal?.throwIfAborted();
+  let remaining = imageLimit(settings);
   let current = true;
   let next: Messages | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.role === "user" || message.role === "assistant")
-      current = false;
-    if (message.role !== "toolResult") continue;
-    const source = message.content;
-    if (!source.some((block) => block.type === "image")) continue;
-    const content = source.slice();
-    for (let j = source.length - 1; j >= 0; j--) {
-      const block = source[j];
-      if (block.type !== "image") continue;
-      if (!current) content[j] = note("[Earlier tool image omitted.]");
-      else if (!remaining)
-        content[j] = note(
-          "[Image over budget; inspect at most two at a time.]",
-        );
-      else {
-        remaining--;
-        if (settings.autoResize === false) continue;
-        signal?.throwIfAborted();
-        const parts = await preview(block, resize);
-        signal?.throwIfAborted();
-        content.splice(j, 1, ...parts);
+    if (message.role === "assistant") current = false;
+    if (message.role === "user") {
+      if (
+        !attachments ||
+        typeof message.content === "string" ||
+        attachments.collecting
+      ) {
+        if (attachments && Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (block.type !== "image") continue;
+            let counts = attachments.original.get(message.timestamp);
+            if (!counts) {
+              counts = new Map();
+              attachments.original.set(message.timestamp, counts);
+            }
+            counts.set(block.data, (counts.get(block.data) ?? 0) + 1);
+          }
+        }
+        current = false;
+        continue;
       }
     }
-    next ??= messages.slice();
-    next[i] = { ...message, content };
+    if (
+      message.role === "branchSummary" ||
+      message.role === "compactionSummary"
+    ) {
+      const summary = withoutPixels(message.summary);
+      if (summary !== message.summary) {
+        next ??= messages.slice();
+        next[i] = { ...message, summary };
+      }
+      continue;
+    }
+    if (message.role === "bashExecution") {
+      const output = withoutPixels(message.output);
+      if (output !== message.output) {
+        next ??= messages.slice();
+        next[i] = { ...message, output };
+      }
+      continue;
+    }
+    if (
+      message.role !== "toolResult" &&
+      message.role !== "custom" &&
+      message.role !== "user"
+    )
+      continue;
+    let projected = message;
+    if (
+      message.role !== "user" &&
+      ("structuredContent" in message ||
+        (message.details !== undefined && imageMetadata(message.details)) ||
+        (message.role === "toolResult" &&
+          message.nestedCalls &&
+          imageMetadata(message.nestedCalls)))
+    ) {
+      projected = { ...message };
+      delete projected.details;
+      if ("structuredContent" in projected) delete projected.structuredContent;
+      if (projected.role === "toolResult") delete projected.nestedCalls;
+    }
+    const source = message.content;
+    if (typeof source === "string") {
+      const text = withoutPixels(source);
+      if (text !== source && projected.role === "custom")
+        projected = { ...projected, content: text };
+    } else {
+      let content: Block[] | undefined;
+      for (let j = source.length - 1; j >= 0; j--) {
+        const block = source[j];
+        if (block.type === "text") {
+          if (message.role === "user") continue;
+          const text = withoutPixels(block.text);
+          if (text !== block.text) {
+            content ??= source.slice();
+            content[j] = { ...block, text };
+          }
+          continue;
+        }
+        if (block.type !== "image") continue;
+        if (message.role === "user" && attachments) {
+          // SDK extensions may manufacture user-role images. Exempt only the
+          // multiplicity already supplied by Pi before the clone.
+          const counts = attachments.original.get(message.timestamp);
+          const count = counts?.get(block.data);
+          if (counts && count) {
+            counts.set(block.data, count - 1);
+            continue;
+          }
+        }
+        if (!current || !remaining) {
+          if (stats) {
+            if (!current) stats.historyImages++;
+            else stats.omittedImages++;
+          }
+          content ??= source.slice();
+          content[j] = note(
+            !current
+              ? "[Earlier tool image omitted.]"
+              : settings.blockImages
+                ? "Image reading is disabled."
+                : settings.supportsImages === false
+                  ? "[Model cannot inspect images.]"
+                  : "[Image over budget; inspect at most two at a time.]",
+          );
+          continue;
+        }
+        remaining--;
+        if (settings.autoResize === false) {
+          if (stats && !attachments?.collecting) stats.toolImages++;
+          continue;
+        }
+        const parts = await preview(block, resize);
+        signal?.throwIfAborted();
+        if (stats) {
+          if (parts.at(-1)?.type === "image") stats.toolImages++;
+          else stats.omittedImages++;
+        }
+        if (parts[0] === block) continue;
+        content ??= source.slice();
+        content.splice(j, 1, ...parts);
+      }
+      if (content) projected = { ...projected, content };
+    }
+    if (message.role === "user") current = false;
+    if (projected !== message) {
+      next ??= messages.slice();
+      next[i] = projected;
+    }
   }
   return next ?? messages;
 }
@@ -108,20 +353,52 @@ export function bindWorkerImageBudget(
   agent: Pick<AgentSession["agent"], "transformContext">,
   settings: ImageSettings,
   resize: Resize,
+  observe?: (stats: ImageProjection) => void,
 ): void {
   const previous = agent.transformContext;
-  if (settings.blockImages) return;
+  const resizePreview = cachedPreviewResize(resize);
+  const preClone = { ...settings, autoResize: false };
   agent.transformContext = async (messages, signal) => {
+    const started = performance.now();
+    const stats = {
+      contextMs: 0,
+      imageMs: 0,
+      imageLimit: imageLimit(settings),
+      toolImages: 0,
+      historyImages: 0,
+      omittedImages: 0,
+    };
+    const attachments = previous
+      ? { original: new Map<number, Map<string, number>>(), collecting: true }
+      : undefined;
     let input = messages;
-    if (previous) {
+    let hookMs = 0;
+    if (previous && attachments) {
       const current = await projectToolImages(
         messages,
-        { autoResize: false },
+        preClone,
         resize,
         signal,
+        stats,
+        attachments,
       );
+      attachments.collecting = false;
+      const beforeHooks = performance.now();
       input = await previous(current, signal);
+      hookMs = performance.now() - beforeHooks;
     }
-    return projectToolImages(input, settings, resize, signal);
+    const result = await projectToolImages(
+      input,
+      settings,
+      resizePreview,
+      signal,
+      stats,
+      attachments,
+    );
+    const elapsed = performance.now() - started;
+    stats.contextMs = Math.round(elapsed);
+    stats.imageMs = Math.round(elapsed - hookMs);
+    observe?.(stats);
+    return result;
   };
 }

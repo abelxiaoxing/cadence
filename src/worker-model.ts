@@ -1,4 +1,9 @@
-import type { SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { Message } from "@earendil-works/pi-ai";
+import type {
+  estimateTokens,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import type { ImageProjection } from "./tool-image-budget.ts";
 import { GenerationWindow } from "./worker-generation.ts";
 import {
   bool,
@@ -9,6 +14,7 @@ import {
   integer,
   list,
   type ModelActivity,
+  type ModelMetrics,
   type ModelRetry,
   oneOf,
   text,
@@ -328,6 +334,114 @@ export function describeWorkerRuntime(runtime: WorkerRuntime): string {
   return `Pi runtime: project settings ${runtime.projectTrusted ? "trusted" : "not loaded"}; tools ${tools.edit.join(", ") || "none"}; readonly ${tools.readonly.join(", ") || "none"}; auto-compaction ${s.compaction.enabled ? "on" : "off"} (reserve ${s.compaction.reserveTokens}, keep ${s.compaction.keepRecentTokens}); request retries ${s.retry.enabled ? s.retry.maxRetries : "off"}; HTTP idle ${s.httpIdleTimeoutMs === 0 ? "disabled" : `${s.httpIdleTimeoutMs}ms`}; shell ${s.shellPath || s.shellCommandPrefix ? "configured" : "default"}. Provider retries and cache warming are off.`;
 }
 
+/** The actual normalized transcript at stream entry, not session history or
+ * the provider-specific payload. No JSON copy or retained message references. */
+function measureContext(
+  messages: readonly Message[],
+  metrics: ModelMetrics,
+  estimate?: typeof estimateTokens,
+) {
+  let toolCalls = 0,
+    toolTextBytes = 0,
+    toolImages = 0,
+    imageBytes = 0,
+    tokens = 0;
+  let toolMs: number | undefined;
+  for (const message of messages) {
+    if (estimate) tokens += estimate(message);
+    if (message.role === "assistant") {
+      for (const block of message.content)
+        if (block.type === "toolCall") toolCalls++;
+    } else if (message.role === "toolResult" || message.role === "user") {
+      const tool = message.role === "toolResult";
+      if (
+        tool &&
+        typeof message.durationMs === "number" &&
+        Number.isFinite(message.durationMs) &&
+        message.durationMs >= 0
+      )
+        toolMs = (toolMs ?? 0) + message.durationMs;
+      if (typeof message.content === "string") continue;
+      for (const block of message.content) {
+        if (block.type === "image") {
+          imageBytes += block.data.length; // ASCII base64, not decoded bytes.
+          if (tool) toolImages++;
+        } else if (tool) toolTextBytes += Buffer.byteLength(block.text);
+      }
+    }
+  }
+  metrics.messages = messages.length;
+  metrics.toolCalls = toolCalls;
+  metrics.toolTextBytes = toolTextBytes;
+  if (toolMs !== undefined && Number.isSafeInteger(Math.round(toolMs)))
+    metrics.toolMs = Math.round(toolMs);
+  metrics.imageBytes = imageBytes;
+  // The projection also knows about custom images Pi turned into user blocks.
+  metrics.toolImages ??= toolImages;
+  if (estimate && Number.isSafeInteger(tokens) && tokens >= 0)
+    metrics.estimatedTokens = tokens;
+}
+
+function finishMetrics(metrics: ModelMetrics, message: unknown) {
+  const stop = own(message, "stopReason");
+  if (stop === "aborted" || stop === "length") metrics.failure = stop;
+  if (stop === "error") {
+    const status = metrics.httpStatus;
+    const reason = own(message, "errorMessage");
+    const text = typeof reason === "string" ? reason.slice(0, 512) : "";
+    if (status === 401 || status === 403) metrics.failure = "auth";
+    else if (status === 429) metrics.failure = "rate-limit";
+    else if (
+      /context_length_exceeded|maximum context length|context (?:window|length) exceeded|prompt is too long/i.test(
+        text,
+      )
+    )
+      metrics.failure = "context";
+    else if (
+      status === 408 ||
+      status === 504 ||
+      /\b(?:timeout|timed out|ETIMEDOUT)\b/i.test(text)
+    )
+      metrics.failure = "timeout";
+    else if (status && status >= 500) metrics.failure = "server";
+    else if (status && status >= 400) metrics.failure = "request";
+    else metrics.failure = "error";
+  }
+  const usage = own(message, "usage");
+  if (!usage || typeof usage !== "object") return;
+  const cost = own(usage, "cost");
+  if (
+    cost &&
+    typeof cost === "object" &&
+    own(cost, "totalFromProvider") === true
+  ) {
+    const total = own(cost, "total");
+    if (
+      typeof total === "number" &&
+      Number.isFinite(total) &&
+      total >= 0 &&
+      total <= 1_000_000_000
+    )
+      metrics.billedUsd = total;
+  }
+  // Pi also constructs an all-zero usage for providers that sent none.
+  const keys = ["input", "output", "cacheRead", "cacheWrite"] as const;
+  if (
+    !keys.some((key) => {
+      const value = own(usage, key);
+      return (
+        typeof value === "number" && Number.isSafeInteger(value) && value > 0
+      );
+    })
+  )
+    return;
+  for (const key of keys) {
+    const value = own(usage, key);
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+      metrics[key] = value;
+  }
+}
+
 /** Observation only: AgentSession owns classification, backoff and continuation.
  * Session listeners are synchronous. CaptureEmitter reserves/enqueues before
  * returning its promise; every rejection is handled without leaking SDK text. */
@@ -341,6 +455,13 @@ export class WorkerModelState {
   private readonly emit: (event: CaptureEvent) => unknown;
   private readonly fail: () => void;
   private readonly describe: (providerText: unknown) => string;
+  private readonly estimate?: typeof estimateTokens;
+  projection?: ImageProjection;
+  private turnStarted = 0;
+  private streamStarted = 0;
+  private compactions = 0;
+  private beforeTokens?: number;
+  private afterTokens?: number;
 
   /** `describe` turns provider text into what may leave the worker (redacted,
    * bounded), or "" for nothing; without it no provider text is kept. */
@@ -348,10 +469,12 @@ export class WorkerModelState {
     emit: (event: CaptureEvent) => unknown,
     fail: () => void,
     describe: (providerText: unknown) => string = () => "",
+    estimate?: typeof estimateTokens,
   ) {
     this.emit = emit;
     this.fail = fail;
     this.describe = describe;
+    this.estimate = estimate;
   }
   recovery?: EngineerRecovery;
   private turn = false;
@@ -363,11 +486,20 @@ export class WorkerModelState {
 
   /** The core opens one normal model request per turn. Summaries just await
    * result(); never give them a detector or inherit a previous request. */
-  startActivity(): (() => void) | undefined {
+  startActivity(messages?: readonly Message[], contextWindow?: number) {
     if (!this.turn) return;
     this.turn = false;
     this.lastPhase = undefined;
+    this.streamStarted = performance.now();
+    const metrics: ModelMetrics = {
+      ...this.projection,
+      prepareMs: Math.round(this.streamStarted - this.turnStarted),
+      retry: this.retryAttempts,
+      compactions: this.compactions,
+    };
+    this.projection = undefined;
     const request: ModelActivity = {
+      metrics,
       sequence: ++this.sequence,
       phase: "waiting",
       startedAt: Date.now(),
@@ -378,15 +510,53 @@ export class WorkerModelState {
       toolInputBytes: 0,
       repetition: null,
     };
+    if (
+      contextWindow &&
+      Number.isSafeInteger(contextWindow) &&
+      contextWindow > 0
+    )
+      metrics.contextWindow = contextWindow;
+    if (messages) {
+      try {
+        measureContext(messages, metrics, this.estimate);
+      } catch {
+        // An unmeasurable extension message must not block or retry a request.
+      }
+    }
+    if (this.beforeTokens !== undefined)
+      metrics.beforeTokens = this.beforeTokens;
+    if (this.afterTokens !== undefined) metrics.afterTokens = this.afterTokens;
     this.activity = request;
     this.snapshot(request);
-    return () => {
+    const event = () => {
       if (this.activity !== request) return;
       request.providerEvents++;
       request.lastEventAt = Date.now();
+      if (request.providerEvents === 1)
+        metrics.firstEventMs = Math.round(
+          performance.now() - this.streamStarted,
+        );
       // The first parsed event may also be the last, with no Agent delta.
       this.snapshot(request, request.providerEvents === 1);
     };
+    return Object.assign(event, {
+      payload: () => {
+        if (this.activity !== request || metrics.payloadMs !== undefined)
+          return;
+        metrics.payloadMs = Math.round(performance.now() - this.streamStarted);
+        this.snapshot(request, true);
+      },
+      response: (status: number | "UNKNOWN") => {
+        if (
+          this.activity !== request ||
+          status === "UNKNOWN" ||
+          metrics.httpStatus === status
+        )
+          return;
+        metrics.httpStatus = status;
+        this.snapshot(request, true);
+      },
+    });
   }
 
   /** Throttle only unchanged phases. Transitions, the first provider event
@@ -407,6 +577,7 @@ export class WorkerModelState {
           kind: "model-activity",
           request: {
             ...request,
+            metrics: { ...request.metrics },
             repetition: request.repetition && { ...request.repetition },
           },
         }),
@@ -418,7 +589,11 @@ export class WorkerModelState {
 
   observe(event: unknown): void {
     const type = own(event, "type");
-    if (type === "turn_start") this.turn = true;
+    if (type === "turn_start") {
+      this.turn = true;
+      this.turnStarted = performance.now();
+      this.projection = undefined;
+    }
     const boundary = type === "turn_end" || type === "agent_end";
     if (boundary) this.turn = false;
     const request = this.activity;
@@ -430,6 +605,12 @@ export class WorkerModelState {
     ) {
       // Retire the observer once, even when the assistant end was missing.
       // This is not evidence of a successful response or process closure.
+      if (!boundary && request.metrics) {
+        request.metrics.responseMs = Math.round(
+          performance.now() - this.streamStarted,
+        );
+        finishMetrics(request.metrics, own(event, "message"));
+      }
       this.activity = undefined;
       this.window?.reset(request);
       this.window = undefined;
@@ -457,6 +638,14 @@ export class WorkerModelState {
       return;
     request.lastDeltaAt = Date.now();
     request.phase = kind === "text_delta" ? "text" : "tool-input";
+    if (
+      request.phase === "text" &&
+      request.metrics &&
+      request.metrics.firstTextMs === undefined
+    )
+      request.metrics.firstTextMs = Math.round(
+        performance.now() - this.streamStarted,
+      );
     this.window ??= new GenerationWindow();
     this.window.append(request, request.phase, index, delta);
     if (this.recovery && this.window.sustained(request))
@@ -480,7 +669,31 @@ export class WorkerModelState {
     try {
       const type = own(event, "type");
       let pending: Promise<unknown> | undefined;
-      if (type === "auto_retry_start") {
+      if (
+        type === "compaction_end" &&
+        own(event, "aborted") === false &&
+        (own(event, "reason") === "threshold" ||
+          own(event, "reason") === "overflow")
+      ) {
+        const result = own(event, "result");
+        if (result && typeof result === "object") {
+          this.compactions++;
+          const before = own(result, "tokensBefore");
+          this.beforeTokens =
+            typeof before === "number" &&
+            Number.isSafeInteger(before) &&
+            before >= 0
+              ? before
+              : undefined;
+          const after = own(result, "estimatedTokensAfter");
+          this.afterTokens =
+            typeof after === "number" &&
+            Number.isSafeInteger(after) &&
+            after >= 0
+              ? after
+              : undefined;
+        }
+      } else if (type === "auto_retry_start") {
         this.reason = this.describe(own(event, "errorMessage"));
         const progress = decodeModelRetry({
           phase: "waiting",

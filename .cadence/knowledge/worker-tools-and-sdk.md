@@ -17,9 +17,8 @@ Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#creat
 
 ### Bound tool pixels per request
 
-Workers omit stale tool images before Pi clones context and budget again after hooks.
-Native mode projects only while engaged.
-Preserve transcript, IDs, user attachments and Pi blocking.
+Workers budget tool/custom pixels before Pi's clone and after hooks; native can only project after the clone while engaged.
+Preserve IDs, user content and nested inputs.
 
 Anchors: `src/tool-image-budget.ts#projectToolImages`, `test/tool-image-budget.test.ts`
 
@@ -67,13 +66,12 @@ Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, 
 
 ### Observe a normal model request, not an Agent deadline
 
-`turn_start` and Pi's session routing ID associate the next stream with a normal turn.
-Only that request counts parsed provider events; only core `message_update` feeds public text and tool arguments into a bounded UTF-8 suffix window.
-Thinking contributes phase and timing only.
-Publish phase transitions immediately; retire the observer once at assistant end or the enclosing turn/run end, without inferring success.
-Summary calls that just await `result()` do not own the window.
-A first hit proves no fault: compare each subsequent byte with the same period until mismatch or block end.
-Pi owns network defaults and response retries; HTTP status or a retry-end event cannot establish tool or task success.
+`turn_start` and session routing bind one normal stream, not summaries.
+Measure the projected transcript once, before provider formatting; time payload, parsed event and text separately, never claiming prefill.
+Publish bounded numeric snapshots, not content; require `totalFromProvider` for billing.
+Only `message_update` text and tool arguments enter the UTF-8 suffix window; thinking contributes phase and timing only.
+Confirm the period bytewise until mismatch or block end.
+Retire at assistant or enclosing turn/run end; neither HTTP nor retry status proves success.
 
 Anchors: `src/sdk-worker-entry.ts`, `src/worker-model.ts#WorkerModelState`, `src/worker-generation.ts#GenerationWindow`, `test/worker-model.test.mjs`, `test/worker-transports.test.mjs`
 

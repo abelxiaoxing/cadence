@@ -124,7 +124,7 @@ import {
   type Reply,
 } from "./service-contract.ts";
 import { CADENCE_MODE_ENTRY } from "./session-entries.ts";
-import { projectToolImages } from "./tool-image-budget.ts";
+import { cachedPreviewResize, projectToolImages } from "./tool-image-budget.ts";
 import { effectiveWorkspace, resolveWorkspace } from "./workspace.ts";
 
 export { CADENCE_MODE_ENTRY };
@@ -1712,6 +1712,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       })
       .catch(() => {});
   };
+  let resizePreview: typeof resizeImage | undefined;
   pi.on("session_start", (event, ctx) => {
     void leave().catch(() => {});
     unsubscribe?.();
@@ -1735,6 +1736,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       });
   });
   pi.on("session_shutdown", async (event, ctx) => {
+    resizePreview = undefined;
     try {
       if (event.reason !== "reload") releaseFile(ctx.sessionManager);
       unsubscribe?.();
@@ -1977,10 +1979,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.on("context_with_system", async (event, ctx) => {
     if (!engaged(ctx)) return;
+    resizePreview ??= cachedPreviewResize(resizeImage);
     const messages = await projectToolImages(
       event.messages,
-      pi.getSettings().images ?? {},
-      resizeImage,
+      {
+        ...pi.getSettings().images,
+        supportsImages: ctx.model?.input?.includes("image"),
+      },
+      resizePreview,
+      ctx.signal,
     );
     if (messages !== event.messages) return { messages };
   });

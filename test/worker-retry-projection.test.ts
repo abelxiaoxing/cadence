@@ -144,6 +144,12 @@ it("the last model request is bounded metadata, never a payload or execution res
     ).toThrow();
   for (const bad of [
     { payload: "secret" },
+    { metrics: { headers: { authorization: "secret" } } },
+    { metrics: { imageBytes: "base64" } },
+    { metrics: { firstEventMs: -1 } },
+    { metrics: { billedUsd: Infinity } },
+    { metrics: { httpStatus: 600 } },
+    { metrics: { failure: "secret" } },
     { phase: "success" },
     { textBytes: -1 },
     { repetition: { ...request.repetition, periodBytes: 0 } },
@@ -158,6 +164,17 @@ it("the last model request is bounded metadata, never a payload or execution res
   const recorder = new WorkflowTranscript(value, () => []);
   expect(recorder.accept(frame(event))).toBe(true);
   expect(decodeChatTurn(value).request).toEqual(request);
+  const ended = {
+    ...request,
+    phase: "ended" as const,
+    metrics: { imageBytes: 123, firstTextMs: 1234, billedUsd: 0.00004 },
+  };
+  const seen = frame({ kind: "model-activity", request: ended });
+  live.accept(seen);
+  live.accept(frame({ kind: "worker-failure", code: "capture" }));
+  expect(live.request).toEqual(ended);
+  expect(recorder.accept(seen)).toBe(true);
+  expect(decodeChatTurn(value).request).toEqual(ended);
   expect(value.status).toBe("running");
   expect(value.items).toEqual([]);
 });

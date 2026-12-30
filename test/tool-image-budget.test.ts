@@ -5,7 +5,10 @@ import {
   type ImageContent,
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
-import type { resizeImage } from "@earendil-works/pi-coding-agent";
+import {
+  convertToLlm,
+  type resizeImage,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import {
   bindWorkerImageBudget,
@@ -105,9 +108,13 @@ it("shares two slots across tools, preserves text and failures, and respects Pi 
   });
   expect(sent[1]).toEqual(last);
   expect(images(batch)).toHaveLength(3);
-  expect(await projectToolImages(batch, { blockImages: true }, resize)).toBe(
-    batch,
-  );
+  const blocked = await projectToolImages(batch, { blockImages: true }, resize);
+  expect(images(blocked)).toEqual([]);
+  expect(blocked[1]).toMatchObject({
+    toolCallId: "new",
+    content: [note, { type: "text" }, { type: "text" }],
+  });
+  expect(images(batch)).toHaveLength(3);
   const raw = { ...pixel, data: "A".repeat(300000) };
   const kept = await projectToolImages(
     [result("a", raw, raw, raw)],
@@ -140,8 +147,8 @@ it("decodes only selected images after the preceding transform, never echoing fa
   const prior = vi.fn(async () => history);
   const agent: Pick<Agent, "transformContext"> = { transformContext: prior };
   bindWorkerImageBudget(agent, {}, resize);
-  const sent = await agent.transformContext!([], control.signal);
-  expect(prior).toHaveBeenCalledWith([], control.signal);
+  const sent = await agent.transformContext!([history[1]], control.signal);
+  expect(prior).toHaveBeenCalledWith([history[1]], control.signal);
   expect(sent[1]).toBe(history[1]);
   expect(images(sent)).toEqual([pixel]);
   expect(resize).toHaveBeenCalledTimes(2);
@@ -157,6 +164,34 @@ it("decodes only selected images after the preceding transform, never echoing fa
   expect(images(history)).toHaveLength(4);
 });
 
+it("reuses only the most recent pair of successful previews by content, not path or call ID", async () => {
+  const resize = vi.fn<typeof resizeImage>(async () => ({
+    ...pixel,
+    width: 1,
+    height: 1,
+    originalWidth: 2048,
+    originalHeight: 2048,
+    wasResized: true,
+  }));
+  const agent: Pick<Agent, "transformContext"> = {
+    transformContext: async (input) => structuredClone(input),
+  };
+  bindWorkerImageBudget(agent, {}, resize);
+  for (const [data, count] of [
+    ["A", 1],
+    ["A", 1],
+    ["B", 2],
+    ["C", 3],
+    ["A", 4],
+  ] as const) {
+    const projected = await agent.transformContext!([
+      result("same", { ...pixel, data: data.repeat(300000) }),
+    ]);
+    expect(images(projected)).toEqual([pixel]);
+    expect(resize).toHaveBeenCalledTimes(count);
+  }
+});
+
 it("joins resizing before propagating cancellation without starting the next preview", async () => {
   const control = new AbortController();
   const resize = vi.fn<typeof resizeImage>(async () => {
@@ -166,6 +201,139 @@ it("joins resizing before propagating cancellation without starting the next pre
   const large = { ...pixel, data: "A".repeat(300000) };
   await expect(
     projectToolImages([result("a", large, large)], {}, resize, control.signal),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(resize).toHaveBeenCalledTimes(1);
+});
+
+it("budgets injected pixels after hooks while preserving Pi attachments and omitting side channels before clone", async () => {
+  const raw = {
+    ...result("stale", pixel),
+    details: { preview: { ...pixel } },
+    structuredContent: { bytes: pixel.data },
+  };
+  raw.content.push({
+    type: "text",
+    text: `crop.png data:image/png;base64,${pixel.data} right edge clipped`,
+  });
+  const messages: AgentMessage[] = [
+    raw,
+    {
+      role: "custom",
+      customType: "evidence",
+      display: true,
+      content: [pixel],
+      timestamp: 0,
+    },
+    {
+      role: "compactionSummary",
+      summary: `retained: ${pixel.data}`,
+      tokensBefore: 12,
+      timestamp: 0,
+    },
+    {
+      role: "branchSummary",
+      summary: `retained: ${pixel.data}`,
+      fromId: null,
+      timestamp: 0,
+    },
+    {
+      role: "bashExecution",
+      command: "inspect",
+      output: pixel.data,
+      exitCode: 0,
+      timestamp: 0,
+      cancelled: false,
+      truncated: false,
+    },
+    { role: "user", content: [pixel, pixel, pixel], timestamp: 1 },
+    result("one", pixel),
+    result("two", pixel, pixel),
+  ];
+  const observe = vi.fn();
+  const agent: Pick<Agent, "transformContext"> = {
+    async transformContext(input) {
+      expect(JSON.stringify(input.slice(0, 5))).not.toContain(pixel.data);
+      expect(images(input)).toHaveLength(2);
+      const clone = structuredClone(input);
+      clone.push({
+        role: "custom",
+        customType: "extension",
+        content: [note, pixel, pixel, pixel],
+        display: false,
+        timestamp: 2,
+      });
+      return clone;
+    },
+  };
+  bindWorkerImageBudget(agent, {}, vi.fn(), observe);
+  const sent = convertToLlm(await agent.transformContext!(messages));
+  expect(JSON.stringify(sent).split(pixel.data)).toHaveLength(6);
+  expect(sent[5]).toMatchObject({
+    role: "user",
+    content: [pixel, pixel, pixel],
+  });
+  expect(sent[6]).toMatchObject({ toolCallId: "one" });
+  expect(sent[7]).toMatchObject({ toolCallId: "two" });
+  expect(sent.at(-1)).toMatchObject({
+    role: "user",
+    content: [note, { type: "text" }, pixel, pixel],
+  });
+  expect(JSON.stringify(sent)).toContain(
+    "crop.png [Inline image omitted.] right edge clipped",
+  );
+  expect(observe).toHaveBeenCalledWith(
+    expect.objectContaining({
+      imageLimit: 2,
+      historyImages: 2,
+      omittedImages: 4,
+      toolImages: 2,
+    }),
+  );
+  expect(raw.details.preview).toEqual(pixel);
+  expect(raw.structuredContent.bytes).toBe(pixel.data);
+  expect(images(messages)).toHaveLength(4);
+});
+
+it("protects original attachments from copies added by an extension as user-role messages", async () => {
+  const agent: Pick<Agent, "transformContext"> = {
+    async transformContext(input) {
+      return [
+        ...structuredClone(input),
+        { role: "user", content: [pixel, pixel, pixel], timestamp: 200 },
+      ];
+    },
+  };
+  bindWorkerImageBudget(agent, {}, vi.fn());
+  const sent = await agent.transformContext!([
+    { role: "user", content: [pixel, pixel, pixel], timestamp: 1 },
+  ]);
+  expect(sent[0]).toMatchObject({ content: [pixel, pixel, pixel] });
+  expect(sent[1]).toMatchObject({ content: [{ type: "text" }, pixel, pixel] });
+});
+
+it("never sends damaged or unsupported previews or starts a decoder after cancellation", async () => {
+  const resize = vi.fn<typeof resizeImage>().mockResolvedValue(null);
+  const broken = result(
+    "bad",
+    { ...pixel, data: pixel.data.slice(0, 48) },
+    { ...pixel, data: `${pixel.data}??` },
+  );
+  const projected = await projectToolImages([broken], {}, resize);
+  expect(images(projected)).toEqual([]);
+  expect(JSON.stringify(projected)).not.toContain(pixel.data.slice(0, 16));
+  expect(resize).toHaveBeenCalledTimes(1);
+  const agent: Pick<Agent, "transformContext"> = {
+    transformContext: async (messages) => {
+      expect(images(messages)).toHaveLength(0);
+      return [...messages, result("hook", pixel)];
+    },
+  };
+  bindWorkerImageBudget(agent, { supportsImages: false }, resize);
+  const sent = await agent.transformContext!([result("a", pixel)]);
+  expect(images(sent)).toEqual([]);
+  expect(JSON.stringify(sent)).toContain("cannot inspect");
+  await expect(
+    projectToolImages([broken], {}, resize, AbortSignal.abort()),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(resize).toHaveBeenCalledTimes(1);
 });

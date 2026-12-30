@@ -20,7 +20,7 @@ Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplySta
 
 ### Inline workflow telemetry, Epic panels and subagent views
 
-`WorkflowLine` expands live/`paused` (`workflowLive`) and latest runs with `--deck-fill`, peek and `RunTimeline`; `WorkflowRecord` shows diagnostics, subagents open `WorkflowAgentView`.
+`WorkflowLine` expands live/paused and latest runs; `ChatTurnView` shows optional request diagnostics for replies and `WorkflowAgentView`, without fetching.
 `EpicWavePanel` (`workflow-rollback`) and `CircuitBreakerPanel` (`workflow-resume`) omit `run.epoch` and gate on `canRecoverWorkflow` (decoupled from `canCancelWorkflow` epoch) for post-restart recovery.
 
 Anchors: `web/src/components/workspace/workflow/WorkflowLine.tsx#WorkflowLine`, `web/src/components/workspace/workflow/EpicWavePanel.tsx#EpicWavePanel`, `web/src/components/workspace/workflow/CircuitBreakerPanel.tsx#CircuitBreakerPanel`, `web/src/app/use-app-rosters.ts#canRecoverWorkflow`, `test/web/workflow.test.tsx`

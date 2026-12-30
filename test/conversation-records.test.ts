@@ -425,6 +425,42 @@ function goLive(
   f.active.set(commandId, live);
   return live;
 }
+it("matches ephemeral diagnostics to their exact settled Pi entry without writing or reviving them", () => {
+  const f = fixture();
+  const saved = writeSession(f, [
+    { role: "user", content: "inspect" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      stopReason: "stop",
+    },
+  ]);
+  const command = f.command(saved.id, "completed", saved.entries[0]);
+  const request = {
+    sequence: 2,
+    phase: "ended" as const,
+    startedAt: 1,
+    lastEventAt: 4,
+    lastDeltaAt: 5,
+    providerEvents: 2,
+    textBytes: 4,
+    toolInputBytes: 0,
+    repetition: null,
+    metrics: { responseMs: 8, input: 50 },
+  };
+  const [user, leaf] = saved.entries;
+  f.records.rememberRequest(command, leaf, request);
+  expect(f.records.built(saved.id, leaf, 0).turn.request).toBeUndefined();
+  f.records.rememberRequest(command, user, request);
+  expect(
+    decodeWorkbenchResult(f.records.turnSteps(saved.id, leaf, 0, null)),
+  ).toMatchObject({ turn: { request } });
+  expect(f.reconnect().built(saved.id, leaf, 0).turn.request).toBeUndefined();
+  for (let n = 0; n < 64; n++)
+    f.records.rememberRequest(randomUUID(), user, request);
+  expect(f.records.built(saved.id, leaf, 0).turn.request).toBeUndefined();
+});
+
 it("live tool activity reapplies current secrets on every read without changing capture or retained files", () => {
   const f = fixture(),
     saved = writeSession(f, [

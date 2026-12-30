@@ -101,6 +101,77 @@ it("shows observed generation, not a failure or retry, only while running", () =
   expect(render("en")).not.toContain("Repeating output");
 });
 
+it("keeps per-request diagnostics folded, distinct from session totals and absent for old snapshots", () => {
+  const value = fixture();
+  delete value.retry;
+  value.request = {
+    sequence: 7,
+    phase: "waiting",
+    startedAt: 100,
+    lastEventAt: null,
+    lastDeltaAt: null,
+    providerEvents: 0,
+    textBytes: 0,
+    toolInputBytes: 0,
+    repetition: null,
+  };
+  const render = (locale: "en" | "zh") =>
+    renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <ChatTurnView turn={recordedTurn(value)} />
+      </LocaleProvider>,
+    );
+  expect(render("en")).not.toContain("Request diagnostics");
+  value.request.metrics = {
+    messages: 12,
+    contextWindow: 2000,
+    estimatedTokens: 1100,
+    toolCalls: 2,
+    toolTextBytes: 512,
+    toolImages: 1,
+    imageLimit: 2,
+    imageBytes: 9400,
+    historyImages: 42,
+    omittedImages: 3,
+    contextMs: 20,
+    imageMs: 12,
+    firstEventMs: 100,
+    retry: 1,
+    compactions: 1,
+    beforeTokens: 1800,
+    afterTokens: 800,
+  };
+  const waiting = render("en");
+  expect(waiting).toContain(
+    '<details class="request-diagnostics msg-context"><summary>Request diagnostics · #7</summary>',
+  );
+  expect(waiting).toContain("Estimated input / window");
+  expect(waiting).toContain("1100 / 2000 · 55%");
+  expect(waiting).toContain("first provider event 100ms · first text —");
+  expect(waiting).toContain("1 / 2 · 42 historical, 3 current omitted");
+  expect(waiting).not.toContain("Provider bill");
+  expect(waiting).not.toContain("Cache hit");
+  expect(render("zh")).toContain("最近一次：1800 → 800");
+  value.request.phase = "ended";
+  value.status = "completed";
+  Object.assign(value.request.metrics, {
+    httpStatus: 200,
+    firstTextMs: 280,
+    responseMs: 1500,
+    input: 200,
+    cacheRead: 700,
+    cacheWrite: 100,
+    output: 100,
+    billedUsd: 0.0012,
+  });
+  const completed = render("en");
+  expect(completed).toContain("1000 / 2000 · 50% · Pi estimate: 1100");
+  expect(completed).toContain("Cache hit 70.0%");
+  expect(completed).toContain("USD 0.0012");
+  expect(completed).toContain("1.5s · HTTP 200 · Retries: 1");
+  expect(render("zh")).toContain("首段文字 280ms");
+});
+
 it("partial failed replies are labeled as their own message, never concatenated into the final answer", () => {
   const value = fixture();
   value.status = "completed";

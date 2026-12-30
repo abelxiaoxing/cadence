@@ -41,6 +41,7 @@ import {
   toolState,
   turnParts,
 } from "./ChatSteps";
+import { RequestDiagnostics } from "./chat/RequestDiagnostics";
 import { TurnRequestedFiles } from "./chat/TurnRequestedFiles";
 import {
   CopyMessageAction,
@@ -174,7 +175,11 @@ export const ChatTurnView = memo(function ChatTurnView({
       {clock(header.at, locale)}
     </time>
   );
-  const replied = replies.length > 0 || live || omitted.length > 0;
+  const replied =
+    replies.length > 0 ||
+    live ||
+    omitted.length > 0 ||
+    !!header.request?.metrics;
   // Remember steps, not a group's changing bounds. A newly settled call can
   // join two groups without closing a detail or reparenting its focused row.
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
@@ -664,6 +669,12 @@ export const ChatTurnView = memo(function ChatTurnView({
                 ? `${execution.model.provider}/${execution.model.model} · ${execution.model.thinking}`
                 : t("No model")}
             </p>
+          )}
+          {header.request?.metrics && (
+            <RequestDiagnostics
+              request={header.request}
+              live={header.status === "running"}
+            />
           )}
           <div className="msg-body" ref={replyBody}>
             {timeline}

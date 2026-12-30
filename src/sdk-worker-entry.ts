@@ -31,7 +31,10 @@ import {
   createConversationAutoTitle,
   extractTitleMessageContent,
 } from "./session-title.ts";
-import { bindWorkerImageBudget } from "./tool-image-budget.ts";
+import {
+  bindWorkerImageBudget,
+  projectSummaryImages,
+} from "./tool-image-budget.ts";
 import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
 import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
@@ -825,8 +828,14 @@ try {
   if (!conversation || coordinator)
     bindWorkerImageBudget(
       activeSession.agent,
-      workerRuntime.settings.images,
+      {
+        ...workerRuntime.settings.images,
+        supportsImages: model.input?.includes("image"),
+      },
       sdk.codingAgent.resizeImage,
+      (stats) => {
+        if (modelState) modelState.projection = stats;
+      },
     );
   const activeTools = activeSession.getActiveToolNames();
   if (
@@ -877,6 +886,7 @@ try {
     (event) => activeEmitter.emit(event),
     captureFailure,
     providerWords,
+    sdk.codingAgent.estimateTokens,
   );
   activeModelState.recovery = recovery;
   modelState = activeModelState;
@@ -945,7 +955,7 @@ try {
     const { onPayload, onResponse, onProviderStreamEvent } = snapshot;
     const observe =
       snapshot.sessionId === current.sessionId
-        ? state.startActivity()
+        ? state.startActivity(context.messages, selected.contextWindow)
         : undefined;
     snapshot.onProviderStreamEvent = function (this: unknown, ...args) {
       observe?.();
@@ -956,6 +966,7 @@ try {
     snapshot.onPayload = function (this: unknown, ...args) {
       // Preparation is not proof of sending, an HTTP response or inference.
       state.requestPrepared = true;
+      observe?.payload();
       return onPayload == null
         ? undefined
         : Reflect.apply(onPayload, this, args);
@@ -976,10 +987,13 @@ try {
       } catch {
         // Do not inspect/coerce the response or exception.
       }
+      observe?.response(state.actualResponseStatus);
       return onResponse == null
         ? undefined
         : Reflect.apply(onResponse, this, args);
     };
+    if (current.isCompacting && (!conversation || coordinator))
+      return stream(selected, projectSummaryImages(context), snapshot);
     if (observe && state.recovery && snapshot.signal && !current.isCompacting)
       return state.recovery.request(snapshot.signal, (signal) =>
         stream(selected, context, { ...snapshot, signal }),

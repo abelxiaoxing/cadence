@@ -154,12 +154,17 @@ Text redaction does not sanitize words or secrets inside pixels: inspect screens
 
 ### Comparing screenshots during long tasks
 
-In Cadence mode and its workers, only the two newest tool images since the last assistant or user message go into the next model request.
+In Cadence mode and its workers, the two newest tool images since the last assistant or user message share one allowance across all tools, including extension `custom` messages.
 With Pi image auto-resizing on, these are previews (up to 960 pixels per side and 256 KiB of base64 each).
 Turning off auto-resizing preserves their original size, not older tool images.
-Pi's image blocking still takes precedence.
-This does not change ordinary Pi chat, user attachments, recorded messages or files.
+Image blocking and text-only models suppress tool previews; failed previews become text, not another tool call.
+This does not change ordinary Pi chat, user attachments, recorded messages, nested tool inputs or files.
 It does not save generated files for you.
+
+Workers apply the allowance before Pi clones context and again after context extensions.
+In a native terminal Pi clones first; Cadence runs in `context_with_system`, after `context` handlers but not necessarily last among other `context_with_system` handlers.
+Trusted extensions that rewrite the provider payload or run later can change what is sent.
+Cadence removes recognizable embedded image data from tool output, not arbitrary encodings or user prose.
 
 Keep the originals in the appropriate workspace.
 Compare one pair at a time, record paths and observations as text, and read a crop again when detail matters.
@@ -496,6 +501,35 @@ Unresolved failures remain failures; no rollback is fabricated.
 To request orderly closure, ask Cadence to cancel in Pi, or use **Cancel workflow — request stop** in the browser (the browser coordinator cannot cancel).
 A pending or unknown cancellation is not reported as stopped.
 Failures, timeouts and unknown process/auth/storage outcomes remain distinct; an owner that cannot settle unknown work restarts itself and recovers automatically.
+
+## Reading request diagnostics
+
+Expand **Request diagnostics** under a browser reply or in **Open subagent context**.
+The number identifies the latest ordinary model request in that worker, including a new attempt after a retry, not a workflow step or a count of tool executions.
+Older records may have no diagnostics.
+Workflow transcripts retain the latest snapshot; recent browser replies keep it in owner memory only, so it can disappear after eviction or restart.
+There is no extra model call, polling endpoint or request-body log.
+
+- **Request timing**: preparation runs from Pi's turn start to the worker's stream entry.
+  Context transformation includes extension work and the image passes; the three times overlap.
+  A zero can mean less than half a millisecond.
+- **From stream start**: payload preparation, first parsed provider event, first nonempty text delta and assistant end are separate offsets.
+  A provider event can precede text by a long time.
+  It includes local work and transport, not a measurement of server prefill.
+  A tool-only response may have no text.
+  HTTP status depends on the transport.
+- **Input / window**: Pi's estimate uses the projected transcript, not the provider's tokenizer.
+  When available, reported input includes uncached input plus cache reads and writes.
+  The percentage is input divided by the catalog window, not remaining generation capacity.
+  Cache share uses reads divided by that same reported input, not a ratio of requests.
+  Only an explicitly provider-reported bill appears here.
+- **Request contents**: counts cover the transcript passed to Pi's provider adapter, before provider-specific formatting.
+  Tool time adds available recorded durations; parallel durations may overlap.
+  Image bytes count all base64 image blocks, including user attachments, while the tool budget excludes user attachments.
+  Automatic compactions count completed threshold or overflow compactions in this worker; before/after sizes are Pi estimates, not billed tokens.
+- Missing observations show a dash or no row.
+  Error categories are diagnostic only.
+  An ended request, HTTP status or model summary does not establish tool success, verification or delivery.
 
 ## Waiting for an unstable provider
 

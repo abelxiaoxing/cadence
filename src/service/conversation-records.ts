@@ -469,6 +469,23 @@ export class ConversationRecords {
     string,
     { key: string; state: CommandState }
   >();
+  // Keep the last observation through live → Pi handoff, never in the Pi
+  // session or closure record. Eviction or an owner restart just loses it.
+  private readonly recentRequests = new Map<
+    string,
+    { user: string; request: NonNullable<ChatTurnHeader["request"]> }
+  >();
+  rememberRequest(
+    command: string,
+    user: string,
+    request: NonNullable<ChatTurnHeader["request"]>,
+  ) {
+    if (this.recentRequests.size >= INDEXED_COMMANDS) {
+      const oldest = this.recentRequests.keys().next().value;
+      if (oldest) this.recentRequests.delete(oldest);
+    }
+    this.recentRequests.set(command, { user, request });
+  }
   private readonly summaryStatuses = new Map<
     string,
     {
@@ -1408,7 +1425,10 @@ export class ConversationRecords {
   overlay(id: string, session: ParsedSession | undefined) {
     const out = new Map<
       string,
-      CommandState & { execution?: ExecutionContext }
+      CommandState & {
+        execution?: ExecutionContext;
+        request?: ChatTurnHeader["request"];
+      }
     >();
     for (const commandId of this.index(id).commands) {
       if (this.active.has(commandId) || this.inputs.has(commandId)) continue;
@@ -1429,9 +1449,11 @@ export class ConversationRecords {
           if (!(error instanceof ContractError) || error.code !== "invalid")
             throw error;
         }
+        const observed = this.recentRequests.get(commandId);
         out.set(user, {
           ...state,
           execution,
+          ...(observed?.user === user ? { request: observed.request } : {}),
         });
       }
     }
@@ -1464,6 +1486,7 @@ export class ConversationRecords {
         ? {
             ...turn,
             ...(recorded.execution ? { execution: recorded.execution } : {}),
+            ...(recorded.request ? { request: recorded.request } : {}),
             status: recorded.status,
             notice: turn.notice || sanitizeText(recorded.notice, secrets),
             // The recorded thinking flag says the live capture kept none; the

@@ -28,6 +28,7 @@ Anchors: `src/service/conversation-records.ts#readSecrets`, `src/worker-capture.
 ### Workflow transcripts publish on tool-update snapshots and preserve unknown parent settlement
 
 `TurnCapture` publishes on tool start/update/end, message end, model retry/activity and failure; page only settled prefixes and never take submissions from clipped previews.
+`ConversationRecords` keeps only recent ended request snapshots by command and Pi user entry in memory; no Pi or closure record writes for telemetry.
 Scope writes enforce both `WORKFLOW_LIMITS.scope` and `scopeBytes` before mutating `state.json`, failing cleanly without quarantining or truncating verification scope.
 Settlement records bounded `boundChangedFiles` (`changedFiles`, `changedFilesTotal`); `report.json`/`report.md` also fall back to bounded summaries when full lists exceed `RECORD_BYTES`.
 If a parent step settles without `tool-end`, the reader projects `unknown` without rewriting bytes.

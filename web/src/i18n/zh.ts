@@ -102,6 +102,44 @@ export const zh = {
   "Generating reply": "正在生成回复",
   "Generating tool arguments": "正在生成工具参数",
   "Repeating output": "持续重复输出",
+  "Request diagnostics · #{number}": "请求诊断 · 第 {number} 次",
+  "Request phase": "请求阶段",
+  "Request canceled": "请求已取消",
+  "Output limit": "输出达到上限",
+  "Authentication failed": "身份验证失败",
+  "Rate limited": "触发限流",
+  "Provider error": "服务商错误",
+  "Request rejected": "请求被拒绝",
+  "Request timeout": "请求超时",
+  "Context limit": "上下文超限",
+  "Request error": "请求出错",
+  "Observation ended": "观测结束",
+  "Request timing": "请求准备",
+  "Turn preparation {turn} · context {context} · images {images}":
+    "本轮准备 {turn} · 上下文 {context} · 图片 {images}",
+  "From stream start": "自流请求开始",
+  "Payload {payload} · first provider event {event} · first text {text}":
+    "载荷就绪 {payload} · 服务商首个事件 {event} · 首段文字 {text}",
+  "Estimated input / window": "估算输入 / 窗口",
+  "Input / window": "输入 / 窗口",
+  "Pi estimate: {tokens}": "Pi 估算：{tokens}",
+  "Request contents": "请求内容",
+  "{messages} messages · {calls} tool calls · {bytes} B tool text":
+    "{messages} 条消息 · {calls} 次工具调用 · 工具文字 {bytes} 字节",
+  "Tools (sum): {duration}": "工具累计 {duration}",
+  "Tool images": "工具图片",
+  "{history} historical, {other} current omitted":
+    "省略历史图片 {history} 张、本轮图片 {other} 张",
+  "All images: {bytes} B base64": "全部图片 Base64 共 {bytes} 字节",
+  "Auto-compactions": "自动压缩次数",
+  "Last: {before} → {after} estimated tokens":
+    "最近一次：{before} → {after}（估算 token）",
+  "Reported tokens": "上报用量",
+  "Uncached input {input} · output {output} · cache read {read} / write {write}":
+    "未缓存输入 {input} · 输出 {output} · 缓存读 {read} / 写 {write}",
+  "Provider bill": "服务商计费",
+  "— Not observed. First event includes transport time, not just model processing.":
+    "— 表示未观测到。首个事件耗时包括网络传输，不等于模型预填充耗时。",
   "The model request failed and automatic retries did not recover it.":
     "模型请求失败，自动重试后仍未恢复。",
   "Preparing execution…": "正在准备执行环境…",

@@ -324,6 +324,7 @@ export class LiveCapture {
     };
     if (e.kind === "message-start" && e.role === "user") {
       this.lastCoordinatorError = undefined;
+      this.request = undefined;
       if (this.users++)
         this.unkept.push({ thinking: false, media: false, other: false });
       else if (this.inputImages) this.imageUser = e.messageId;
@@ -488,7 +489,7 @@ export class LiveCapture {
       activity("waiting");
     } else if (e.kind === "worker-failure") {
       this.retry = undefined;
-      this.request = undefined;
+      if (this.request?.phase !== "ended") this.request = undefined;
       this.notice =
         e.code === "coordinator-tool-loop"
           ? loopNotice(this.lastCoordinatorError)
@@ -1673,5 +1674,15 @@ export class Conversations {
         input.stateFile,
       );
     this.save(live);
+    // Only the last delivered input owns the worker's final normal request.
+    const last = parts?.at(-1);
+    const request = live.capture?.request;
+    if (
+      last &&
+      last.entries[0] &&
+      request?.phase === "ended" &&
+      request.metrics
+    )
+      this.records.rememberRequest(last.commandId, last.entries[0].id, request);
   }
 }

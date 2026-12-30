@@ -1858,8 +1858,85 @@ const MODEL_PHASES = [
   "ended",
 ] as const;
 
+// A flat, bounded allowlist. Missing means unobserved, never zero. In
+// particular, Pi's catalog estimate is not a provider bill.
+const REQUEST_COUNTS = [
+  "contextWindow",
+  "estimatedTokens",
+  "messages",
+  "toolCalls",
+  "toolTextBytes",
+  "toolMs",
+  "toolImages",
+  "imageLimit",
+  "imageBytes",
+  "historyImages",
+  "omittedImages",
+  "prepareMs",
+  "contextMs",
+  "imageMs",
+  "payloadMs",
+  "firstEventMs",
+  "firstTextMs",
+  "responseMs",
+  "retry",
+  "compactions",
+  "beforeTokens",
+  "afterTokens",
+  "input",
+  "output",
+  "cacheRead",
+  "cacheWrite",
+] as const;
+const REQUEST_FAILURES = [
+  "aborted",
+  "length",
+  "auth",
+  "rate-limit",
+  "server",
+  "request",
+  "timeout",
+  "context",
+  "error",
+] as const;
+export type ModelMetrics = Partial<
+  Record<(typeof REQUEST_COUNTS)[number], number>
+> & {
+  httpStatus?: number;
+  billedUsd?: number;
+  failure?: (typeof REQUEST_FAILURES)[number];
+};
+
+function decodeModelMetrics(value: unknown): ModelMetrics {
+  const keys = REQUEST_COUNTS.filter((key) => hasOwnKey(value, key));
+  const raw = closed(value, [
+    ...keys,
+    ...["httpStatus", "billedUsd", "failure"].filter((key) =>
+      hasOwnKey(value, key),
+    ),
+  ]);
+  const result: ModelMetrics = {};
+  for (const key of keys) result[key] = integer(raw[key]);
+  if ("httpStatus" in raw)
+    result.httpStatus = integer(raw.httpStatus, 100, 599);
+  if ("failure" in raw) result.failure = oneOf(raw.failure, REQUEST_FAILURES);
+  if ("billedUsd" in raw) {
+    const cost = raw.billedUsd;
+    if (
+      typeof cost !== "number" ||
+      !Number.isFinite(cost) ||
+      cost < 0 ||
+      cost > 1_000_000_000
+    )
+      invalid();
+    result.billedUsd = cost;
+  }
+  return result;
+}
+
 /** Latest normal Agent request only. No payloads, model text or thinking. */
 export interface ModelActivity {
+  metrics?: ModelMetrics;
   sequence: number;
   phase: (typeof MODEL_PHASES)[number];
   startedAt: number;
@@ -1906,8 +1983,10 @@ export function decodeModelActivity(value: unknown): ModelActivity {
     "textBytes",
     "toolInputBytes",
     "repetition",
+    ...(hasOwnKey(value, "metrics") ? ["metrics"] : []),
   ]);
   return {
+    ...("metrics" in o ? { metrics: decodeModelMetrics(o.metrics) } : {}),
     sequence: integer(o.sequence, 1),
     phase: oneOf(o.phase, MODEL_PHASES),
     startedAt: integer(o.startedAt),

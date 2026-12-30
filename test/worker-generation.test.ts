@@ -1,3 +1,4 @@
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { WorkerModelState } from "../src/worker-model.ts";
 import type { CaptureEvent, ModelActivity } from "../src/worker-public.ts";
@@ -21,6 +22,194 @@ function observe() {
     state.observe({ type: "message_end", message: { role: "assistant" } });
   return { state, start, delta, end, frames, fail };
 }
+
+it("measures one projected request with independent clocks, provider-only cost and no content retention", () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(10);
+  try {
+    const frames: ModelActivity[] = [];
+    const fail = vi.fn();
+    const state = new WorkerModelState(
+      (event) => {
+        if (event.kind === "model-activity") frames.push(event.request);
+      },
+      fail,
+      undefined,
+      estimateTokens,
+    );
+    state.event({
+      type: "compaction_end",
+      reason: "manual",
+      aborted: false,
+      result: { tokensBefore: 900 },
+    });
+    state.event({ type: "compaction_end", reason: "overflow", aborted: true });
+    state.event({
+      type: "compaction_end",
+      reason: "threshold",
+      aborted: false,
+      result: {
+        tokensBefore: 700,
+        estimatedTokensAfter: 65,
+        summary: "PRIVATE",
+      },
+    });
+    state.observe({ type: "turn_start" });
+    state.projection = {
+      contextMs: 17,
+      imageMs: 10,
+      toolImages: 1,
+      imageLimit: 2,
+      historyImages: 5,
+      omittedImages: 2,
+    };
+    now.mockReturnValue(30);
+    const observe = state.startActivity(
+      [
+        { role: "system", content: "PRIVATE", timestamp: 0 },
+        {
+          role: "toolResult",
+          toolCallId: "PRIVATE",
+          toolName: "inspect",
+          content: [
+            { type: "text", text: "中" },
+            { type: "image", mimeType: "image/png", data: "PRIVATE=" },
+          ],
+          timestamp: 0,
+          isError: false,
+          durationMs: 45,
+        },
+      ],
+      4096,
+    )!;
+    now.mockReturnValue(33);
+    observe.payload();
+    now.mockReturnValue(40);
+    observe.response(200);
+    now.mockReturnValue(50);
+    observe();
+    state.observe({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", delta: "PRIVATE" },
+    });
+    now.mockReturnValue(75);
+    state.observe({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 1,
+        delta: "PRIVATE",
+      },
+    });
+    now.mockReturnValue(110);
+    state.observe({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        usage: {
+          input: 100,
+          cacheRead: 120,
+          cacheWrite: 10,
+          output: 5,
+          cost: { total: 0.0000006, totalFromProvider: true },
+        },
+      },
+    });
+    expect(frames[0].metrics).not.toHaveProperty("firstEventMs");
+    expect(frames.at(-1)?.metrics).toEqual({
+      prepareMs: 20,
+      contextMs: 17,
+      imageMs: 10,
+      payloadMs: 3,
+      firstEventMs: 20,
+      firstTextMs: 45,
+      responseMs: 80,
+      toolCalls: 0,
+      toolTextBytes: 3,
+      toolMs: 45,
+      messages: 2,
+      contextWindow: 4096,
+      estimatedTokens: 1203,
+      imageBytes: 8,
+      toolImages: 1,
+      imageLimit: 2,
+      historyImages: 5,
+      omittedImages: 2,
+      httpStatus: 200,
+      compactions: 1,
+      beforeTokens: 700,
+      afterTokens: 65,
+      retry: 0,
+      input: 100,
+      cacheRead: 120,
+      cacheWrite: 10,
+      output: 5,
+      billedUsd: 0.0000006,
+    });
+    state.observe({ type: "turn_start" });
+    state.startActivity([]);
+    observe();
+    observe.response(503);
+    observe.payload();
+    state.observe({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "PRIVATE timeout",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cost: { total: 42 },
+        },
+      },
+    });
+    const failed = frames.at(-1)?.metrics;
+    expect(failed?.failure).toBe("timeout");
+    for (const field of [
+      "httpStatus",
+      "imageLimit",
+      "firstTextMs",
+      "firstEventMs",
+      "payloadMs",
+      "input",
+      "cacheRead",
+      "billedUsd",
+    ])
+      expect(failed).not.toHaveProperty(field);
+    expect(JSON.stringify(frames)).not.toContain("PRIVATE");
+    expect(fail).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it.each([
+  [401, "auth"],
+  [429, "rate-limit"],
+  [503, "server"],
+  [400, "request"],
+  [504, "timeout"],
+] as const)(
+  "reports HTTP %s only on an observed error without scheduling work",
+  (status, failure) => {
+    const { start, state, frames } = observe();
+    const current = start()!;
+    current.response(status);
+    state.observe({
+      type: "message_end",
+      message: { role: "assistant", stopReason: "error" },
+    });
+    expect(frames.at(-1)?.metrics).toMatchObject({
+      httpStatus: status,
+      failure,
+    });
+    expect(state.progress).toBeNull();
+    expect(state.retryAttempts).toBe(0);
+  },
+);
 
 it("isolates normal turns and stale provider callbacks; no updates per token or thinking content", () => {
   const { state, start, delta, end, frames, fail } = observe();

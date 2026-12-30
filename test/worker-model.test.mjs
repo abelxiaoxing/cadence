@@ -13,6 +13,8 @@ import * as api from "@earendil-works/pi-ai/api/openai-responses";
 import {
   createAgentSession,
   createExtensionRuntime,
+  DefaultResourceLoader,
+  estimateTokens,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -20,6 +22,10 @@ import {
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
+import {
+  bindWorkerImageBudget,
+  projectSummaryImages,
+} from "../src/tool-image-budget.ts";
 import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import {
   createWorkerDispatcher,
@@ -56,7 +62,7 @@ const item = {
   id: "msg_fixture",
   content: [{ type: "output_text", text: "Done", annotations: [] }],
 };
-function response(output, complete = true) {
+function response(output, complete = true, usage) {
   const events = [
     {
       type: "response.created",
@@ -88,6 +94,7 @@ function response(output, complete = true) {
               id: "resp_fixture",
               status: "completed",
               output: [output],
+              usage,
             },
           },
         ]
@@ -108,10 +115,13 @@ async function fixture(reply, options = {}) {
     refreshOnCreate: false,
   });
   let authRequests = 0;
+  const selectedModel = options.pixels
+    ? { ...model, input: ["text", "image"] }
+    : model;
   runtime.registerNativeProvider(
     createProvider({
       id: model.provider,
-      models: [model],
+      models: [selectedModel],
       api,
       auth: {
         apiKey: {
@@ -128,10 +138,24 @@ async function fixture(reply, options = {}) {
   );
   const manager = SessionManager.inMemory(cwd);
   const effects = [];
+  const extensionLoader =
+    options.extension &&
+    new DefaultResourceLoader({
+      cwd,
+      agentDir: cwd,
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noContextFiles: true,
+      noThemes: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      extensionFactories: [options.extension],
+    });
+  await extensionLoader?.reload();
   const { session } = await createAgentSession({
     cwd,
     agentDir: cwd,
-    model,
+    model: selectedModel,
     modelRuntime: runtime,
     thinkingLevel: "off",
     tools: ["effect"],
@@ -144,7 +168,12 @@ async function fixture(reply, options = {}) {
         execute: async (_id, args) => {
           effects.push(args.value);
           await options.effect?.(args.value);
-          return { content: [{ type: "text", text: "effect completed" }] };
+          return {
+            content: [
+              { type: "text", text: "effect completed" },
+              ...(options.pixels ?? []),
+            ],
+          };
         },
       },
     ],
@@ -162,7 +191,7 @@ async function fixture(reply, options = {}) {
       ...options.settings,
     }),
     sessionManager: manager,
-    resourceLoader: {
+    resourceLoader: extensionLoader ?? {
       getExtensions: () => ({
         extensions: [],
         errors: [],
@@ -201,23 +230,50 @@ async function fixture(reply, options = {}) {
       failures.push("retry");
       void session.abort();
     },
+    undefined,
+    estimateTokens,
   );
+  if (extensionLoader)
+    await session.bindExtensions({
+      mode: "print",
+      onError: () => failures.push("extension"),
+    });
+  if (options.pixels)
+    bindWorkerImageBudget(
+      session.agent,
+      options.settings?.images ?? {},
+      vi.fn(),
+      (projection) => {
+        state.projection = projection;
+      },
+    );
   const unsubscribeRetry = session.subscribe((event) => state.event(event));
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = async (selected, context, options) => {
     await state.beginRequest();
     const observe =
       options.sessionId === session.sessionId
-        ? state.startActivity()
+        ? state.startActivity(context.messages, selected.contextWindow)
         : undefined;
     expect(selected).toMatchObject({
       id: model.id,
       provider: model.provider,
       api: model.api,
     });
-    return stream(selected, context, {
+    const projected = session.isCompacting
+      ? projectSummaryImages(context)
+      : context;
+    return stream(selected, projected, {
       ...options,
       maxRetries: 0,
+      onPayload(...args) {
+        observe?.payload();
+        return options.onPayload?.(...args);
+      },
+      onResponse(...args) {
+        observe?.response(args[0].status);
+        return options.onResponse?.(...args);
+      },
       onProviderStreamEvent(...args) {
         observe?.();
         return options.onProviderStreamEvent?.(...args);
@@ -270,8 +326,8 @@ async function fixture(reply, options = {}) {
     effects,
     failures,
     capture,
-    start(text) {
-      const run = session.prompt(text);
+    start(text, images) {
+      const run = session.prompt(text, { images });
       void run.catch(() => {});
       return run;
     },
@@ -355,6 +411,122 @@ it("real Responses EOF retries only the failed response, retaining one user and 
     await f.close();
   }
 });
+
+it.each([false, true])(
+  "budgets final Responses bytes after project hooks and retry without repeating the effect (blocked: %s)",
+  async (blockImages) => {
+    const pixel = {
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    };
+    const seen = [];
+    const f = await fixture(
+      (n) =>
+        n === 1
+          ? response(call)
+          : n === 2
+            ? response(item, false)
+            : response(item, true, {
+                input_tokens: 120,
+                input_tokens_details: {
+                  cached_tokens: 70,
+                  cache_write_tokens: 10,
+                },
+                output_tokens: 8,
+                total_tokens: 128,
+              }),
+      {
+        pixels: [pixel, pixel, pixel],
+        settings: { images: { blockImages } },
+        extension(pi) {
+          pi.on("context_with_system", ({ messages }) => {
+            const last = messages.at(-1);
+            if (last.role !== "toolResult") return;
+            seen.push(
+              last.content.filter((part) => part.type === "image").length,
+            );
+            last.content.push(
+              {
+                type: "text",
+                text: `extension frame.png data:image/png;base64,${pixel.data}`,
+              },
+              pixel,
+              pixel,
+              pixel,
+            );
+          });
+        },
+      },
+    );
+    try {
+      // Real Pi image normalization runs in worker threads. Advance the fake
+      // backoff only after the SDK actually scheduled it.
+      const retry = new Promise((resolve) => {
+        const unsubscribe = f.session.subscribe((event) => {
+          if (event.type !== "auto_retry_start") return;
+          unsubscribe();
+          resolve(event.delayMs);
+        });
+      });
+      const running = f.start(
+        "Inspect frames",
+        blockImages ? undefined : [pixel, pixel, pixel],
+      );
+      const delay = await Promise.race([retry, running]);
+      expect(delay).toBe(5000);
+      await vi.advanceTimersByTimeAsync(delay);
+      await running;
+      await f.capture.final();
+      expect(f.failures).toEqual([]);
+      expect(f.effects).toEqual([1]);
+      expect(f.requests).toHaveLength(3);
+      expect(seen).toEqual(blockImages ? [0, 0] : [2, 2]);
+      for (const request of f.requests.slice(1)) {
+        const result = request.input.find(
+          (part) => part.type === "function_call_output",
+        );
+        expect(result.call_id).toBe(call.call_id);
+        expect(JSON.stringify(result)).toContain(
+          "extension frame.png [Inline image omitted.]",
+        );
+        expect(JSON.stringify(result).split(pixel.data).length - 1).toBe(
+          blockImages ? 0 : 2,
+        );
+        expect(JSON.stringify(request).split(pixel.data).length - 1).toBe(
+          blockImages ? 0 : 5,
+        );
+      }
+      const original = f.session.messages.find((m) => m.role === "toolResult");
+      expect(
+        original.content.filter((part) => part.type === "image"),
+      ).toHaveLength(3);
+      const observations = f.frames.filter(
+        ({ event }) => event.kind === "model-activity",
+      );
+      expect(JSON.stringify(observations)).not.toContain(pixel.data);
+      expect(observations.at(-1).event.request.metrics).toMatchObject({
+        contextWindow: 32000,
+        imageLimit: blockImages ? 0 : 2,
+        toolImages: blockImages ? 0 : 2,
+        imageBytes: (blockImages ? 0 : 5) * pixel.data.length,
+        toolCalls: 1,
+        retry: 1,
+        httpStatus: 200,
+        firstEventMs: expect.any(Number),
+        firstTextMs: expect.any(Number),
+        payloadMs: expect.any(Number),
+        responseMs: expect.any(Number),
+        input: 40,
+        output: 8,
+        cacheRead: 70,
+        cacheWrite: 10,
+      });
+    } finally {
+      await f.close();
+    }
+  },
+);
 
 it("six retries exhaust inside the same session and do not become success", async () => {
   const f = await fixture(() => response(item, false));
@@ -566,7 +738,8 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
     },
   });
   try {
-    const running = f.start("context ".repeat(1200));
+    const inline = "data:image/png;base64," + "A".repeat(128);
+    const running = f.start(`reference ${inline} ${"context ".repeat(1200)}`);
     await vi.advanceTimersByTimeAsync(0);
     await running;
     await f.capture.final();
@@ -583,6 +756,12 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
     expect(f.frames.at(-1).event.kind).toBe("final");
     // Summaries call the same streamFunction but are not Agent turns.
     expect(f.requests.length).toBeGreaterThan(2);
+    expect(JSON.stringify(f.requests[0])).toContain(inline);
+    const summaries = f.requests.slice(1, -1);
+    expect(JSON.stringify(summaries)).toContain(
+      "reference [Inline image omitted.]",
+    );
+    expect(JSON.stringify(summaries)).not.toContain(inline);
     const ended = f.frames.filter(
       ({ event }) =>
         event.kind === "model-activity" && event.request.phase === "ended",
@@ -592,6 +771,11 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
       sequence: 2,
       providerEvents: 5,
       textBytes: 4,
+      metrics: {
+        compactions: 1,
+        beforeTokens: expect.any(Number),
+        afterTokens: expect.any(Number),
+      },
     });
     expect(f.session.getLastAssistantText()).toBe("Done");
     expect(f.authRequests()).toBeGreaterThanOrEqual(f.requests.length);
