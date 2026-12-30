@@ -329,7 +329,10 @@ export function decodeStopSettlement(value: unknown): StopSettlementRecord {
 
 /** Validate an allowed monotonic transition from `prev` to `next`.
  * Prevents forging `request: "unknown"` into `"accepted"`, erasing `"accepted"`
- * into `"unknown"`, or mutating immutable `(id, path, epoch, ownerMark)`. */
+ * into `"unknown"`, or mutating immutable `(id, path, epoch, ownerMark)`.
+ * `settled` is terminal: once settled, a target may only be rewritten
+ * identically, never regressed to another settlement state or re-evidenced
+ * with a different `request` / `settlementVia` / `block`. */
 export function assertValidTargetTransition(
   prev: StopTargetRecord,
   next: StopTargetRecord,
@@ -339,6 +342,14 @@ export function assertValidTargetTransition(
     prev.path !== next.path ||
     prev.epoch !== next.epoch ||
     encoded(prev.ownerMark) !== encoded(next.ownerMark)
+  )
+    throw new ContractError("conflict");
+  if (
+    prev.settlement === "settled" &&
+    (next.settlement !== "settled" ||
+      next.request !== prev.request ||
+      next.settlementVia !== prev.settlementVia ||
+      encoded(next.block) !== encoded(prev.block))
   )
     throw new ContractError("conflict");
   // Request fact monotonicity:
