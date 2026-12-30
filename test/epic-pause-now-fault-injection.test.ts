@@ -458,19 +458,21 @@ function createFaultHarness(hooks: FaultHooks = {}) {
 }
 
 describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settlement", () => {
+  const detachedPair = () =>
+    ["t-a", "t-b"].map((id) => ({
+      id,
+      title: id,
+      writes: [`src/${id}.txt`],
+      instructions: `Write src/${id}.txt`,
+      stage: 1 as const,
+      writeScope: { allow: [`src/${id}.txt`] },
+    }));
+
   it("keeps sole ignored integration and untracked child assets on pause-now", async () => {
     let child = "";
     let integration = "";
     const h = createFaultHarness({
-      routeForWave: () =>
-        ["t-a", "t-b"].map((id) => ({
-          id,
-          title: id,
-          writes: [`src/${id}.txt`],
-          instructions: `Write src/${id}.txt`,
-          stage: 1 as const,
-          writeScope: { allow: [`src/${id}.txt`] },
-        })),
+      routeForWave: detachedPair,
       async onEngineer({ cwd, live, workflows, epoch }) {
         child = cwd;
         integration = live.delivery!.view.worktreeRoot;
@@ -515,6 +517,44 @@ describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settleme
       readFileSync(join(dirname(integration), ".cadence-retain"), "utf8"),
     ).toBe(runId);
     expect(h.git("ls-files", "--", "render.png", "src/t-a.txt")).toBe("");
+  });
+
+  it("retains an ignored integration asset before an assignment pick can replace it", async () => {
+    let integration = "";
+    const path = "src/t-a.txt";
+    const h = createFaultHarness({
+      routeForWave: detachedPair,
+      async onEngineer({ taskName, live }) {
+        if (taskName === "t-a") {
+          integration = live.delivery!.view.worktreeRoot;
+          // Only the integration worktree ignores this output. An ordinary
+          // assignment commit can therefore replace it via cherry-pick.
+          writeRepoFile(integration, ".gitignore", `${path}\n`);
+          writeRepoFile(integration, path, "only ignored copy");
+        }
+        return undefined;
+      },
+    });
+    writeRepoFile(h.root, ".git/info/exclude", ".gitignore\n");
+    const runId = h.deliver(twoWavePlan(1, ` [preserve-asset:${path}]`));
+    await h.workflows.join(runId);
+    const view = h.workflows.view(runId);
+    if (view.kind !== "workflow" || view.response.type !== "run")
+      throw new Error("expected run");
+    const run = view.response.run;
+    expect(run.status, run.notice).toBe("paused");
+    expect(run.delivery?.cleanup.reason, run.notice).toContain("ignored");
+    expect(run.notice).toContain(integration);
+    expect(h.dispatchedTasks).toEqual(["t-a"]);
+    const child = run.delivery?.artifacts?.[0];
+    expect(child).toMatchObject({ state: "retained", applied: null });
+    expect(h.git("-C", child!.path, "show", `HEAD:${path}`)).toBe(
+      `content:${path}`,
+    );
+    expect(readFileSync(join(integration, path), "utf8")).toBe(
+      "only ignored copy",
+    );
+    expect(h.git("ls-files", "--", path)).toBe("");
   });
 
   it("stops a forced retry alignment rather than overwriting a changed declared output", async () => {
@@ -713,7 +753,7 @@ describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settleme
         }
       },
     });
-    const runB = hB.deliver(twoWavePlan(1));
+    const runB = hB.deliver(twoWavePlan(1, " [preserve-asset:src/m1.txt]"));
     await hB.workflows.join(runB);
     const ledgerB = readEpicLedger(hB.workflows.store, runB);
     expect(ledgerB && isEpicLedgerV2(ledgerB)).toBe(true);
@@ -727,6 +767,8 @@ describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settleme
       ledgerB.sealedCandidate!.oid,
     );
     expect(hB.worktreeCount()).toBe(1);
+    const blob = hB.git("rev-parse", `${sealRef}:src/m1.txt`);
+    expect(hB.git("cat-file", "blob", blob)).toBe("content:src/m1.txt");
 
     // Resume restores from the immutable seal, re-verifies, and finishes both waves!
     hB.workflows.command(randomUUID(), hB.epoch, {
@@ -741,6 +783,7 @@ describe("cadence-epic/2 Phase 4: pause-now, 3-tier signals & protected settleme
     expect(doneB && isEpicLedgerV2(doneB) && doneB.status).toBe("completed");
     expect(existsSync(join(hB.root, "src/m1.txt"))).toBe(true);
     expect(existsSync(join(hB.root, "src/m2.txt"))).toBe(true);
+    expect(hB.git("rev-parse", "HEAD:src/m1.txt")).toBe(blob);
     expect(hB.worktreeCount()).toBe(1);
   }, 15_000);
 

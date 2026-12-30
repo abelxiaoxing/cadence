@@ -59,11 +59,15 @@ function hasRequiredSurface(
     typeof ca.createLocalPowerShellOperations === "function" &&
     typeof ca.createPowerShellTool === "function" &&
     typeof ca.createReadOnlyTools === "function" &&
+    typeof ca.resizeImage === "function" &&
+    typeof ca.estimateTokens === "function" &&
     typeof ca.DefaultResourceLoader === "function" &&
     typeof ca.createCodemodeExtension === "function" &&
     typeof ca.createMcpExtension === "function" &&
     typeof ca.createToolSearchExtension === "function" &&
     typeof ai.createProvider === "function" &&
+    typeof ai.isContextOverflow === "function" &&
+    typeof ai.retryDelayMs === "function" &&
     typeof ai.InMemoryCredentialStore === "function" &&
     typeof ai.InMemoryModelsStore === "function" &&
     typeof ai.getSupportedThinkingLevels === "function"

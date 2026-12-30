@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Script } from "node:vm";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { convertToLlm, estimateTokens } from "@earendil-works/pi-coding-agent";
@@ -133,6 +137,87 @@ it("reduces repeated reads and identical check errors without losing a changed v
     afterBytes: metrics.toolTextBytes,
     folded: metrics.foldedResults,
   });
+});
+
+it("keeps independent anchors for identical interleaved file reads, compiler errors and successful logs", () => {
+  const text = "same".repeat(2048);
+  const input = prefix.slice();
+  for (let n = 0; n < 64; n++)
+    input.push(...pair(n, n % 2 ? "read" : "bash", text, n % 4 === 2));
+  const { metrics, messages } = request(
+    input,
+    new WorkerContext(assignment, 16000),
+    128000,
+  );
+  expect(metrics.foldedResults).toBe(60);
+  for (const [result, anchor] of [
+    [3, 1],
+    [4, 0],
+    [6, 2],
+  ]) {
+    expect(messages[result * 2 + 3]).toMatchObject({
+      toolCallId: `t${result}`,
+      isError: result === 6,
+      content: [{ text: expect.stringContaining(`call t${anchor}.`) }],
+    });
+  }
+  expect(messages.at(-1)).toBe(input.at(-1));
+  expect(metrics.toolTextBytes).toBeLessThan(40000);
+  console.log({
+    interleavedBytes: 64 * text.length,
+    projectedBytes: metrics.toolTextBytes,
+    before: metrics.beforeProjectionTokens,
+    after: metrics.estimatedTokens,
+  });
+});
+
+it("retains every observed on-disk revision and the unresolved compiler diagnostic until the actual fix", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "long-source-")), "fixture.js");
+  const history = prefix.slice();
+  const memory = new WorkerContext(assignment, 4000);
+  const versions = ["const n = ;", "const n = 1; const n = 2;", "const n = 1;"];
+  const errors = new Set<string>();
+  for (const [index, version] of versions.entries()) {
+    writeFileSync(file, `${version}\n${"// unchanged\n".repeat(800)}`);
+    for (let n = 0; n < 8; n++) {
+      const source = readFileSync(file, "utf8");
+      const id = index * 16 + n * 2;
+      history.push(...pair(id, "read", source));
+      let diagnostic = "compiled";
+      try {
+        new Script(source);
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== "SyntaxError")
+          throw error;
+        diagnostic = error.message;
+        errors.add(diagnostic);
+      }
+      const failed = diagnostic !== "compiled";
+      expect(failed).toBe(index < 2);
+      history.push(
+        ...pair(
+          id + 1,
+          "bash",
+          `${diagnostic}\n${"build log\n".repeat(3200)}`,
+          failed,
+        ),
+      );
+    }
+    const { messages, metrics } = request(history, memory, 32000);
+    const outputs = messages.flatMap((m) =>
+      m.role === "toolResult"
+        ? m.content.flatMap((b) => (b.type === "text" ? [b.text] : []))
+        : [],
+    );
+    for (const revision of [...versions.slice(0, index + 1), ...errors])
+      expect(outputs.some((output) => output.startsWith(`${revision}\n`))).toBe(
+        true,
+      );
+    expect(messages.at(-1)).toBe(history.at(-1));
+    expect(metrics.foldedResults).toBeGreaterThan(0);
+    expect(metrics.toolTextBytes).toBeLessThan(180000);
+  }
+  expect(errors.size).toBe(2);
 });
 
 it("references unchanged project instructions only while the identical text is still in the live system section", () => {

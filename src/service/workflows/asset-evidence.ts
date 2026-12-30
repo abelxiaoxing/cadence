@@ -6,14 +6,16 @@ import { open } from "node:fs/promises";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { epicCheckpointRef, isEpicLedgerV2 } from "../contracts/epic.ts";
 import {
+  committedPaths,
   gitRun,
   gitText,
+  overlapping,
   safeWorkflowFile,
   WorkflowRefusal,
 } from "../workflow-git.ts";
 import { declaredAssets } from "./asset-declarations.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, OBJECT } from "./types.ts";
+import { type GitCommand, type Live, OBJECT } from "./types.ts";
 import { matchesScopePattern } from "./write-scope-guard.ts";
 
 function contractOf(live: Live) {
@@ -30,11 +32,21 @@ export function protectedAssets(live: Live) {
   return declaredAssets(contractOf(live)).assets;
 }
 
-/** Even a non-forced checkout silently overwrites ignored paths by default. */
-export function detachedCheckout(live: Live, commit: string) {
+/** Even a non-forced checkout can overwrite ignored or filter-hidden bytes. */
+export async function detachedCheckout(
+  live: Live,
+  cwd: string,
+  store: Pick<WorkflowStore, "secrets">,
+  commit: string,
+  git: GitCommand,
+) {
   const args = ["checkout"];
-  if (protectedAssets(live).length) args.push("--no-overwrite-ignore");
-  return [...args, "--detach", commit];
+  const paths = protectedAssets(live);
+  if (paths.length) {
+    await guardAssets(live, cwd, store, paths, { overwriteWith: commit });
+    args.push("--no-overwrite-ignore");
+  }
+  await git([...args, "--detach", commit]);
 }
 
 /** A tree entry alone (or Git's stat cache, an LFS pointer or a clean filter)
@@ -200,10 +212,12 @@ export async function assetEvidence(
         const { index, commit } = source;
         if (!prior.has(index)) {
           const ref = epicCheckpointRef(ledger.epicId, index);
+          // rev-parse can substitute refs/heads/<ref> for a missing pin.
           const pin = await gitRun(cwd, [
-            "rev-parse",
+            "show-ref",
             "--verify",
-            `${ref}^{commit}`,
+            "--hash",
+            ref,
           ]);
           prior.set(
             index,
@@ -236,35 +250,60 @@ export async function assetEvidence(
 
 export class AssetRetention extends WorkflowRefusal {}
 
-/** Called inside the mutation lease before a destructive operation. A missing
- * file alone has no bytes to discard. Preserve even index-only new content and
- * raw bytes hidden by ignore rules, index flags or Git clean filters. */
-export async function guardAssetCleanup(
+type Destination =
+  | string
+  | { checkpointRef: string; oid: string }
+  | { overwriteWith: string };
+
+export function guardAssetCleanup(
   live: Live,
   cwd: string,
   store: Pick<WorkflowStore, "secrets">,
-  destination?: string | { checkpointRef: string; oid: string },
+  destination?: Destination,
+) {
+  return guardAssets(live, cwd, store, protectedAssets(live), destination);
+}
+
+/** Called inside the mutation lease before a destructive operation. A missing
+ * file alone has no bytes to discard. Preserve even index-only new content and
+ * raw bytes hidden by ignore rules, index flags or Git clean filters. */
+async function guardAssets(
+  live: Live,
+  cwd: string,
+  store: Pick<WorkflowStore, "secrets">,
+  paths: string[],
+  destination?: Destination,
 ) {
   const delivery = live.delivery;
-  if (!delivery) return;
-  const paths = protectedAssets(live);
-  if (!paths.length) return;
+  if (!delivery || !paths.length) return;
   delivery.assertWorkspace(cwd);
   let risk = "";
   try {
     const head = await delivery.assertTip(cwd);
-    const target =
-      typeof destination === "string"
-        ? destination
-        : (
-            await gitText(cwd, [
-              "rev-parse",
-              "--verify",
-              `${destination?.checkpointRef ?? delivery.view.binding.target.branch}^{commit}`,
-            ])
-          ).trim();
-    if (typeof destination === "object" && target !== destination.oid)
-      throw new Error("Unverified seal");
+    let target: string;
+    if (typeof destination === "string") target = destination;
+    else if (destination && "overwriteWith" in destination) {
+      // A pick or non-forced checkout intentionally changes tracked files.
+      // Only guard paths it can replace, against the owner's current commit.
+      const changed = await committedPaths(
+        cwd,
+        head,
+        destination.overwriteWith,
+      );
+      paths = overlapping(changed, paths);
+      target = head;
+    } else {
+      target = (
+        await gitText(cwd, [
+          "show-ref",
+          "--verify",
+          "--hash",
+          destination?.checkpointRef ?? delivery.view.binding.target.branch,
+        ])
+      ).trim();
+      if (destination && target !== destination.oid)
+        throw new Error("Unverified seal");
+    }
     // Never truncate the protection set to the evidence/prompt preview limit.
     for (let i = 0; i < paths.length && !risk; i += 48) {
       const batch = paths.slice(i, i + 48);

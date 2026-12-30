@@ -1036,6 +1036,90 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
     await f.close();
   }
 });
+it("retains the assignment and latest owner correction on the wire through successive automatic compactions", async () => {
+  const contract =
+    "Goal: repair the parser. Only edit src/parser.ts. Acceptance: pass parser.test.ts.";
+  const normal = [];
+  let summaries = 0;
+  const f = await fixture(
+    (n) => {
+      if (f.session.isCompacting) {
+        summaries++;
+        return response(item);
+      }
+      normal.push(f.requests[n - 1]);
+      const turn = normal.length;
+      if (turn > 3) return response(item);
+      return response(
+        {
+          ...call,
+          id: `fc_${turn}`,
+          call_id: `call_${turn}`,
+          arguments: JSON.stringify({ value: turn }),
+        },
+        true,
+        { input_tokens: 30000, output_tokens: 20, total_tokens: 30020 },
+      );
+    },
+    {
+      unattended: true,
+      effect(value) {
+        f.state.memory.checkpoint(`Owner correction ${value}: pending check`);
+        vi.setSystemTime(Date.now() + 1000);
+      },
+      toolText: "compile failure\n".repeat(1024),
+      settings: {
+        compaction: { enabled: true, reserveTokens: 4000, keepRecentTokens: 0 },
+      },
+    },
+  );
+  try {
+    const running = f.start(contract);
+    await vi.advanceTimersByTimeAsync(0);
+    await running;
+    await f.capture.final();
+    const entries = f.manager.getEntries();
+    const compactions = entries.filter((e) => e.type === "compaction");
+    expect(compactions).toHaveLength(3);
+    expect(summaries).toBe(compactions.length);
+    expect(normal).toHaveLength(4);
+    expect(f.effects).toEqual([1, 2, 3]);
+    expect(f.requests).toHaveLength(7);
+    expect(
+      entries.filter((e) => e.type === "message" && e.message.role === "user"),
+    ).toHaveLength(1);
+    for (const [index, wire] of normal.entries()) {
+      expect(wire.prompt_cache_key).toBe(f.session.sessionId);
+      expect(wire.tools).toEqual(normal[0].tools);
+      expect(wire.input[0]).toEqual(normal[0].input[0]);
+      const input = JSON.stringify(wire.input);
+      expect(input.split(contract)).toHaveLength(2);
+      if (index > 0) {
+        expect(input).toContain(`Owner correction ${index}: pending check`);
+        expect(input).not.toContain(`Owner correction ${index - 1}:`);
+      }
+    }
+    const ended = f.frames.filter(
+      ({ event: e }) =>
+        e.kind === "model-activity" && e.request.phase === "ended",
+    );
+    expect(ended).toHaveLength(normal.length);
+    expect(ended.at(-1).event.request.metrics).toMatchObject({
+      compactions: compactions.length,
+      restoredEntries: 2,
+    });
+    expect(f.failures).toEqual([]);
+    console.log({
+      normalRequests: normal.length,
+      summaries,
+      compactions: compactions.length,
+      effects: f.effects.length,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 it.each([true, false])(
   "overflow recovery uses only Pi compaction and never runs a completed effect again (retry enabled: %s)",
   async (enabled) => {

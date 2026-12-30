@@ -155,6 +155,8 @@ Text redaction does not sanitize words or secrets inside pixels: inspect screens
 ### Comparing screenshots during long tasks
 
 In Cadence mode and its workers, the two newest tool images since the last assistant or user message share one allowance across all tools, including extension `custom` messages.
+A smaller model limit per request or per message reduces that allowance, since providers can combine parallel results into one message.
+User attachments take priority over tool previews under a request limit; if the attachments alone exceed it, choose fewer references or a compatible model.
 With Pi image auto-resizing on, these are previews (up to 960 pixels per side and 256 KiB of base64 each).
 Turning off auto-resizing preserves their original size, not older tool images.
 Image blocking and text-only models suppress tool previews; failed previews become text, not another tool call.
@@ -165,6 +167,7 @@ Workers apply the allowance before Pi clones context and again after context ext
 In a native terminal Pi clones first; Cadence runs in `context_with_system`, after `context` handlers but not necessarily last among other `context_with_system` handlers.
 Trusted extensions that rewrite the provider payload or run later can change what is sent.
 Cadence removes recognizable embedded image data from tool output, not arbitrary encodings or user prose.
+Small PNG previews are checked for damaged chunks without recompression; a preview is not a full integrity check or a visual verdict.
 
 Keep the originals in the appropriate workspace.
 Compare one pair at a time, record paths and observations as text, and read a crop again when detail matters.
@@ -204,6 +207,7 @@ With resizing off, provide previews that already fit.
 Split large sets across milestones: the verdict has room for 64 findings in total.
 Each required file needs its own observation or objective issue.
 The review step ties findings to paths, source digests and the owner's actual check steps.
+Only an image in the corresponding outgoing tool batch counts, not matching text, a previous screenshot or a tool argument.
 A subjective suggestion is not a defect or human approval.
 Missing, changed or unreadable evidence, an unsupported model or a preview absent from the successful request cannot pass.
 Inspect the saved result before resuming; never pay to regenerate merely because review failed.
@@ -224,6 +228,7 @@ This is not authorization to use a paid tool.
 
 Before execution the owner records the key digest and step in private run storage.
 Unknown, succeeded and failed all block another call with this key in this run, even after restart.
+Cancellation after reservation can leave an unknown outcome even if execution never started.
 Check the original step, saved file and provider receipt if uncertain.
 Do not invent a new key to bypass a refusal.
 A successful tool result alone proves neither saving nor visual review, approval or integration.

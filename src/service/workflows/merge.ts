@@ -463,18 +463,21 @@ export class WorkflowMerge {
       cwd,
       "replay-onto-target",
       async (git, attempt) => {
-        await git(detachedCheckout(live, frontier));
+        await detachedCheckout(live, cwd, this.store, frontier, git);
         delivery.moved(frontier);
         // A zero-change delivery is sealed at its own base: `base^..base`
         // has nothing to replay, so the frontier's tree is the candidate's.
-        const picked =
+        const twin =
           sealed === base
             ? undefined
-            : await attempt([
-                "cherry-pick",
-                "--no-commit",
-                await this.twin(live, cwd, p, sealed, base, git),
-              ]);
+            : await this.twin(live, cwd, p, sealed, base, git);
+        if (twin)
+          await guardAssetCleanup(live, cwd, this.store, {
+            overwriteWith: twin,
+          });
+        const picked = twin
+          ? await attempt(["cherry-pick", "--no-commit", twin])
+          : undefined;
         if (picked) {
           unmerged = parseUnmerged(
             await gitText(cwd, ["ls-files", "--unmerged", "-z"]),

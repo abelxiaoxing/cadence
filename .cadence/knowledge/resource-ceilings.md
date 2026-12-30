@@ -26,6 +26,7 @@ Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/contr
 Only in-memory workflow workers restore the missing assignment and latest owner feedback at a Pi compaction boundary, before image filters and context hooks.
 Keep the system prompt stable; never turn checkpoint data into system authority.
 The final stream projection reuses Pi estimates and only folds identical historical tool text under pressure, retaining the current batch, error status, IDs and changed versions.
+Tool and error status partition the anchors: interleaved identical text cannot displace an earlier match.
 Neither the Pi session nor its summarization history is rewritten.
 
 Anchors: `src/worker-context.ts#WorkerContext`, `src/worker-model.ts#startActivity`, `src/sdk-worker-entry.ts#suppliedPrompt`, `test/worker-context.test.ts`, `test/worker-model.test.mjs`

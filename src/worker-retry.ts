@@ -38,7 +38,9 @@ export function requestFailure(
     status && status >= 400
       ? status
       : Number(
-          /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d\d)\b/i.exec(reason)?.[1],
+          /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d\d)\b/i.exec(reason)?.[1] ??
+            // Pi's formatProviderError can carry the only observable status.
+            /^[\w .-]+ API error \(([45]\d\d)\):/i.exec(reason)?.[1],
         );
   if (
     code === 401 ||
@@ -77,7 +79,7 @@ export function requestFailure(
     return "rate-limit";
   if (/timeout|timed? out|ETIMEDOUT/i.test(reason)) return "timeout";
   if (
-    /ECONN(?:RESET|ABORTED|REFUSED)|EPIPE|EAI_AGAIN|ENOTFOUND|fetch failed|network error|connection (?:error|lost|closed|reset|refused)|socket hang up|websocket (?:error|closed)|stream (?:ended|disconnected|was interrupted)|other side closed/i.test(
+    /^terminated$|ECONN(?:RESET|ABORTED|REFUSED)|EPIPE|EAI_AGAIN|ENOTFOUND|fetch failed|network error|connection (?:error|lost|closed|reset|refused)|socket hang up|websocket (?:error|closed)|stream (?:ended|disconnected|was interrupted)|other side closed/i.test(
       reason,
     )
   )
@@ -181,9 +183,14 @@ export class WorkerRetry {
           : { baseDelayMs: delay, maxAgentDelayMs: delay }),
       },
       // A terminal request failure must not itself trigger another model call
-      // for a threshold summary. Pi alone owns one overflow/length recovery.
+      // for a threshold summary. Pi's overflow recovery has no backoff, so
+      // never let ambiguous overflow text bypass a server's Retry-After.
       compaction: {
-        enabled: this.compact && enabled && (overflow || failure === "length"),
+        enabled:
+          this.compact &&
+          enabled &&
+          !hint &&
+          (overflow || failure === "length"),
       },
     });
     this.overridden = true;

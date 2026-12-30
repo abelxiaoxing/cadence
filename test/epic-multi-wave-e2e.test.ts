@@ -579,6 +579,14 @@ describe("Cross-module multi-wave rolling Epic E2E (Scenario 3)", () => {
       expect(
         existsSync(join(dirname(dirname(alphaWt!)), ".cadence-retain")),
       ).toBe(false);
+      // Neither assignment paths nor disposable development pins are needed
+      // to recover the exact blob advertised to Wave 1.
+      expect(git("for-each-ref", "refs/cadence/runs")).toBe("");
+      const pinned = git("show-ref", "--verify", "--hash", ref0);
+      expect(git("rev-parse", `${pinned}:src/alpha.ts`)).toBe(blob);
+      expect(git("cat-file", "blob", blob)).toBe(
+        wave1PlannerObservedFiles.alpha.trim(),
+      );
     } finally {
       lease.release();
     }

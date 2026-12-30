@@ -57,6 +57,8 @@ export function createLocalBashOperations() {}
 export function createLocalPowerShellOperations() {}
 export function createPowerShellTool() {}
 export function createReadOnlyTools() {}
+export function resizeImage() {}
+export function estimateTokens() {}
 export class DefaultResourceLoader {}
 export function createCodemodeExtension() {}
 export function createMcpExtension() {}
@@ -77,6 +79,8 @@ export function createToolSearchExtension() {}
 export class InMemoryCredentialStore {}
 export class InMemoryModelsStore {}
 export function getSupportedThinkingLevels() { return ["off"]; }
+export function isContextOverflow() {}
+export function retryDelayMs() {}
 `,
   );
   for (const [name, body] of Object.entries(options?.apiFiles ?? {})) {
@@ -170,6 +174,15 @@ export const SettingsManager = { fromStorage() {} };
   });
   const fallback = await loadPiSdk(incompleteAgent, {});
   expect(fallback.source).toBe("bundled");
+
+  const noRecovery = join(root, "no-recovery");
+  makeFakeRelease(noRecovery, "1.11.0-no-recovery", {
+    piAiCode: `export function createProvider() {}
+export class InMemoryCredentialStore {}
+export class InMemoryModelsStore {}
+export function getSupportedThinkingLevels() { return ["off"]; }`,
+  });
+  expect((await loadPiSdk(noRecovery, {})).source).toBe("bundled");
 
   // Full surface loads as managed, and loadPiAiApi loads only from managed pi-ai
   // without falling through to bundled @earendil-works/pi-ai/api/*.

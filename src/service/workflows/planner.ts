@@ -984,6 +984,9 @@ export class WorkflowPlanner {
           this.store.confirmedLinks(live, cwd),
         );
         if (commit) {
+          await guardAssetCleanup(live, cwd, this.store, {
+            overwriteWith: commit,
+          });
           await git(["cherry-pick", "--no-edit", commit]);
           const picked = await gitHead(cwd);
           const pickedFiles = await assertWorkflowCommit(

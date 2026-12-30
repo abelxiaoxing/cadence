@@ -33,7 +33,11 @@ import {
   uncommitted,
 } from "../workflow-landing.ts";
 import { assertBaseline } from "./acceptance.ts";
-import { detachedCheckout, guardAssetCleanup } from "./asset-evidence.ts";
+import {
+  AssetRetention,
+  detachedCheckout,
+  guardAssetCleanup,
+} from "./asset-evidence.ts";
 import type { WorkflowCarryOver } from "./carryover.ts";
 import { waveLandingWitness } from "./epic-store.ts";
 import type { WorkflowMerge } from "./merge.ts";
@@ -208,7 +212,7 @@ export class WorkflowLander {
           cwd,
           "follow-landing",
           async (git) => {
-            await git(detachedCheckout(live, carried.commit));
+            await detachedCheckout(live, cwd, this.store, carried.commit, git);
           },
           isPauseNowAborted(live) ? { protectedSettlement: true } : false,
         );
@@ -217,6 +221,7 @@ export class WorkflowLander {
         if (
           !(
             error instanceof WorkflowFailure ||
+            error instanceof AssetRetention ||
             (error instanceof ContractError && isDispatchAborted(live))
           )
         )
@@ -498,6 +503,9 @@ export class WorkflowLander {
           cwd,
           "take-along",
           async (_, attempt) => {
+            await guardAssetCleanup(live, cwd, this.store, {
+              overwriteWith: twin,
+            });
             // Exit 1 leaves the files whose values are recomputed unmerged.
             const picked = await attempt(["cherry-pick", "--no-commit", twin]);
             if (picked.exitCode !== 0 && picked.exitCode !== 1)
@@ -576,7 +584,7 @@ export class WorkflowLander {
     const tip = members[members.length - 1].commit;
     if ((await gitHead(cwd)) !== tip)
       await this.runner.gitStep(live, cwd, "group-tip", async (git) => {
-        await git(detachedCheckout(live, tip));
+        await detachedCheckout(live, cwd, this.store, tip, git);
       });
     const groupBaseline = new Set(await worktreeResidue(cwd));
     const restoreTip = async () => {
@@ -647,7 +655,6 @@ export class WorkflowLander {
         const own = members[0].commit;
         const record = live.landing.together.records.get(live.run.id);
         if (!record) throw new ContractError("stale");
-        delivery.update(own);
         delivery.view.candidate = own;
         delivery.view.acceptance = record;
         delivery.view.integration.after = own;
@@ -662,7 +669,8 @@ export class WorkflowLander {
         this.store.save(live);
         if (own !== tip)
           await this.runner.gitStep(live, cwd, "own-commit", async (git) => {
-            await git(["checkout", "--detach", own]);
+            await detachedCheckout(live, cwd, this.store, own, git);
+            delivery.carried(own, delivery.candidateBase(), record, true);
           });
       }
       return landed;

@@ -3,6 +3,7 @@ import {
   type AssistantMessage,
   createAssistantMessageEventStream,
   type ImageContent,
+  normalizeContext,
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import {
@@ -12,6 +13,7 @@ import {
 import { expect, it, vi } from "vitest";
 import {
   bindWorkerImageBudget,
+  projectSummaryImages,
   projectToolImages,
 } from "../src/tool-image-budget.ts";
 
@@ -123,6 +125,76 @@ it("shares two slots across tools, preserves text and failures, and respects Pi 
   );
   expect(images(kept)).toEqual([raw, raw]);
   expect(resize).not.toHaveBeenCalled();
+});
+
+it("reserves catalog capacity for original attachments and applies per-message limits across hooks", async () => {
+  const original: AgentMessage = {
+    role: "user",
+    timestamp: 0,
+    content: [pixel, pixel],
+  };
+  const batch = [original, result("one", pixel), result("two", pixel, pixel)];
+  const observe = vi.fn();
+  const agent: Pick<Agent, "transformContext"> = {
+    async transformContext(input) {
+      expect(images(input)).toHaveLength(1);
+      return [...structuredClone(input), result("hook", pixel, pixel)];
+    },
+  };
+  bindWorkerImageBudget(
+    agent,
+    { limits: { maxPerRequest: 3 } },
+    vi.fn(),
+    observe,
+  );
+  const sent = await agent.transformContext!(batch);
+  expect(sent[0]).toEqual(original);
+  expect(images(sent)).toHaveLength(1);
+  expect(images(sent.slice(-1))).toEqual([pixel]);
+  expect(observe).toHaveBeenCalledWith(
+    expect.objectContaining({ imageLimit: 1, toolImages: 1, omittedImages: 4 }),
+  );
+  const split = await projectToolImages(
+    batch,
+    { limits: { maxPerMessage: 1 } },
+    vi.fn(),
+  );
+  // The Chat Completions adapter emits all parallel pictures as one message.
+  expect(images(split)).toEqual([pixel]);
+  expect(images(split.slice(2))).toEqual([pixel]);
+  expect(images(batch)).toHaveLength(3);
+});
+
+it("keeps checksum-damaged PNGs and wrapped encoded bytes out of previews and summaries without stripping nearby evidence", async () => {
+  const bytes = Buffer.from(pixel.data, "base64");
+  bytes[42] ^= 1;
+  const text = `frame.png data:image/png;base64,${pixel.data.slice(0, 42)}\r\n${pixel.data.slice(42)}\nfailed check`;
+  const raw = {
+    ...result("one", { ...pixel, data: bytes.toString("base64") }),
+    details: { path: "frame.png" },
+    structuredContent: { data: pixel.data },
+  };
+  raw.content[0] = { type: "text", text };
+  const resize = vi.fn();
+  const projected = await projectToolImages([raw], {}, resize);
+  const cleaned = "frame.png [Inline image omitted.]\nfailed check";
+  expect(projected[0]).toMatchObject({
+    details: raw.details,
+    content: [
+      { text: cleaned },
+      { text: expect.stringContaining("not inspected") },
+    ],
+  });
+  expect(projected[0]).not.toHaveProperty("structuredContent");
+  expect(resize).not.toHaveBeenCalled();
+  expect(
+    projectSummaryImages(
+      normalizeContext({
+        messages: [{ role: "user", timestamp: 0, content: text }],
+      }),
+    ).messages[0].content,
+  ).toBe(cleaned);
+  expect(raw.content[0]).toMatchObject({ text });
 });
 
 it("decodes only selected images after the preceding transform, never echoing failed pixels or errors", async () => {

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import type {
   ExtensionAPI,
   ToolCallEvent,
+  ToolExecutionEndEvent,
   ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { RouteCheck } from "./route-session.ts";
@@ -120,22 +121,33 @@ export class GenerationClaims {
     );
   }
 
-  after(event: ToolResultEvent, signal?: AbortSignal) {
-    if (event.toolName === "cadence_report") this.reporting = false;
+  after(event: ToolResultEvent | ToolExecutionEndEvent, signal?: AbortSignal) {
+    if (event.type === "tool_result" && event.toolName === "cadence_report")
+      this.reporting = false;
     if (!this.calls.size) return;
     const call = this.calls.get(event.toolCallId);
-    // Pi forwards the same validated argument object to both extension hooks.
     if (
       !call?.ticket ||
       call.name !== event.toolName ||
       call.parent !== event.parentToolCallId ||
-      call.input !== event.input ||
       typeof event.isError !== "boolean"
     )
       return;
+    // A nested caller can abort its own signal during reservation. Pi skips
+    // execute and tool_result, emitting only an error end without duration.
+    // Retire that ticket, never infer an execution outcome from the ID.
+    if (event.type === "tool_execution_end") {
+      if (!call.parent || !event.isError || event.durationMs !== undefined)
+        return;
+    } else if (call.input !== event.input) return;
     const ticket = call.ticket;
     call.ticket = undefined;
-    const status = event.isError ? "failed" : "succeeded";
+    const status =
+      event.type === "tool_execution_end"
+        ? "unknown"
+        : event.isError
+          ? "failed"
+          : "succeeded";
     return this.exchange(`generation:${status}:${ticket}`, signal).then(() => {
       this.calls.delete(event.toolCallId);
     });

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { crc32 } from "node:zlib";
 import type {
   ImageContent,
+  ModelImageInputLimits,
   TextContent,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
@@ -17,6 +19,7 @@ type ImageSettings = {
   autoResize?: boolean;
   blockImages?: boolean;
   supportsImages?: boolean;
+  limits?: ModelImageInputLimits;
 };
 type Resize = typeof resizeImage;
 type Block = ImageContent | TextContent;
@@ -44,8 +47,10 @@ function note(text: string): TextContent {
 
 // Match image data URIs and recognizable raw PNG, JPEG, GIF and WebP values,
 // not arbitrary long identifiers, opaque signatures or user-authored text.
+// Wrapped encoders emit whole base64 lines and sometimes a short padded
+// last line. Do not swallow an ordinary diagnostic following the image.
 const INLINE_IMAGE =
-  /(?:data:image\/[\w.+-]+;base64,|(?:iVBORw0KGgo|\/9j\/|R0lGOD[lh]|UklGR[\w+/]{6}XRUJQ)[\w+/]{20})[\w+/]*={0,2}/gi;
+  /(?:data:image\/[\w.+-]+;base64,|(?:iVBORw0KGgo|\/9j\/|R0lGOD[lh]|UklGR[\w+/]{6}XRUJQ)[\w+/]{20})[\w+/]*(?:\r?\n(?:[a-z0-9+/]{32,}(?=\r?\n|$)|[a-z0-9+/]+(?=={1,2}(?:\s|$))))*={0,2}/gi;
 function withoutPixels(text: string): string {
   return text.length < 20
     ? text
@@ -135,6 +140,26 @@ function imageMetadata(value: unknown): boolean {
   return visit(value, 0);
 }
 
+// A valid header and IEND alone don't prove an intact thumbnail. Check PNG
+// framing and chunk checksums without inflating or re-encoding the pixels.
+function intactPng(bytes: Buffer) {
+  let pixels = false;
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const length = bytes.readUInt32BE(at);
+    const end = at + 8 + length;
+    if (
+      end + 4 > bytes.length ||
+      crc32(bytes.subarray(at + 4, end)) !== bytes.readUInt32BE(end)
+    )
+      return false;
+    const kind = bytes.toString("ascii", at + 4, at + 8);
+    if (kind === "IDAT" && length) pixels = true;
+    if (kind === "IEND") return pixels && !length && end + 4 === bytes.length;
+    at = end + 4;
+  }
+  return false;
+}
+
 const UNAVAILABLE = "[Tool preview unavailable; image not inspected.]";
 async function preview(image: ImageContent, resize: Resize): Promise<Block[]> {
   try {
@@ -161,7 +186,9 @@ async function preview(image: ImageContent, resize: Resize): Promise<Block[]> {
           (mimeType !== "image/jpeg" ||
             bytes.readUInt16BE(bytes.length - 2) === 0xffd9)
         )
-          return [image];
+          return mimeType === "image/png" && !intactPng(bytes)
+            ? [note(UNAVAILABLE)]
+            : [image];
       } catch {
         // The upload header reader covers fewer formats than Pi.
       }
@@ -188,10 +215,23 @@ async function preview(image: ImageContent, resize: Resize): Promise<Block[]> {
   return [note(UNAVAILABLE)];
 }
 
-function imageLimit(settings: ImageSettings) {
-  return settings.blockImages || settings.supportsImages === false
-    ? 0
-    : CURRENT_IMAGES;
+function imageLimit(settings: ImageSettings, messages: Messages) {
+  if (settings.blockImages || settings.supportsImages === false) return 0;
+  // Pi adapters can combine parallel outputs into a single provider message.
+  const limit = Math.min(
+    CURRENT_IMAGES,
+    settings.limits?.maxPerMessage ?? CURRENT_IMAGES,
+  );
+  let available = settings.limits?.maxPerRequest;
+  if (available === undefined) return limit;
+  // Count original user images once before hooks. A stricter model catalog
+  // can reduce the tool allowance, never remove an attachment to make room.
+  for (const message of messages) {
+    if (message.role === "user" && Array.isArray(message.content))
+      for (const block of message.content)
+        if (block.type === "image") available--;
+  }
+  return Math.max(0, Math.min(available, limit));
 }
 
 /** Only the pending tool batch needs pixels. Pi converts extension messages
@@ -208,7 +248,13 @@ export async function projectToolImages(
   },
 ): Promise<Messages> {
   signal?.throwIfAborted();
-  let remaining = imageLimit(settings);
+  // Hook-created user-role images spend slots, they aren't attachments to
+  // deduct a second time from the original catalog allowance.
+  let remaining =
+    attachments && !attachments.collecting && stats
+      ? stats.imageLimit
+      : imageLimit(settings, messages);
+  if (stats) stats.imageLimit = remaining;
   let current = true;
   let next: Messages | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -261,18 +307,21 @@ export async function projectToolImages(
     )
       continue;
     let projected = message;
-    if (
-      message.role !== "user" &&
-      ("structuredContent" in message ||
-        (message.details !== undefined && imageMetadata(message.details)) ||
-        (message.role === "toolResult" &&
-          message.nestedCalls &&
-          imageMetadata(message.nestedCalls)))
-    ) {
-      projected = { ...message };
-      delete projected.details;
-      if ("structuredContent" in projected) delete projected.structuredContent;
-      if (projected.role === "toolResult") delete projected.nestedCalls;
+    if (message.role !== "user") {
+      const details =
+        message.details !== undefined && imageMetadata(message.details);
+      const nested =
+        message.role === "toolResult" &&
+        message.nestedCalls &&
+        imageMetadata(message.nestedCalls);
+      if (details || nested || "structuredContent" in message) {
+        projected = { ...message };
+        if (details) delete projected.details;
+        if ("structuredContent" in projected)
+          delete projected.structuredContent;
+        if (nested && projected.role === "toolResult")
+          delete projected.nestedCalls;
+      }
     }
     const source = message.content;
     if (typeof source === "string") {
@@ -316,7 +365,7 @@ export async function projectToolImages(
                 ? "Image reading is disabled."
                 : settings.supportsImages === false
                   ? "[Model cannot inspect images.]"
-                  : "[Image over budget; inspect at most two at a time.]",
+                  : "[Image over budget; inspect in a smaller batch.]",
           );
           continue;
         }
@@ -363,7 +412,7 @@ export function bindWorkerImageBudget(
     const stats = {
       contextMs: 0,
       imageMs: 0,
-      imageLimit: imageLimit(settings),
+      imageLimit: 0,
       toolImages: 0,
       historyImages: 0,
       omittedImages: 0,

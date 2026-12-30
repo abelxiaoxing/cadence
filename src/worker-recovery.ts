@@ -78,8 +78,9 @@ export class EngineerRecovery {
         if (
           message.stopReason === "error" &&
           typeof message.errorMessage === "string" &&
+          // Keep ownership even when exhausted: trailing provider retry
+          // advice must not open Pi's transport budget on the final refusal.
           MALFORMED_TOOL_CALL.test(message.errorMessage) &&
-          this.malformedRetries < MAX_MALFORMED_RETRIES &&
           !parent.aborted &&
           !this.canceled()
         ) {

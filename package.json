@@ -138,6 +138,7 @@
     "lint": "biome check . && rumdl check .",
     "test": "vitest run --tags-filter=!slow",
     "test:target": "vitest run --tags-filter=!slow",
+    "test:stress": "node scripts/stress.mjs",
     "check:agents": "node scripts/check-agents.mjs",
     "status": "node src/operator-cli.mjs status",
     "runs": "node src/operator-cli.mjs runs",

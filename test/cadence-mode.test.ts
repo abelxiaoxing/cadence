@@ -1234,6 +1234,30 @@ it("only active native Cadence projects tool images out of later requests", asyn
   await h.emit("session_shutdown");
 });
 
+it("keeps native user attachments ahead of tool previews on a limited image model", async () => {
+  const h = host();
+  await h.start();
+  h.ctx.model.input = ["text", "image"];
+  h.ctx.model.inputLimits = { images: { maxPerRequest: 1 } };
+  const picture = {
+    type: "image",
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+  const messages = [
+    { role: "user", content: [picture] },
+    { role: "toolResult", toolCallId: "read-1", content: [picture] },
+  ];
+  const [projected] = await h.emit("context_with_system", { messages });
+  expect(projected.messages[0]).toBe(messages[0]);
+  expect(projected.messages[1]).toMatchObject({
+    toolCallId: "read-1",
+    content: [{ type: "text" }],
+  });
+  expect(messages[1].content).toEqual([picture]);
+  await h.emit("session_shutdown");
+});
+
 it("older injected context is filtered; a disabled mode leaves none", async () => {
   const h = host();
   await h.start();

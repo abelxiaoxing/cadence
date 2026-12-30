@@ -53,6 +53,17 @@ Fast root suites load `test/no-fsync.mjs` to avoid redundant disk sync latency w
 
 Anchors: `test/no-fsync.mjs`, `test/service-package.test.ts`
 
+### Offline endurance diagnosis is opt-in
+
+With the same private temp setup, `bun run test:stress` builds the service bundles and compares fresh Node processes running the same Pi tools and serialized Responses requests, with an in-memory HTTP exchange.
+The control retains raw images; the projected run uses the Worker budgets.
+Compare request bytes, not local wall time, to assess transfer savings.
+CPU includes the fixture, heap samples follow forced GC and RSS includes allocator retention.
+An unchanged prompt prefix is not a measured cache hit.
+The remaining targeted tests exercise real Pi compaction, loopback failures, generation receipts, Git handoff, cancellation and both clients without a production owner.
+
+Anchors: `scripts/stress.mjs`, `test/long-running.mjs`, `test/worker-model.test.mjs`
+
 ### Independent comparison for an agreement that freezes test registrations
 
 For this repository's Live audits, run `node <trusted-copy>/scripts/check-vitest-registrations.mjs <full-base-oid>` from the sealed candidate as an explicitly approved fast check, not a new universal release prerequisite.

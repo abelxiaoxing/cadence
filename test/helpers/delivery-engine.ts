@@ -218,6 +218,7 @@ export function repository(branchName = "main") {
         secrets: () => [],
         coordination: {
           stateHome: state,
+          store: coordination.store,
           files: {
             read: (path: string) =>
               records.has(path)

@@ -18,6 +18,7 @@ import { createWorkerToolkit } from "../src/worker-toolkit.ts";
 import { VisualReview, visualRefusal } from "../src/worker-visual.ts";
 import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { repository } from "./helpers/delivery-engine.ts";
+import { pngBytes } from "./helpers/images.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const data =
@@ -101,6 +102,23 @@ it("refuses unavailable image input, unsupported transport, proxies and nonzero 
   expect(visualRefusal(model, runtime, false)).toContain("disabled");
 });
 
+function responses(messages) {
+  return JSON.stringify({
+    input: messages.map((m) => ({
+      type: "function_call_output",
+      call_id: m.toolCallId.split("|", 1)[0],
+      output: m.content.map((block) =>
+        block.type === "image"
+          ? {
+              type: "input_image",
+              image_url: `data:${block.mimeType};base64,${block.data}`,
+            }
+          : { type: "input_text", text: block.text },
+      ),
+    })),
+  });
+}
+
 function review(
   paths = [path],
   resize = async () => ({ data, mimeType: "image/png", width: 1, height: 1 }),
@@ -121,34 +139,19 @@ function review(
     await kit.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  const read = async (name) => ({
+  const read = async (name, id = name) => ({
     role: "toolResult",
-    toolCallId: name,
+    toolCallId: id,
     toolName: "read",
     isError: false,
     timestamp: 1,
-    ...(await defs
-      .find((t) => t.name === "read")
-      .execute(name, { path: name })),
+    ...(await defs.find((t) => t.name === "read").execute(id, { path: name })),
   });
   const send = vi.fn(async () => new Response("ok"));
   const request = async (
     messages,
     reason = "toolUse",
-    body = JSON.stringify({
-      input: [
-        {
-          output: messages.flatMap((m) =>
-            m.content
-              .filter((b) => b.type === "image")
-              .map((b) => ({
-                type: "input_image",
-                image_url: `data:image/png;base64,${b.data}`,
-              })),
-          ),
-        },
-      ],
-    }),
+    body = responses(messages),
   ) => {
     const transport = visual.transport(messages, send);
     await transport(baseUrl, { body });
@@ -226,11 +229,171 @@ it("binds projected pixels to a successful response and the unchanged checkout, 
 it("never credits a third omitted image, even with identical pixels; accepts a separate successful batch", async () => {
   const paths = [path, "b.png", "c.png"];
   const { read, request, submit } = review(paths);
-  const messages = await Promise.all(paths.map(read));
+  const messages = await Promise.all(paths.map((name) => read(name)));
   await request(await projectToolImages(messages, {}, vi.fn()));
   expect((await submit()).verdict).toBe("escalate");
   await request([await read(path)]);
   expect((await submit()).verdict).toBe("approved");
+});
+
+it("ignores lookalike text, tool arguments, other calls and historical pixels even with reused IDs", async () => {
+  const { read, request, submit } = review();
+  const uri = `data:image/png;base64,${data}`;
+  const output = { type: "input_image", image_url: uri };
+  const history = {
+    type: "function_call_output",
+    call_id: "call",
+    output: [output],
+  };
+  for (const payload of [
+    { messages: [{ role: "user", content: uri }] },
+    {
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", input: { data } }] },
+      ],
+    },
+    { input: [{ ...history, call_id: "other" }] },
+    {
+      input: [
+        history,
+        { type: "function_call", call_id: "call" },
+        { ...history, output: "omitted" },
+      ],
+    },
+    { input: [{ ...history, output: [{ type: "input_text", text: uri }] }] },
+  ]) {
+    await request(
+      [await read(path, "call|item")],
+      "toolUse",
+      JSON.stringify(payload),
+    );
+    expect((await submit()).verdict).toBe("escalate");
+  }
+  await request([await read(path, "call|item")]);
+  expect((await submit()).verdict).toBe("approved");
+});
+
+it("refuses credentialed or non-HTTP destinations and never carries an old response into a new attempt", async () => {
+  const { visual, read, submit, send } = review();
+  const messages = [await read(path)];
+  const stale = visual.transport(messages, send);
+  for (const url of [
+    "http://name:password@127.0.0.1:8123/",
+    "blob:http://127.0.0.1:8123/object",
+    "http://127.0.0.1:8124/",
+  ])
+    await expect(stale(url)).rejects.toThrow("destination");
+  expect(send).not.toHaveBeenCalled();
+  const current = visual.transport(messages, send);
+  await stale(baseUrl, { body: responses(messages) });
+  await current(baseUrl, { body: "{}" });
+  visual.assistantEnd("toolUse");
+  expect((await submit()).verdict).toBe("escalate");
+});
+
+it("binds identical previews to their own result, not a missing neighbor or a colliding call ID", async () => {
+  const other = "next.png";
+  const { read, request, submit } = review([path, other]);
+  const first = await read(path);
+  const second = await read(other);
+  await request(
+    [first, second],
+    "toolUse",
+    responses([first, { ...second, content: [] }]),
+  );
+  await request([await read(path)]);
+  expect((await submit()).verdict).toBe("escalate");
+  const duplicates = await Promise.all([
+    read(path, "same"),
+    read(other, "same"),
+  ]);
+  await request(duplicates);
+  await request([await read(path)]);
+  expect((await submit()).verdict).toBe("escalate");
+  await request([await read(other)]);
+  expect((await submit()).verdict).toBe("approved");
+});
+
+it("uses the latest delivered bytes for repeated reads and checks every suggestion digest regardless of order", async () => {
+  const { cwd, read, request, submit } = review();
+  const first = await read(path, "before");
+  const next = pngBytes();
+  writeFileSync(join(cwd, path), next);
+  await request([first, await read(path, "after")]);
+  const approved = await submit();
+  expect(approved.verdict).toBe("approved");
+  expect(approved.findings[0].acceptanceRef).toBe(
+    `visual:observation:sha256:${hash(next)}`,
+  );
+  const suggestion = {
+    ...approved.findings[0],
+    acceptanceRef: `visual:suggestion:sha256:${hash(bytes)}`,
+  };
+  approved.findings.unshift(suggestion);
+  expect((await checkVisualEvidence(cwd, [path], approved)).verdict).toBe(
+    "escalate",
+  );
+  suggestion.acceptanceRef = `visual:suggestion:sha256:${hash(next)}`;
+  expect((await checkVisualEvidence(cwd, [path], approved)).verdict).toBe(
+    "approved",
+  );
+});
+
+it("accepts only current tool attachments in Anthropic Messages and grouped Chat Completions", async () => {
+  const { read, request, submit } = review([path, "second.png"]);
+  const source = { type: "base64", media_type: "image/png", data };
+  const anthropic = {
+    role: "user",
+    content: [
+      {
+        type: "tool_result",
+        tool_use_id: "first",
+        content: [{ type: "image", source }],
+      },
+    ],
+  };
+  await request(
+    [await read(path, "first")],
+    "toolUse",
+    JSON.stringify({ messages: [anthropic] }),
+  );
+  const tool = {
+    role: "tool",
+    tool_call_id: "second",
+    content: "Second tool result",
+  };
+  const attachment = {
+    type: "image_url",
+    image_url: { url: `data:image/png;base64,${data}` },
+  };
+  const images = {
+    role: "user",
+    content: [
+      { type: "text", text: "Attached image(s) from tool result:" },
+      attachment,
+    ],
+  };
+  await request(
+    [await read("second.png", "second")],
+    "toolUse",
+    JSON.stringify({ messages: [tool, images, tool] }),
+  );
+  expect((await submit()).verdict).toBe("escalate");
+  await request(
+    [await read("second.png", "second")],
+    "toolUse",
+    JSON.stringify({ messages: [tool, images] }),
+  );
+  expect((await submit()).verdict).toBe("approved");
+  await request(
+    [await read(path, "first"), await read("second.png", "second")],
+    "toolUse",
+    JSON.stringify({
+      messages: [{ ...tool, tool_call_id: "first" }, tool, images],
+    }),
+  );
+  await request([await read(path)]);
+  expect((await submit()).verdict).toBe("escalate");
 });
 
 it("rejects an unwitnessed approval in the existing Wave review step and uses owner check IDs, not model text", async () => {

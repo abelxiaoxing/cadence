@@ -249,10 +249,14 @@ export async function openWorkerSession(
             return generation?.before(event, ctx.signal);
           });
           // This hook also covers tools registered after session_start (MCP).
-          if (generation)
+          if (generation) {
             pi.on("tool_result", (event, ctx) =>
               generation.after(event, ctx.signal),
             );
+            pi.on("tool_execution_end", (event, ctx) =>
+              generation.after(event, ctx.signal),
+            );
+          }
           if (ingress) pi.on("tool_result", (event) => ingress.result(event));
           if (nested) {
             pi.on("tool_execution_start", (e) =>

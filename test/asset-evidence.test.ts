@@ -54,21 +54,25 @@ async function fixture(acceptance: string) {
 
 it("distinguishes committed, missing, changed and ignored bytes without adding or exposing them", async () => {
   const { f, live, cwd } = await fixture(
-    "Create [preserve-asset:a.txt] and [preserve-asset:ignored/sample.png]\n[preserve-asset:absent.bin]",
+    "Create [preserve-asset:a.txt] and [preserve-asset:ignored/sample.png]\n[preserve-asset:absent.bin] [preserve-asset:loose.bin]",
   );
   const blob = f.git("rev-parse", "HEAD:a.txt");
   mkdirSync(join(cwd, "ignored"));
   writeFileSync(join(cwd, "ignored/sample.png"), "not part of any prompt");
+  writeFileSync(join(cwd, "loose.bin"), "untracked");
   const first = await assetEvidence(live, cwd, secrets, f.base);
   expect(first).toContain(`saved, committed; HEAD blob=${blob}`);
   expect(first).toContain('"ignored/sample.png": saved, ignored');
   expect(first).toContain('"absent.bin": missing');
+  expect(first).toContain('"loose.bin": saved, not committed');
   expect(first).not.toContain("not part of any prompt");
   expect(first).not.toContain(cwd);
   expect(
     await assetEvidence(live, cwd, { secrets: () => ["sample.png"] }),
   ).not.toContain("sample.png");
-  expect(f.gitAt(cwd, "ls-files", "--", "ignored/sample.png")).toBe("");
+  expect(
+    f.gitAt(cwd, "ls-files", "--", "ignored/sample.png", "loose.bin"),
+  ).toBe("");
   writeFileSync(join(cwd, "a.txt"), "tampered");
   f.gitAt(cwd, "update-index", "--assume-unchanged", "a.txt");
   expect(await assetEvidence(live, cwd, secrets)).toContain("changed vs HEAD");
@@ -76,6 +80,20 @@ it("distinguishes committed, missing, changed and ignored bytes without adding o
     guardAssetCleanup(live, cwd, secrets, f.base),
   ).rejects.toBeInstanceOf(AssetRetention);
   expect(live.notes[0]).toContain("changed vs HEAD");
+
+  // Git's text normalization hides bytes a normal checkout could overwrite.
+  f.gitAt(cwd, "update-index", "--no-assume-unchanged", "a.txt");
+  writeFileSync(join(f.root, ".git/info/attributes"), "a.txt text eol=lf\n");
+  writeFileSync(join(cwd, "a.txt"), "before\r\n");
+  writeFileSync(join(f.root, "a.txt"), "upstream\n");
+  f.git("commit", "-qam", "incoming asset");
+  expect(f.gitAt(cwd, "status", "--porcelain", "--", "a.txt")).toBe("");
+  await expect(
+    guardAssetCleanup(live, cwd, secrets, { overwriteWith: f.head(f.root) }),
+  ).rejects.toMatchObject({
+    detail: expect.stringContaining("changed vs HEAD"),
+  });
+  expect(readFileSync(join(cwd, "a.txt"), "utf8")).toBe("before\r\n");
 });
 
 it("rejects a matching path with a different committed blob and preserves index-only edits", async () => {
@@ -113,6 +131,17 @@ it("rejects a matching path with a different committed blob and preserves index-
   expect(await assetEvidence(live, cwd, secrets)).toContain(
     "Wave 0 recovery unconfirmed",
   );
+  // A branch whose short name looks like the missing private pin must never
+  // stand in for that pin, even when it resolves to exactly the recorded OID.
+  f.git("update-ref", "-d", ref, commit);
+  f.git("update-ref", `refs/heads/${ref}`, f.base);
+  expect(await assetEvidence(live, cwd, secrets)).toContain(
+    "Wave 0 recovery unconfirmed",
+  );
+  f.git("update-ref", `refs/heads/${ref}`, commit, f.base);
+  await expect(
+    guardAssetCleanup(live, cwd, secrets, { checkpointRef: ref, oid: commit }),
+  ).rejects.toBeInstanceOf(AssetRetention);
   await expect(
     guardAssetCleanup(live, cwd, secrets, f.base),
   ).rejects.toBeInstanceOf(AssetRetention);

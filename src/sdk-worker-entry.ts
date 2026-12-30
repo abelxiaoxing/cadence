@@ -874,6 +874,7 @@ try {
         ...workerRuntime.settings.images,
         ...(envelope.visual === "isolate" ? { blockImages: true } : {}),
         supportsImages: model.input?.includes("image"),
+        limits: model.inputLimits?.images,
       },
       sdk.codingAgent.resizeImage,
       (stats) => {

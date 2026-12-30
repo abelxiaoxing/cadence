@@ -1985,6 +1985,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       {
         ...pi.getSettings().images,
         supportsImages: ctx.model?.input?.includes("image"),
+        limits: ctx.model?.inputLimits?.images,
       },
       resizePreview,
       ctx.signal,

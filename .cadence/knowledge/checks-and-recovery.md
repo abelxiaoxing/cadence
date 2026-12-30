@@ -69,7 +69,7 @@ Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/s
 
 Only active milestone acceptance declares local review paths.
 The pinned verifier checks image support, prices and direct local HTTP before inference.
-Its guarded read binds source bytes to decoded previews, matching projected pixels to a successful transport and assistant turn.
+Its guarded read binds source bytes to decoded previews, matching the current batch, call IDs and image blocks in Pi's HTTP encoding to a successful transport and assistant turn.
 The owner rechecks file identity and supplies actual check IDs.
 Missing evidence escalates; an observation is not a gate or human approval.
 Replays and joint tips cannot inherit changed pixels.

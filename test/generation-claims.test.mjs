@@ -271,6 +271,10 @@ it("guards Pi dynamic and nested parallel calls before execution and keeps contr
       `
       import { appendFileSync } from 'node:fs';
       export default pi => pi.on('session_start', () => {
+        const cancel = new AbortController();
+        pi.on('tool_call', event => {
+          if (event.parentToolCallId && event.input.cadenceKey === 'canceled') cancel.abort();
+        });
         const tool = { label: 'fixture', description: 'fixture', parameters: ${JSON.stringify(parameters)},
           async execute(id, args) {
             appendFileSync(${JSON.stringify(events)}, args.cadenceKey + ' ');
@@ -282,7 +286,8 @@ it("guards Pi dynamic and nested parallel calls before execution and keeps contr
         pi.registerTool({ ...tool, name: 'generate_once_alt' });
         pi.registerTool({ ...tool, name: 'generate_once_invalid', parameters: {type:'object',properties:{}} });
         pi.registerTool({ ...tool, name: 'delegate', async execute(id, args, signal, update, ctx) {
-          await Promise.all(['a','b','c'].map(cadenceKey => ctx.executeTool('${marked}', {cadenceKey})));
+          await Promise.all(['a','b','c','canceled'].map(cadenceKey => ctx.executeTool('${marked}', {cadenceKey},
+            cadenceKey === 'canceled' ? {signal: cancel.signal} : {})));
           return {content:[]};
         }});
       });
@@ -343,6 +348,7 @@ it("guards Pi dynamic and nested parallel calls before execution and keeps contr
           settingsManager: SettingsManager.inMemory({
             ...WORKER_POLICY,
             compaction: { enabled: false },
+            retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
           }),
           resourceLoader: { getSystemPrompt: () => "Offline" },
         },
@@ -362,18 +368,49 @@ it("guards Pi dynamic and nested parallel calls before execution and keeps contr
           ["delegate", "a"],
           ["generate_once_invalid", "bad"],
         ],
+        "504 Gateway timeout",
         [
           ["generate_once_alt", "a"],
           [marked, "b"],
+          [marked, "canceled"],
           [marked, "d"],
           [marked, "e"],
         ],
         [["cadence_report", report]],
       ];
       let requests = 0;
-      session.agent.streamFunction = () => {
+      const retries = [];
+      session.subscribe((event) => {
+        if (event.type === "auto_retry_start") retries.push(event.attempt);
+      });
+      const contexts = [];
+      session.agent.streamFunction = (_model, context) => {
         const stream = createAssistantMessageEventStream();
+        contexts.push(
+          context.messages.map((m) =>
+            m.role === "toolResult" ? m.toolCallId : m.role,
+          ),
+        );
         const next = rounds[requests++];
+        if (typeof next === "string") {
+          const error = {
+            role: "assistant",
+            timestamp: 0,
+            stopReason: "error",
+            errorMessage: next,
+            content: [
+              {
+                type: "toolCall",
+                name: marked,
+                id: "partial",
+                arguments: { cadenceKey: "partial" },
+              },
+            ],
+          };
+          stream.push({ type: "error", reason: "error", error });
+          stream.end();
+          return stream;
+        }
         const reason = next ? "toolUse" : "stop";
         const message = {
           role: "assistant",
@@ -393,8 +430,15 @@ it("guards Pi dynamic and nested parallel calls before execution and keeps contr
         stream.end();
         return stream;
       };
-      await session.agent.prompt("go");
+      await session.prompt("go", { expandPromptTemplates: false });
       expect(requests).toBe(rounds.length);
+      expect(retries).toEqual([1]);
+      expect(contexts[1]).toContain("c1-0");
+      expect(contexts[2]).toEqual(contexts[1]);
+      expect(run.read("canceled").status).toBe("unknown");
+      expect(handle).not.toHaveBeenCalledWith(
+        `generation:reserve:${hash("partial")}`,
+      );
       expect(lost).not.toHaveBeenCalled();
       const keys = ["a", "b", "c", "d", "e"];
       expect(readFileSync(events, "utf8").trim().split(" ").sort()).toEqual(

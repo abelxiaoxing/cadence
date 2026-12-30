@@ -67,6 +67,7 @@ Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workf
 Only Engineer hooks reserve a non-secret business key through owner IPC.
 Exclusive creation of `generation/<digest>.json` per run precedes execution.
 The original launch alone may replace unknown with observed success or failure.
+A nested abort can skip `tool_result`; retire the ticket on an unexecuted error end, keeping unknown.
 All states block replay.
 Never treat a control reply as a report, memory checkpoint or proof of saving an asset.
 

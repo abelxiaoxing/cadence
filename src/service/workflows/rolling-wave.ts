@@ -1538,6 +1538,9 @@ export class RollingWaveOrchestrator {
               }
               throw error;
             }
+            // A retry cannot resolve competing copies. Keep both checkouts
+            // and let the outer asset breaker settle this attempt as paused.
+            if (error instanceof AssetRetention) throw error;
             if (error instanceof PolicyBreakerSignal) {
               return await this.pauseWithBreaker(
                 live,
@@ -1943,9 +1946,7 @@ export class RollingWaveOrchestrator {
             waveIndex: latest.currentWave,
             summary: error.detail,
             completedWaves: completedWaveIds(latest),
-            evidence: [
-              "Wave alignment stopped before discarding declared output.",
-            ],
+            evidence: ["Stopped before discarding declared output."],
           }),
           integration,
         );
@@ -1996,7 +1997,7 @@ export class RollingWaveOrchestrator {
       "restore-paused-candidate",
       async (git) => {
         await delivery.assertTip();
-        await git(detachedCheckout(live, sealed.oid));
+        await detachedCheckout(live, cwd, this.store, sealed.oid, git);
         if ((await gitHead(cwd)) !== sealed.oid)
           throw new ContractError("stale");
         await delivery.pinCheckpoint(sealed.oid, "delivery", git);

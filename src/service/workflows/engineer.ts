@@ -109,18 +109,19 @@ export class EngineerSession {
           pending.set(ticket, { keyDigest, step: stepId, file });
           return { generation: "reserved", ticket, prompt: "" };
         }
-        const finish = /^generation:(succeeded|failed):([a-f0-9]{32})$/u.exec(
-          text,
-        );
+        const finish =
+          /^generation:(succeeded|failed|unknown):([a-f0-9]{32})$/u.exec(text);
         if (!finish) throw new ContractError("stale");
         const claim = pending.get(finish[2]);
         if (!claim || claim.step !== stepId) throw new ContractError("stale");
         pending.delete(finish[2]);
-        store.write(
-          path(claim.keyDigest),
-          { keyDigest: claim.keyDigest, step: stepId, status: finish[1] },
-          claim.file,
-        );
+        // An unexecuted nested call already has its durable unknown receipt.
+        if (finish[1] !== "unknown")
+          store.write(
+            path(claim.keyDigest),
+            { keyDigest: claim.keyDigest, step: stepId, status: finish[1] },
+            claim.file,
+          );
         return { generation: "recorded", prompt: "" };
       }
       if (pending.size) throw new ContractError("stale");

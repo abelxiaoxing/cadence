@@ -135,7 +135,9 @@ export class WorkerContext {
       )
         rules = message.sections.project_context;
     }
-    const seen = new Map<string, ToolResultMessage>();
+    // Partition by tool and outcome before looking up the text. An interleaved
+    // grep or failing command must not displace a read's original anchor.
+    const seen = new Map<string, Map<string, ToolResultMessage>>();
     let result: Message[] | undefined;
     for (let i = 0; i < last; i++) {
       const message = messages[i];
@@ -156,13 +158,17 @@ export class WorkerContext {
       ) {
         text = "[Identical text already in the current project instructions.]";
       } else {
-        const first = seen.get(block.text);
-        if (
-          !first ||
-          first.toolName !== message.toolName ||
-          first.isError !== message.isError
-        ) {
-          seen.set(block.text, message);
+        const key = message.isError
+          ? `${message.toolName}:error`
+          : message.toolName;
+        let outputs = seen.get(key);
+        if (!outputs) {
+          outputs = new Map();
+          seen.set(key, outputs);
+        }
+        const first = outputs.get(block.text);
+        if (!first) {
+          outputs.set(block.text, message);
           continue;
         }
         // IDs are provider-supplied. Keep opaque or long ones out of prose.

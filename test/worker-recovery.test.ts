@@ -1,12 +1,18 @@
 import {
   type AssistantMessage,
   createAssistantMessageEventStream,
+  isContextOverflow,
+  retryDelayMs,
 } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
-import type { AgentBeforeSettleEvent } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentBeforeSettleEvent,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { WorkerModelState } from "../src/worker-model.ts";
 import { EngineerRecovery } from "../src/worker-recovery.ts";
+import { requestFailure, WorkerRetry } from "../src/worker-retry.ts";
 
 function setup() {
   const recovery = new EngineerRecovery(() => false);
@@ -112,6 +118,68 @@ it.each(["cancel", "pending", "other", "competing", "owner", "continue"])(
   },
 );
 
+it.each([
+  ["Mistral API error (401): timeout", "auth", 0],
+  ["Azure OpenAI API error (400): server error", "request", 0],
+  ["OpenAI API error (429): unavailable", "rate-limit", 6],
+  ["fixture-proxy API error (502): bad gateway", "server", 4],
+  ["OpenAI API error (503): unavailable", "server", 4],
+  ["Mistral API error (504): bad gateway", "timeout", 2],
+  ["terminated", "network", 3],
+  ["read ECONNRESET", "network", 3],
+  ["timeout on request 429", "timeout", 2],
+] as const)(
+  "limits Pi recovery without a response hook: %s",
+  (errorMessage, failure, maxRetries) => {
+    const settings = SettingsManager.inMemory({
+      retry: { enabled: true, maxRetries: 6 },
+    });
+    const { state } = setup();
+    state.retry = new WorkerRetry(settings, {
+      isContextOverflow,
+      retryDelayMs,
+    });
+    const message = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage,
+    } as unknown as AssistantMessage;
+    expect(isRetryableAssistantError(message)).toBe(true);
+    state.observe({ type: "message_end", message });
+    expect(requestFailure(undefined, errorMessage)).toBe(failure);
+    expect(settings.getRetrySettings().maxRetries).toBe(maxRetries);
+  },
+);
+
+it("does not bypass Retry-After via Pi's immediate overflow recovery", () => {
+  const settings = SettingsManager.inMemory({
+    retry: { enabled: true, maxRetries: 3, maxAgentDelayMs: 60000 },
+    compaction: { enabled: true },
+  });
+  const state = new WorkerModelState(
+    () => {},
+    () => {
+      throw Error("capture");
+    },
+  );
+  state.retry = new WorkerRetry(settings, { isContextOverflow, retryDelayMs });
+  state.observe({ type: "turn_start" });
+  state.startActivity()!.response(503, { "Retry-After": "120" });
+  const message = {
+    role: "assistant",
+    content: [],
+    stopReason: "error",
+    errorMessage: "503: upstream error: context_length_exceeded",
+  } as unknown as AssistantMessage;
+  expect(isContextOverflow(message)).toBe(true);
+  state.observe({ type: "message_end", message });
+  expect(settings.getRetrySettings().maxRetries).toBe(0);
+  expect(settings.getCompactionEnabled()).toBe(false);
+  state.observe({ type: "turn_start" });
+  expect(settings.getCompactionEnabled()).toBe(true);
+});
+
 it("does not give a malformed call mentioned by a terminal authentication failure a fresh generation budget", async () => {
   const recovery = new EngineerRecovery(() => false);
   const inner = createAssistantMessageEventStream();
@@ -143,7 +211,11 @@ it("does not give a malformed call mentioned by a terminal authentication failur
   ).toBeUndefined();
 });
 it("recovers bounded provider malformed_tool_call errors up to twice on exact message identity", async () => {
-  const recovery = new EngineerRecovery(() => false);
+  const { recovery, state } = setup();
+  const settings = SettingsManager.inMemory({
+    retry: { enabled: true, maxRetries: 6 },
+  });
+  state.retry = new WorkerRetry(settings, { isContextOverflow, retryDelayMs });
   const parent = new AbortController();
   const attempt = async () => {
     const inner = createAssistantMessageEventStream();
@@ -153,12 +225,15 @@ it("recovers bounded provider malformed_tool_call errors up to twice on exact me
       content: [],
       stopReason: "error",
       errorMessage:
-        "malformed_tool_call: Malformed Qwen4 tool call: text outside a parameter",
+        "malformed_tool_call: Malformed Qwen4 tool call: text outside a parameter. Please retry your request.",
       timestamp: Date.now(),
     } as unknown as AssistantMessage;
     inner.push({ type: "error", reason: "error", error: msg });
     inner.end();
     const failure = await stream.result();
+    expect(isRetryableAssistantError(failure)).toBe(true);
+    state.observe({ type: "message_end", message: failure });
+    expect(settings.getRetrySettings().maxRetries).toBe(0);
     return recovery.beforeSettle({
       type: "agent_before_settle",
       outcome: "error",
@@ -172,8 +247,11 @@ it("recovers bounded provider malformed_tool_call errors up to twice on exact me
       },
     } as unknown as AgentBeforeSettleEvent);
   };
-  expect(await attempt()).toMatchObject({ continue: true });
-  expect(await attempt()).toMatchObject({ continue: true });
+  for (let n = 0; n < 2; n++) {
+    expect(await attempt()).toMatchObject({ continue: true });
+    state.observe({ type: "turn_start" });
+    state.startActivity();
+  }
   expect(await attempt()).toBeUndefined();
 });
 

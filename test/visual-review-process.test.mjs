@@ -2,7 +2,13 @@
 /** Actual bundled Pi worker, owner IPC and loopback HTTP. Only generated
  * fixture pixels ever enter the server; no real user model or session. */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,11 +49,11 @@ const verdict = call("cadence_verdict", {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-async function run(mode) {
+async function run(mode, peer) {
   const dir = mkdtempSync(join(tmpdir(), "visual-process-"));
   for (const name of ["workspace", "home", "agent"])
     mkdirSync(join(dir, name), { mode: 0o700 });
-  vi.stubEnv("HOME", join(dir, "home"));
+  if (!peer) vi.stubEnv("HOME", join(dir, "home"));
   for (const key of [
     "http_proxy",
     "https_proxy",
@@ -69,16 +75,32 @@ async function run(mode) {
     mode === "damaged" ? "not an image" : Buffer.from(data, "base64"),
   );
   const seen = [];
-  const replies = [
-    call("read", { path: file }),
-    ...(mode === "isolated" ? [] : [verdict]),
-    { role: "assistant", content: "Done" },
-  ];
+  const reports = [];
+  const path = "evidence.txt";
+  const replies = peer
+    ? [
+        call("write", { path, content: peer.marker }),
+        call("read", { path }),
+        call("cadence_report", {
+          status: "completed",
+          summary: peer.marker,
+          tests: [],
+        }),
+      ]
+    : [
+        call("read", { path: file }),
+        ...(mode === "isolated" ? [] : [verdict]),
+        { role: "assistant", content: "Done" },
+      ];
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString());
+    if (peer && !seen.length) await peer.arrive(peer.marker);
     seen.push({
+      read: payload.messages.find(
+        (m) => m.role === "tool" && m.tool_call_id === "call_read",
+      )?.content,
       images: payload.messages.flatMap((m) =>
         Array.isArray(m.content)
           ? m.content.filter((b) => b.type === "image_url")
@@ -126,9 +148,15 @@ async function run(mode) {
     model,
     kind: mode === "isolated" ? "code" : "research",
     auth: { ok: true, apiKey: "fabricated-key" },
-    prompt: "Read shot.png",
+    prompt: peer
+      ? "Write, read and report your own evidence."
+      : "Read shot.png",
     instructions: "Review",
   });
+  if (peer) {
+    material.request.runId = peer.runId;
+    material.request.assignmentId = peer.marker;
+  }
   if (mode !== "isolated") {
     material.request.purpose = "verify";
     material.request.role.role = "independent-verifier";
@@ -148,6 +176,9 @@ async function run(mode) {
     () => {},
   );
   const controller = new AbortController();
+  const signal = peer
+    ? AbortSignal.any([peer.signal, controller.signal])
+    : controller.signal;
   try {
     const result = await launchWorkflowWorker(
       {
@@ -155,8 +186,19 @@ async function run(mode) {
         refreshAuth: async () => material.auth,
       },
       cwd,
-      controller.signal,
+      signal,
       {
+        ...(peer && {
+          initial: {
+            prompt: material.request.prompt,
+            writes: [path],
+            protected: [],
+          },
+          onRouteCheck: async (text) => {
+            reports.push(JSON.parse(text));
+            return null;
+          },
+        }),
         visual: mode === "isolated" ? "isolate" : [file],
         agentDir: join(dir, "agent"),
         ownerSecrets: [],
@@ -172,9 +214,15 @@ async function run(mode) {
       result,
       seen,
       report: JSON.parse(recorder.submission("cadence_verdict") ?? "null"),
+      reports,
+      saved:
+        peer && result.outcome === "completed"
+          ? readFileSync(join(cwd, path), "utf8")
+          : undefined,
     };
   } finally {
     controller.abort();
+    peer?.release();
     await new Promise((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
@@ -199,6 +247,43 @@ it("binds a real preview only to the actual verifier request, never history, Eng
   expect(isolated.seen.map((r) => r.images)).toEqual([0, 0]);
   expect(isolated.seen[0].tools).not.toContain("cadence_verdict");
 });
+it("overlaps two isolated Engineers in one run without sharing same-name files, tool IDs or reports", async ({
+  signal,
+}) => {
+  const gate = Promise.withResolvers();
+  const pending = new Set();
+  let overlap = false;
+  const peer = {
+    runId: randomUUID(),
+    signal,
+    release: gate.resolve,
+    async arrive(marker) {
+      pending.add(marker);
+      if (pending.size === 2) {
+        overlap = true;
+        gate.resolve();
+      }
+      await gate.promise;
+      pending.delete(marker);
+    },
+  };
+  signal.addEventListener("abort", peer.release, { once: true });
+  const markers = ["engineer-alpha", "engineer-beta"];
+  const results = await Promise.all(
+    markers.map((marker) => run("isolated", { ...peer, marker })),
+  );
+  expect(overlap).toBe(true);
+  for (const [i, { result, seen, saved, reports }] of results.entries()) {
+    expect(result.outcome, result.output).toBe("completed");
+    expect(seen).toHaveLength(3);
+    expect(seen[2].read).toBe(markers[i]);
+    expect(saved).toBe(markers[i]);
+    expect(reports).toEqual([
+      expect.objectContaining({ status: "completed", summary: markers[i] }),
+    ]);
+  }
+});
+
 it("downgrades invented approval of unreadable evidence rather than regenerating", async () => {
   const { seen, result, report } = await run("damaged");
   expect(result.outcome, result.output).toBe("completed");

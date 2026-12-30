@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  ImageContent,
+  Model,
+  TranscriptContext,
+} from "@earendil-works/pi-ai";
 import type {
   resizeImage,
   ToolDefinition,
@@ -10,6 +15,15 @@ import { hash, PrivateFiles } from "./service/private-files.ts";
 import { unverifiedVisual } from "./service/workflows/visual-evidence.ts";
 import { PREVIEW } from "./tool-image-budget.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
+
+function directLoopback(url: URL) {
+  return (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    !url.username &&
+    !url.password &&
+    (url.hostname === "127.0.0.1" || url.hostname === "[::1]")
+  );
+}
 
 /** No probe, fallback, proxy, browser credentials or WS path. These Pi HTTP
  * adapters support injection of the request fetch function. Catalog pricing
@@ -49,26 +63,120 @@ export function visualRefusal(
     )
   )
     return "visual-model-not-unmetered";
-  if (!proxy && URL.canParse(model.baseUrl)) {
-    const url = new URL(model.baseUrl);
-    if (
-      ["http:", "https:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      ["127.0.0.1", "[::1]"].includes(url.hostname)
-    )
-      return;
-  }
-  return "visual-local-direct-only";
+  if (
+    proxy ||
+    !URL.canParse(model.baseUrl) ||
+    !directLoopback(new URL(model.baseUrl))
+  )
+    return "visual-local-direct-only";
 }
 
 type Preview = { path: string; identity: string; preview: string };
+type Projected = {
+  source: Preview;
+  id: string;
+  index: number;
+  image: ImageContent;
+};
+
+function imageUrl(value: unknown, image: ImageContent) {
+  const prefix = `data:${image.mimeType};base64,`;
+  return (
+    typeof value === "string" &&
+    value.length === prefix.length + image.data.length &&
+    value.startsWith(prefix) &&
+    value.endsWith(image.data)
+  );
+}
+
+/** Inspect just the current tool batch in Pi's three HTTP encodings. Text,
+ * tool arguments and earlier calls can all contain the exact same base64. */
+function witnessRequest(
+  body: string,
+  projected: Projected[],
+  count: number,
+  received: Preview[],
+) {
+  let payload: { input?: unknown; messages?: unknown } | null;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return;
+  }
+  const input = payload?.input;
+  if (Array.isArray(input)) {
+    let end = input.length;
+    while (end && input[end - 1]?.type === "configuration_update") end--;
+    const start = end - count;
+    for (let i = start; i < end; i++) {
+      const type = input[i]?.type;
+      if (type !== "function_call_output" && type !== "custom_tool_call_output")
+        return;
+    }
+    for (const { source, id, index, image } of projected) {
+      const item = input[start + index];
+      const output: unknown = item.output;
+      if (
+        item.call_id === id.split("|", 1)[0] &&
+        Array.isArray(output) &&
+        output.some(
+          (block) =>
+            block?.type === "input_image" && imageUrl(block.image_url, image),
+        )
+      )
+        received.push(source);
+    }
+    return;
+  }
+  const messages = payload?.messages;
+  if (!Array.isArray(messages)) return;
+  const last = messages.at(-1);
+  const content: unknown = last?.content;
+  if (last?.role !== "user" || !Array.isArray(content)) return;
+  if (content[0]?.type === "tool_result") {
+    for (const { source, id, index, image } of projected) {
+      const item = content[index];
+      const output: unknown = item?.content;
+      if (
+        item?.type === "tool_result" &&
+        item.tool_use_id === id &&
+        !item.is_error &&
+        Array.isArray(output) &&
+        output.some(
+          (block) =>
+            block?.type === "image" &&
+            block.source?.type === "base64" &&
+            block.source.media_type === image.mimeType &&
+            block.source.data === image.data,
+        )
+      )
+        received.push(source);
+    }
+    return;
+  }
+  // Chat Completions detaches all tool images into one ordered user message.
+  // With a missing attachment even identical previews become ambiguous.
+  let end = messages.length - 1;
+  if (messages[end - 1]?.role === "assistant" && !messages[end - 1].tool_calls)
+    end--;
+  const images = content.filter((block) => block?.type === "image_url");
+  if (images.length !== projected.length) return;
+  for (const [i, { source, id, index, image }] of projected.entries()) {
+    const item = messages[end - count + index];
+    if (
+      item?.role === "tool" &&
+      item.tool_call_id === id &&
+      imageUrl(images[i].image_url?.url, image)
+    )
+      received.push(source);
+  }
+}
 
 /** This object belongs to a single readonly verifier. Read success alone is not
  * a witness: match the actual post-budget pixels in the outgoing HTTP request
  * and wait for its successful assistant message before accepting a finding. */
 export class VisualReview {
-  private readonly reads = new Map<string, Preview>();
+  private readonly reads = new Map<string, Preview | undefined>();
   private readonly seen = new Map<string, string>();
   private received: Preview[] = [];
   private readonly files: PrivateFiles;
@@ -143,11 +251,18 @@ export class VisualReview {
             image.data.length > PREVIEW.maxBytes
           )
             throw new Error();
-          this.reads.set(id, {
-            path,
-            identity: file.identity,
-            preview: hash(image.data),
-          });
+          // A repeated ID in this batch cannot identify either result. Reuse
+          // in a later turn is fine once assistantEnd retires this batch.
+          this.reads.set(
+            id,
+            this.reads.has(id)
+              ? undefined
+              : {
+                  path,
+                  identity: file.identity,
+                  preview: hash(image.data),
+                },
+          );
           return {
             content: [
               {
@@ -173,50 +288,46 @@ export class VisualReview {
     messages: TranscriptContext["messages"],
     send: typeof fetch = fetch,
   ): typeof fetch {
-    this.received = [];
-    const projected: { source: Preview; data: string }[] = [];
-    for (let i = messages.length - 1; i >= 0; i--) {
+    const received: Preview[] = [];
+    this.received = received;
+    const projected: Projected[] = [];
+    let first = messages.length;
+    while (
+      first &&
+      messages[first - 1].role !== "assistant" &&
+      messages[first - 1].role !== "user"
+    )
+      first--;
+    let count = 0;
+    for (let i = first; i < messages.length; i++) {
       const message = messages[i];
-      if (message.role === "assistant" || message.role === "user") break;
-      if (
-        message.role !== "toolResult" ||
-        message.isError ||
-        message.toolName !== "read"
-      )
-        continue;
-      const source = this.reads.get(message.toolCallId);
+      if (message.role !== "toolResult") continue;
+      const index = count++;
+      if (message.isError || message.toolName !== "read") continue;
+      const id = message.toolCallId;
+      const source = this.reads.get(id);
       if (!source) continue;
-      for (const block of message.content) {
-        if (block.type === "image" && hash(block.data) === source.preview)
-          projected.push({ source, data: block.data });
+      for (const image of message.content) {
+        if (image.type === "image" && hash(image.data) === source.preview) {
+          projected.push({ source, id, index, image });
+          break;
+        }
       }
     }
     return async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (url.origin !== this.origin)
+      if (!directLoopback(url) || url.origin !== this.origin)
         throw new Error("Visual review refused a different destination.");
+      received.length = 0;
       const response = await send(input, { ...init, redirect: "error" });
       const body = init?.body;
-      if (response.ok && typeof body === "string") {
-        // One encoded image can witness at most one read, even when two
-        // different files have identical previews. Plain text isn't evidence.
-        const consumed = new Set<number>();
-        for (const { source, data } of projected) {
-          let at = body.indexOf(data);
-          while (at >= 0) {
-            if (
-              !consumed.has(at) &&
-              body[at + data.length] === '"' &&
-              (body.endsWith(";base64,", at) || body.endsWith('"data":"', at))
-            ) {
-              consumed.add(at);
-              this.received.push(source);
-              break;
-            }
-            at = body.indexOf(data, at + data.length);
-          }
-        }
-      }
+      if (
+        response.ok &&
+        projected.length &&
+        this.received === received &&
+        typeof body === "string"
+      )
+        witnessRequest(body, projected, count, received);
       return response;
     };
   }

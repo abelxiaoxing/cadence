@@ -42,7 +42,7 @@ export async function checkVisualEvidence(
   report: VerifierVerdictSubmission,
   signal?: AbortSignal,
 ): Promise<VerifierVerdictSubmission> {
-  const witnessed = new Map<string, string>();
+  const witnessed = new Map<string, { digest: string; observed: boolean }>();
   let issue = false;
   for (const finding of report.findings) {
     const { path, acceptanceRef } = finding;
@@ -51,11 +51,12 @@ export async function checkVisualEvidence(
       /^visual:(observation|suggestion|issue):(sha256:[a-f0-9]{64})$/u.exec(
         acceptanceRef,
       );
+    const previous = path ? witnessed.get(path) : undefined;
     if (
       !match ||
       !path ||
       !paths.includes(path) ||
-      (witnessed.has(path) && witnessed.get(path) !== match[2])
+      (previous && previous.digest !== match[2])
     )
       return unverifiedVisual(
         path && paths.includes(path) ? path : paths[0],
@@ -70,19 +71,24 @@ export async function checkVisualEvidence(
         "Separate objective defects from observations and subjective suggestions.",
       );
     }
-    if (match[1] !== "suggestion") witnessed.set(path, match[2]);
+    witnessed.set(path, {
+      digest: match[2],
+      observed: previous?.observed || match[1] !== "suggestion",
+    });
   }
   for (const path of paths) {
     signal?.throwIfAborted();
     const expected = witnessed.get(path);
-    if (!expected)
+    if (!expected?.observed)
       return unverifiedVisual(
         path,
         "Missing a witnessed observation for this file.",
       );
     try {
       safeWorkflowFile(cwd, path);
-      if ((await pathIdentityAsync(cwd, path, true, signal)) === expected)
+      if (
+        (await pathIdentityAsync(cwd, path, true, signal)) === expected.digest
+      )
         continue;
     } catch {
       signal?.throwIfAborted();
