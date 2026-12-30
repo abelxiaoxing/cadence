@@ -90,12 +90,13 @@ const catalog = (epoch = "epoch-a", model = "m"): ModelCatalog => ({
     },
   ],
 });
+interface DeferredReply {
+  signal?: AbortSignal;
+  resolve(reply: Reply<ModelCatalog>): void;
+  reject(error: Error): void;
+}
 function fixture() {
-  const requests: {
-    signal?: AbortSignal;
-    resolve(reply: Reply<ModelCatalog>): void;
-    reject(error: Error): void;
-  }[] = [];
+  const requests: DeferredReply[] = [];
   const client = {
     models: vi.fn(
       (signal?: AbortSignal) =>
@@ -481,6 +482,62 @@ it("background reread keeps the confirmed catalog visible, updates in place, and
   expect(render(client, live).catalog?.selected?.sourceSelectionId).toBe(
     "src-chosen",
   );
+});
+it.each([
+  [
+    "an error reply",
+    (request: DeferredReply) =>
+      request.resolve({ kind: "error", error: publicError("unavailable") }),
+    "unavailable",
+  ],
+  [
+    "a stale reply",
+    (request: DeferredReply) =>
+      request.resolve({ kind: "ok", value: catalog("epoch-b", "m1") }),
+    "stale",
+  ],
+  [
+    "a rejection",
+    (request: DeferredReply) => request.reject(new Error("network")),
+    "unavailable",
+  ],
+])(
+  "a background reread ending in %s keeps the confirmed catalog beside the error",
+  async (_outcome, fail, error) => {
+    const { client, requests } = fixture();
+    const live = ready();
+    render(client, live);
+    commit();
+    requests[0].resolve({ kind: "ok", value: catalog("epoch-a", "m1") });
+    await settle();
+    render(client, live).reread(true, { background: true });
+    fail(requests[1]);
+    await settle();
+    const after = render(client, live);
+    expect(after.error).toBe(error);
+    expect(after.catalog?.entries[0].model).toBe("m1");
+    expect(after.loading).toBe(false);
+    expect(after.refreshing).toBe(false);
+  },
+);
+it("a background preview reread failure keeps the confirmed preview beside the error", async () => {
+  const { client } = fixture();
+  const { version: _version, selected: _selected, ...preview } = catalog();
+  const reader = vi
+    .fn()
+    .mockResolvedValueOnce(preview)
+    .mockRejectedValueOnce(new Error("preview-down"));
+  render(client, { status: "stopped" }, "0", reader);
+  commit();
+  await settle();
+  render(client, { status: "stopped" }, "0", reader).reread(true, {
+    background: true,
+  });
+  await settle();
+  const after = render(client, { status: "stopped" }, "0", reader);
+  expect(after.error).toBe("preview-down");
+  expect(after.preview?.entries[0].model).toBe("m");
+  expect(after.loading).toBe(false);
 });
 it("connecting never invokes cold preview discovery", () => {
   const { client } = fixture();

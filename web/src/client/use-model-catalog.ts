@@ -183,6 +183,14 @@ export function useModelCatalog(
           latest.current === capturedScope &&
           nextRevision.current === capturedScope.revision &&
           acceptGeneration.current === token;
+        // A failed refresh reports the error beside the confirmed list instead
+        // of replacing it; the next reread is a full reload.
+        const fail = (error: string) =>
+          setState((confirmed) => ({
+            ...confirmed,
+            scope: capturedScope,
+            error,
+          }));
         const finish = () => {
           if (bgAbort.current === abort) {
             bgAbort.current = null;
@@ -209,10 +217,7 @@ export function useModelCatalog(
             .catch((error: unknown) => {
               finish();
               if (!stillValid()) return;
-              setState({
-                scope: capturedScope,
-                error: error instanceof Error ? error.message : "unavailable",
-              });
+              fail(error instanceof Error ? error.message : "unavailable");
             });
           return;
         }
@@ -228,10 +233,9 @@ export function useModelCatalog(
           .then((reply) => {
             finish();
             if (!stillValid()) return;
-            if (reply.kind === "error")
-              setState({ scope: capturedScope, error: reply.error.code });
+            if (reply.kind === "error") fail(reply.error.code);
             else if (reply.value.version.epoch !== capturedScope.epoch)
-              setState({ scope: capturedScope, error: "stale" });
+              fail("stale");
             else {
               const serialized = JSON.stringify(reply.value);
               if (stateRef.current?.serialized === serialized) return;
@@ -244,8 +248,7 @@ export function useModelCatalog(
           })
           .catch(() => {
             finish();
-            if (stillValid())
-              setState({ scope: capturedScope, error: "unavailable" });
+            if (stillValid()) fail("unavailable");
           });
         return;
       }
