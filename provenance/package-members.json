@@ -114,6 +114,7 @@
   "package/src/setup-lsp.mjs",
   "package/src/session-sharing.ts",
   "package/src/startup-card.ts",
+  "package/src/tool-image-budget.ts",
   "package/src/tui-footer.ts",
   "package/src/tui-theme.ts",
   "package/src/tui-tool-renderers.ts",

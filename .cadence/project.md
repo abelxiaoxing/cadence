@@ -1,4 +1,4 @@
-# Project knowledge
+# Cadence
 
 ## Routes
 
@@ -8,7 +8,7 @@
 - `src/service/workflow-git.ts`, `src/service/workflow-delivery.ts`, `src/service/workflow-landing.ts`, `src/service/workflow-derived.ts`, `src/service/workflows/merge.ts`, `src/service/workflows/lander.ts`, `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` - land
 - `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts`, `src/service/workflows/knowledge.ts` -> `.cadence/knowledge/project-knowledge-store.md` - kb
 - `src/cadence-instructions.ts`, `src/coordinator-context.ts`, `src/coordinator-tools.ts`, `src/cadence-mode.ts`, `src/native-workflow-summary.ts`, `src/service/conversation-workflow.ts`, `src/service/contracts/design.ts` -> `.cadence/knowledge/coordinator-and-clients.md` - mode
-- `src/worker-session.ts`, `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` - tool
+- `src/worker-session.ts`, `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/tool-image-budget.ts`, `src/research-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` - tool
 - `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts`, `src/service/workflows/store.ts`, `src/service/workflows/reader.ts` -> `.cadence/knowledge/history-and-redaction.md` - log
 - `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/owner-control.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - host
 - `src/worker-public.ts`, `src/worker-model.ts`, `src/service/contracts/` -> `.cadence/knowledge/resource-ceilings.md` - cap

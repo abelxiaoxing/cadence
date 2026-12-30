@@ -349,6 +349,7 @@ function host(
   };
   const notices: string[] = [];
   const pi: any = {
+    getSettings: () => ({}),
     on: (name: string, fn: any) =>
       handlers.set(name, [...(handlers.get(name) ?? []), fn]),
     registerTool: (t: any) => {
@@ -1206,6 +1207,33 @@ it("announces a pause and the resumed run's completion once each across passive 
   ).toEqual([]);
   await h.emit("session_shutdown");
 });
+it("only active native Cadence projects tool images out of later requests", async () => {
+  const h = host();
+  await h.start();
+  const picture = {
+    type: "image",
+    data: "private-pixels",
+    mimeType: "image/png",
+  };
+  const messages = [
+    { role: "system", content: "fixed" },
+    { role: "toolResult", toolCallId: "read-1", content: [picture] },
+    { role: "user", content: [picture] },
+  ];
+  const project = async () => {
+    const [result] = await h.emit("context_with_system", { messages });
+    return result?.messages ?? messages;
+  };
+  const sent = await project();
+  expect(sent[1].content[0].type).toBe("text");
+  expect(sent[0]).toBe(messages[0]);
+  expect(sent[2]).toBe(messages[2]);
+  expect(messages[1].content).toEqual([picture]);
+  await h.commands.get("cadence").handler("exit", h.ctx);
+  expect(await project()).toBe(messages);
+  await h.emit("session_shutdown");
+});
+
 it("older injected context is filtered; a disabled mode leaves none", async () => {
   const h = host();
   await h.start();

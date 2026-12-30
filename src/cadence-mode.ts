@@ -16,6 +16,7 @@ import {
   type ExtensionContext,
   getAgentDir,
   type MessageStartEvent,
+  resizeImage,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
@@ -123,6 +124,7 @@ import {
   type Reply,
 } from "./service-contract.ts";
 import { CADENCE_MODE_ENTRY } from "./session-entries.ts";
+import { projectToolImages } from "./tool-image-budget.ts";
 import { effectiveWorkspace, resolveWorkspace } from "./workspace.ts";
 
 export { CADENCE_MODE_ENTRY };
@@ -1972,6 +1974,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         ).catch(() => true);
       }
     }
+  });
+  pi.on("context_with_system", async (event, ctx) => {
+    if (!engaged(ctx)) return;
+    const messages = await projectToolImages(
+      event.messages,
+      pi.getSettings().images ?? {},
+      resizeImage,
+    );
+    if (messages !== event.messages) return { messages };
   });
   pi.on("context", (event, ctx) => {
     if (typeof send?.delivery === "function") boundSend(ctx);

@@ -15,6 +15,14 @@ Runtime disposal sends session shutdown before invalidation.
 
 Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
 
+### Bound tool pixels per request
+
+Workers omit stale tool images before Pi clones context and budget again after hooks.
+Native mode projects only while engaged.
+Preserve transcript, IDs, user attachments and Pi blocking.
+
+Anchors: `src/tool-image-budget.ts#projectToolImages`, `test/tool-image-budget.test.ts`
+
 ### Live service hosts pre-warm one stateless standby worker without weakening isolation
 
 `WorkerStandbyPool` holds at most one credential-free, session-free `sdk-worker.mjs` waiting on stdin, tracked by `ProcessObserver`.

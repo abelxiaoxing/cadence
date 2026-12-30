@@ -31,6 +31,7 @@ import {
   createConversationAutoTitle,
   extractTitleMessageContent,
 } from "./session-title.ts";
+import { bindWorkerImageBudget } from "./tool-image-budget.ts";
 import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
 import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
@@ -820,6 +821,13 @@ try {
     refuse("session", "model-substitution");
   if (sessionRuntime)
     await activeSession.bindExtensions({ mode: "print", onError: () => {} });
+  // Ordinary browser conversations keep interactive Pi semantics.
+  if (!conversation || coordinator)
+    bindWorkerImageBudget(
+      activeSession.agent,
+      workerRuntime.settings.images,
+      sdk.codingAgent.resizeImage,
+    );
   const activeTools = activeSession.getActiveToolNames();
   if (
     (!rich && activeTools.length !== toolkit.active().length) ||

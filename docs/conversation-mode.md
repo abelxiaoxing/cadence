@@ -138,7 +138,7 @@ Use **Add images**, paste a screenshot, or drop image files onto the composer.
 Each selected image has a thumbnail and a remove button, both named for the file for screen readers; opening the thumbnail shows it enlarged with its name.
 A message can contain images without text.
 PNG, JPEG and WebP are supported.
-Cadence imposes no image count or size limit; available browser/host memory and the selected model provider still constrain what can be sent.
+Cadence imposes no image count or size limit on user attachments; available browser/host memory and the selected model provider still constrain what can be sent.
 Choose a model whose catalog supports image input.
 An incompatible model refuses the message rather than dropping its images.
 Ordinary and Cadence conversations use the same image input.
@@ -151,6 +151,19 @@ Click a history thumbnail to open it at full size.
 Unsupported media from existing Pi sessions remains omitted; unavailable images show a notice without changing their session files.
 Images are private conversation content, not public download links.
 Text redaction does not sanitize words or secrets inside pixels: inspect screenshots before sending them to a model.
+
+### Comparing screenshots during long tasks
+
+In Cadence mode and its workers, only the two newest tool images since the last assistant or user message go into the next model request.
+With Pi image auto-resizing on, these are previews (up to 960 pixels per side and 256 KiB of base64 each).
+Turning off auto-resizing preserves their original size, not older tool images.
+Pi's image blocking still takes precedence.
+This does not change ordinary Pi chat, user attachments, recorded messages or files.
+It does not save generated files for you.
+
+Keep the originals in the appropriate workspace.
+Compare one pair at a time, record paths and observations as text, and read a crop again when detail matters.
+An omitted or unavailable image is not evidence that the scene passed review.
 
 ## Models and project knowledge
 

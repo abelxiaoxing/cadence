@@ -87,6 +87,7 @@
     "src/session-auto-title.ts",
     "src/setup-lsp.mjs",
     "src/image-content.ts",
+    "src/tool-image-budget.ts",
     "src/session-sharing.ts",
     "src/service/contracts/workbench.ts",
     "src/cadence-mode.ts",
