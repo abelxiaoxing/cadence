@@ -362,20 +362,10 @@ export function useFilePreview({
           setDiskChanged(false);
         }
       })
-      .catch((cause: unknown) => {
-        if (
-          abort.signal.aborted ||
-          !mountedRef.current ||
-          cwdRef.current !== targetCwd ||
-          pathRef.current !== targetPath
-        )
-          return;
-        if (!dirtyRef.current) {
-          setFile(undefined);
-          setError(
-            fileErrorMessage(cause, tRef.current("Failed to read file")),
-          );
-        }
+      .catch(() => {
+        // A quiet background sync never turns a transient read failure into a
+        // navigation error or discards the preview already shown; explicit
+        // navigation owns the read error state.
       });
   }, [client]);
 

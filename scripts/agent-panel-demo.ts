@@ -40,8 +40,12 @@ const LABELS = [
 /** Longer than the panel's settle time, so the review gets its own card. */
 const FOLLOW_UP_MS = 3000;
 
-const wait = (ms: number, signal: AbortSignal) =>
+export const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const stop = () => {
       clearTimeout(timer);
       reject(signal.reason);

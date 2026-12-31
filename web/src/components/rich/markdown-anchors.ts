@@ -58,14 +58,28 @@ export function findAnchorTarget(
   const targetPlain = decoded.trim().replace(/\s+/g, " ").toLowerCase();
 
   // 1) GFM slug pass (GitHub deduplicates repeated headings starting at `-1`).
-  const gfmUsed = new Map<string, number>();
-  for (const heading of headings) {
-    const text = heading.textContent ?? "";
-    const base = gfmSlugHeading(text);
-    const count = gfmUsed.get(base) ?? 0;
-    gfmUsed.set(base, count + 1);
-    const slug = count === 0 ? base : `${base}-${count}`;
-    if (slug && (slug === targetLower || slug === targetGfm)) return heading;
+  // Reserve every distinct natural slug so a generated suffix cannot steal
+  // the slug of a distinct heading such as `A-1`, wherever it appears.
+  const gfmBases = headings.map((heading) =>
+    gfmSlugHeading(heading.textContent ?? ""),
+  );
+  const natural = new Set(gfmBases.filter((base) => base));
+  const emitted = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+  for (let i = 0; i < headings.length; i++) {
+    const base = gfmBases[i];
+    if (!base) continue;
+    let slug = base;
+    if (emitted.has(base)) {
+      let suffix = nextSuffix.get(base) ?? 1;
+      do {
+        slug = `${base}-${suffix}`;
+        suffix += 1;
+      } while (emitted.has(slug) || natural.has(slug));
+      nextSuffix.set(base, suffix);
+    }
+    emitted.add(slug);
+    if (slug === targetLower || slug === targetGfm) return headings[i];
   }
 
   // 2) `preview-toc` slug pass (deduplicates starting at `-2`).

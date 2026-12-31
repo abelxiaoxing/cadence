@@ -6,10 +6,30 @@
 // budget with valid routes, headings, source anchors and links.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Repository references must be relative paths contained by their base
+// directory; reject absolute paths, drive-qualified paths and dot-dot escapes.
+const isContained = (base, value) => {
+  if (!value || isAbsolute(value) || /^[A-Za-z]:/u.test(value)) return false;
+  const rel = relative(base, resolve(base, value));
+  return (
+    rel !== "" &&
+    rel !== ".." &&
+    !rel.startsWith(`..${sep}`) &&
+    !isAbsolute(rel)
+  );
+};
 const agentsPath = join(ROOT, "AGENTS.md");
 const agents = readFileSync(agentsPath, "utf8");
 
@@ -144,12 +164,20 @@ for (const line of routeLines) {
     throw new Error(`.cadence/project.md has unparsed route: ${line}`);
   const [, sources, target] = match;
   for (const [, src] of sources.matchAll(/`([^`]+)`/gu)) {
+    if (!isContained(ROOT, src))
+      throw new Error(
+        `.cadence/project.md route names a path outside the repository: ${src}`,
+      );
     if (!existsSync(resolve(ROOT, src)))
       throw new Error(
         `.cadence/project.md route names a missing source path: ${src}`,
       );
   }
   const [relPath, heading] = target.split("#");
+  if (!isContained(ROOT, relPath))
+    throw new Error(
+      `.cadence/project.md route targets a path outside the repository: ${relPath}`,
+    );
   const absTarget = resolve(ROOT, relPath);
   if (!existsSync(absTarget))
     throw new Error(
@@ -222,6 +250,10 @@ for (const name of topicFiles) {
       const hashIdx = anchor.indexOf("#");
       const rel = hashIdx === -1 ? anchor : anchor.slice(0, hashIdx);
       const sym = hashIdx === -1 ? "" : anchor.slice(hashIdx + 1);
+      if (!isContained(ROOT, rel))
+        throw new Error(
+          `${relCard}#${title} anchors a path outside the repository: ${anchor}`,
+        );
       const abs = resolve(ROOT, rel);
       if (!existsSync(abs))
         throw new Error(`${relCard}#${title} anchors a missing path: ${rel}`);
@@ -234,6 +266,10 @@ for (const name of topicFiles) {
   }
   for (const [, target] of card.matchAll(/\]\(([^)#\s]+)[^)]*\)/gu)) {
     if (/^[a-z]+:/u.test(target)) continue;
+    if (!isContained(knowledgeDir, target))
+      throw new Error(
+        `${relCard} links outside the knowledge directory: ${target}`,
+      );
     if (!existsSync(resolve(knowledgeDir, target)))
       throw new Error(`${relCard} links to a missing file: ${target}`);
   }
