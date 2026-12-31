@@ -207,6 +207,11 @@ export class HistoryFiles {
     const result = new HistoryFiles(c, format, snapshot);
     result.syncParents(join(dir, "format.json"));
     result.assertWritable();
+    // A fence is keyed by directory, not storeId. The previous store at this
+    // path (if any) has been archived or never existed, and this fresh store
+    // has no pending writes, so a fence left by its failed write must not
+    // quarantine the replacement. Existing stores keep their fence above.
+    publicationFences.delete(dir);
     return result;
   }
   private activity() {
