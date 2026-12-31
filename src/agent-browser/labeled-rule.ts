@@ -38,11 +38,15 @@ export function labeledRule(
   }
   const lastLeft = left.at(-1) ?? "";
   // Leave room for the lead-in, the space after the label, and one dash.
-  const truncated = truncateToWidth(
-    lastLeft,
-    Math.max(0, width - LEAD.length - 2),
-    "…",
-  );
+  // truncateToWidth can return a result wider than its budget when a grapheme
+  // (e.g. a ZWJ emoji sequence with a trailing combining mark) straddles the
+  // cut, so shrink the budget until the truncated label actually fits.
+  let budget = Math.max(0, width - LEAD.length - 2);
+  let truncated = truncateToWidth(lastLeft, budget, "…");
+  while (budget > 0 && visibleWidth(truncated) > budget) {
+    budget--;
+    truncated = truncateToWidth(lastLeft, budget, "…");
+  }
   return compose(width, paint, truncated, undefined);
 }
 
