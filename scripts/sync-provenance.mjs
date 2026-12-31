@@ -5,7 +5,7 @@
 // (upstream, sources, groups) nor any other provenance or package record.
 // `--check` writes nothing and fails when a pin is stale.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,7 +61,14 @@ export function repositoryHash(root, path) {
       `${PROVENANCE_FILE}: ${path} is not a path inside the repository`,
     );
   try {
-    return createHash("sha256").update(readFileSync(file)).digest("hex");
+    // Resolve symlinks before reading: a link inside the repository may
+    // point outside it, so the lexical check above is not enough.
+    const realFile = realpathSync(file);
+    if (!realFile.startsWith(`${realpathSync(resolve(root))}${sep}`))
+      throw new Error(
+        `${PROVENANCE_FILE}: ${path} is not a path inside the repository`,
+      );
+    return createHash("sha256").update(readFileSync(realFile)).digest("hex");
   } catch (error) {
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
     throw error;
