@@ -775,6 +775,9 @@ export async function createServiceHost(
       } catch {
         /* late tracking retains the original */
       }
+      // Release the bound listener, as in the non-owner branch, so a
+      // retry in this process can rebind the fixed port.
+      await http.close().catch(() => {});
     } else {
       if (lease) {
         try {
