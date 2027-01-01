@@ -16,6 +16,8 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   canonicalAmbientRoot,
   projectWorktreeRoot,
+  removeDirectoryTreeSafe,
+  toWindowsLongPath,
   withinWorkspace,
 } from "../workspace.ts";
 import {
@@ -3743,10 +3745,11 @@ function executeOrphanWaveWorktreeCleanup(
         /* Fallback below removes broken worktree dir and prunes git admin entry. */
       }
     }
-    if (existsSync(orphan.path)) {
-      const st = lstatSync(orphan.path);
+    const longOrphanPath = toWindowsLongPath(orphan.path);
+    if (existsSync(longOrphanPath)) {
+      const st = lstatSync(longOrphanPath);
       if (st.isDirectory() && !st.isSymbolicLink()) {
-        rmSync(orphan.path, { recursive: true, force: true });
+        removeDirectoryTreeSafe(orphan.path, analyzed.worktreeBase);
       }
     }
     pruneEmptyWaveParents(orphan.path, analyzed.worktreeBase);

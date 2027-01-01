@@ -34,6 +34,7 @@ import {
   gitHead,
   gitRun,
   gitText,
+  removeRegisteredWorktree,
   sourceIdentityAsync,
   WorkflowRefusal,
 } from "../workflow-git.ts";
@@ -1052,9 +1053,15 @@ export class WorkflowPlanner {
           live,
           cwd,
           `worktree-remove-${task.id}`,
-          async (git) => {
+          async (git, answer) => {
             await check();
-            await git(["worktree", "remove", path]);
+            await removeRegisteredWorktree({
+              path,
+              allowedParentRoot: delivery.home,
+              force: false,
+              git,
+              answer,
+            });
           },
         ),
       {

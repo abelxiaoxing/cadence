@@ -194,7 +194,7 @@ export async function prepareCandidate(
     if (
       !workflowBoundary(path) ||
       !executableTestPath(path) ||
-      !changed.includes(path) ||
+      (!changed.includes(path) && !prior.includes(path)) ||
       !existing(path) ||
       workflowCovers(protectedPaths, path)
     )

@@ -268,7 +268,8 @@ export function repository(branchName = "main") {
       const done =
         "check" in operation
           ? spawnSync(
-              operation.argv?.[0] ?? "/bin/sh",
+              operation.argv?.[0] ??
+                (process.platform === "win32" ? "sh" : "/bin/sh"),
               operation.argv?.slice(1) ?? ["-c", operation.check.command],
               {
                 cwd: runCwd,

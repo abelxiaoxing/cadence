@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -22,7 +23,9 @@ import {
   gitArguments,
   gitEnvironment,
   readBounded,
+  removeDirectoryTreeSafe,
   safeDirectory,
+  toWindowsLongPath,
   withinWorkspace,
 } from "../workspace.ts";
 
@@ -873,4 +876,71 @@ function decodeRetainedDelta(
     delta.set(path, "added");
   }
   return delta;
+}
+
+const RECOVERABLE_WORKTREE_REMOVE =
+  /filename too long|enametoolong|failed to delete|is not a working tree|permission denied|directory not empty|device or resource busy/iu;
+
+export interface WorktreeRemoveResult {
+  exitCode: number | null;
+  outcome: string;
+  closed: boolean;
+  output: string;
+  text: string;
+}
+
+/** Remove a registered Git worktree after all caller preconditions (tip,
+ * residue, asset guards, link unlinking) have passed. Always attempts plain
+ * `git worktree remove` first; on Windows or recoverable long-path / partial
+ * deletion failures, falls back to symlink-safe extended-length directory
+ * removal strictly beneath `allowedParentRoot` followed by `git worktree prune`. */
+export async function removeRegisteredWorktree(options: {
+  path: string;
+  allowedParentRoot: string;
+  force?: boolean;
+  git: (args: string[]) => Promise<unknown>;
+  answer: (args: string[]) => Promise<WorktreeRemoveResult>;
+  onFailure?: (result: WorktreeRemoveResult) => never;
+  platform?: NodeJS.Platform;
+}): Promise<void> {
+  const { path, allowedParentRoot, force = false, git, answer } = options;
+  const platform = options.platform ?? process.platform;
+  const args = force
+    ? ["worktree", "remove", "--force", path]
+    : ["worktree", "remove", path];
+  const result = await answer(args);
+  if (
+    !result.closed ||
+    result.outcome === "canceled" ||
+    result.outcome === "unknown" ||
+    result.outcome === "timeout"
+  ) {
+    if (options.onFailure) options.onFailure(result);
+    throw new WorkflowRefusal(
+      "unavailable",
+      `Worktree removal did not settle cleanly (${result.outcome}): ${result.output || result.text}`,
+    );
+  }
+  if (result.exitCode === 0) return;
+  const diagnostic = `${result.output}\n${result.text}`;
+  const refusesDirtyOrLocked =
+    /contains modified or untracked files|is locked/iu.test(diagnostic);
+  const canFallback =
+    force ||
+    (!refusesDirtyOrLocked && RECOVERABLE_WORKTREE_REMOVE.test(diagnostic));
+  if (!canFallback) {
+    if (options.onFailure) options.onFailure(result);
+    throw new WorkflowRefusal(
+      "unavailable",
+      `git worktree remove failed (exit ${result.exitCode ?? "null"}): ${diagnostic.trim()}`,
+    );
+  }
+  removeDirectoryTreeSafe(path, allowedParentRoot);
+  await git(["worktree", "prune"]);
+  if (existsSync(toWindowsLongPath(path, platform))) {
+    throw new WorkflowRefusal(
+      "unavailable",
+      `Worktree directory still exists after fallback removal: ${path}`,
+    );
+  }
 }

@@ -61,9 +61,10 @@ Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workf
 Check per-task `writeScope` against `git diff` before acceptance and integration; repeated violations escalate.
 Locked `protectedTestPaths` cannot change without an audited `amend-spec`; unresolved disputes escalate.
 Red probes require argv, the expected exit and matching output; ambiguous failures prove nothing.
-After Phase 2 gates, a fresh readonly Verifier checks contract, diff and logs via `cadence_verdict` with bounded repair (`maxVerifierRepairs`).
+After Phase 2 gates, a fresh readonly Verifier checks contract, diff and logs via `cadence_verdict` (one retry on a clean missing submission) with bounded repair (`maxVerifierRepairs`).
+An unchanged `verifierRepair` retains verified acceptance for re-review without rerunning checks; any edit re-seals and re-verifies.
 
-Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/service/workflows/protected-tests.ts#lockProtectedTests`, `src/service/workflows/independent-verifier.ts#verifyWithIndependentReviewer`, `test/write-scope-guard.test.ts`, `test/protected-tests-verifier.test.ts`
+Anchors: `src/service/workflows/write-scope-guard.ts#evaluateWriteScope`, `src/service/workflows/protected-tests.ts#lockProtectedTests`, `src/service/workflows/independent-verifier.ts#verifyWithIndependentReviewer`, `src/service/workflows/recovery.ts#runEngineer`, `test/protected-tests-verifier.test.ts`
 
 ### Visual evidence belongs to the existing independent review
 

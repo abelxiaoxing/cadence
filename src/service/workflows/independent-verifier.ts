@@ -32,6 +32,7 @@ import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   dispatchSignal,
+  isDispatchAborted,
   type Live,
   materializeContractSpecFile,
   PROMPT_BYTES,
@@ -331,7 +332,7 @@ export function formatVerifierRepairFeedback(verdict: VerifierVerdict): string {
     );
   }
   lines.push(
-    "Fix every blocker/major finding without weakening protected tests or violating write scopes, then report completed for full re-verification.",
+    "Fix every blocker/major finding without weakening protected tests or violating write scopes, then report completed for full re-verification. If a finding only requires non-source or gitignored outputs (such as persisting host-check artifacts outside the temporary worktree) and needs no edits to Git-tracked files, leave Git-tracked files unchanged so the already-verified candidate proceeds directly to independent re-review without re-running host checks.",
   );
   return lines.join("\n");
 }
@@ -431,55 +432,97 @@ export async function runIndependentVerifier(params: {
     }
   }
   const prompt = runner.boundedPrompt(`${visualPrefix}${rawPrompt}`, "");
-  const workerId = `verify-wave-${waveIndex}-attempt-${attempt}`;
-  const { result, step } = await runner.worker(
-    live,
-    cwd,
-    workerId,
-    prompt,
-    true,
-    proposal.model,
-    undefined,
-    "review",
-    `independent-verifier: wave ${waveIndex} (#${attempt})`,
-    undefined,
-    undefined,
-    visual.length ? visual : undefined,
-  );
-  let parsed = verifierVerdictReport(result.text, store.secrets());
-  // Only a settled preflight refusal can produce an owner-authored blocker.
-  // Unknown closure, cancellation and provider errors keep their real outcome.
-  const refusal =
-    visual.length &&
-    result.closed &&
-    result.outcome === "failed" &&
-    result.output.split("\n").some((line) => {
-      try {
-        const failure = JSON.parse(line);
-        return (
-          failure.stage === "preflight" &&
-          failure.cleanupSettled === true &&
-          failure.cleanupFailures === 0 &&
-          /^visual-(reading-disabled|model-text-only|model-not-unmetered|transport-unsupported|local-direct-only)$/u.test(
-            failure.class,
-          )
-        );
-      } catch {
-        return false;
-      }
-    });
-  if (refusal) {
-    store.assertRunning(live);
-    parsed = unverifiedVisual(
-      visual[0],
-      "Visual preflight refused. Enable read and images and select a direct, unmetered local vision model for planning.",
+  const isVisualPreflightRefusal = (
+    res: Awaited<ReturnType<WorkflowRunner["worker"]>>["result"],
+  ) =>
+    Boolean(
+      visual.length &&
+        res.closed &&
+        res.outcome === "failed" &&
+        res.output.split("\n").some((line) => {
+          try {
+            const failure = JSON.parse(line);
+            return (
+              failure.stage === "preflight" &&
+              failure.cleanupSettled === true &&
+              failure.cleanupFailures === 0 &&
+              /^visual-(reading-disabled|model-text-only|model-not-unmetered|transport-unsupported|local-direct-only)$/u.test(
+                failure.class,
+              )
+            );
+          } catch {
+            return false;
+          }
+        }),
     );
-  } else runner.success(result, step);
-  if (!parsed) {
+
+  // Readonly verifier has zero disk side effects: if a clean completed turn
+  // omits the required cadence_verdict tool call, allow one bounded fresh retry
+  // before failing so a one-off formatting slip never derails a green run.
+  let step!: WorkflowStep;
+  let parsed: ReturnType<typeof verifierVerdictReport> = null;
+  let refusal = false;
+  for (let formatTry = 0; formatTry < 2; formatTry++) {
+    const workerId =
+      formatTry === 0
+        ? `verify-wave-${waveIndex}-attempt-${attempt}`
+        : `verify-wave-${waveIndex}-attempt-${attempt}-retry`;
+    const retryPrefix =
+      formatTry === 0
+        ? ""
+        : "IMPORTANT: Your previous readonly review turn finished without calling cadence_verdict. You MUST submit your verdict by calling the cadence_verdict tool alone (do not reply only in plain text).\n\n";
+    const turnPrompt =
+      formatTry === 0
+        ? prompt
+        : runner.boundedPrompt(`${retryPrefix}${visualPrefix}${rawPrompt}`, "");
+    const launch = await runner.worker(
+      live,
+      cwd,
+      workerId,
+      turnPrompt,
+      true,
+      proposal.model,
+      undefined,
+      "review",
+      formatTry === 0
+        ? `independent-verifier: wave ${waveIndex} (#${attempt})`
+        : `independent-verifier: wave ${waveIndex} (#${attempt}) (retry)`,
+      undefined,
+      undefined,
+      visual.length ? visual : undefined,
+    );
+    step = launch.step;
+    parsed = verifierVerdictReport(launch.result.text, store.secrets());
+    // Only a settled preflight refusal can produce an owner-authored blocker.
+    // Unknown closure, cancellation and provider errors keep their real outcome.
+    refusal = isVisualPreflightRefusal(launch.result);
+    if (refusal) {
+      store.assertRunning(live);
+      parsed = unverifiedVisual(
+        visual[0],
+        "Visual preflight refused. Enable read and images and select a direct, unmetered local vision model for planning.",
+      );
+      break;
+    }
+    runner.success(launch.result, step);
+    if (parsed) break;
     step.status = "failed";
+    if (formatTry === 0 && !isDispatchAborted(live)) {
+      step.text =
+        "Independent verifier did not submit cadence_verdict; retrying once in a fresh readonly context.";
+      store.save(live);
+      continue;
+    }
     step.text =
       "Independent verifier did not submit a valid structured cadence_verdict.";
     store.save(live);
+    throw new WorkflowFailure(
+      "failed",
+      "Independent verifier did not submit a valid structured cadence_verdict.",
+      step.id,
+    );
+  }
+  if (!parsed) {
     throw new WorkflowFailure(
       "failed",
       "Independent verifier did not submit a valid structured cadence_verdict.",

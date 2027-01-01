@@ -17,6 +17,7 @@ import {
   workflowContext,
   workflowCovers,
 } from "../contracts/workflow.ts";
+import { hash } from "../private-files.ts";
 import {
   AcceptanceInputError,
   assertInputs,
@@ -29,7 +30,10 @@ import {
   type RoutePlan,
 } from "../workflow-controller.ts";
 import {
+  assertCandidate,
+  assertCommittedScope,
   gitRun,
+  gitText,
   snapshotChanges,
   sourceIdentityAsync,
   WorkflowRefusal,
@@ -175,6 +179,22 @@ export async function runEngineer(
       : contract?.milestones;
 
   const previous = live.routing.acceptance;
+  const verifiedReuse =
+    job.verifierRepair && !scopedTask && previous && live.run.verification
+      ? {
+          baseline: previous,
+          verification: { ...live.run.verification },
+          scope: [...store.scope(live, p)],
+          accepted: live.delivery
+            ? live.verification.accepted
+              ? { ...live.verification.accepted }
+              : undefined
+            : undefined,
+          deliveryAcceptance: live.delivery?.view.acceptance
+            ? { ...live.delivery.view.acceptance }
+            : undefined,
+        }
+      : undefined;
   const inputs = previous?.runner ?? observeRunner(store, live, live, cwd, p);
   const inherited = job.inheritedFrozen ?? {};
   assertInputs(cwd, inherited);
@@ -353,6 +373,9 @@ export async function runEngineer(
     return { protected: protection(), ...(allowed ? { writes: allowed } : {}) };
   };
   let pending: Awaited<ReturnType<WorkflowVerifier["observe"]>> | undefined;
+  let reusedVerified:
+    | { scope: string[]; source: string; head: string | null }
+    | undefined;
   let checkedPaths: Map<string, string | null> | undefined;
   const validateInputs = (receipt: RecordedBaseline) => {
     assertInputs(cwd, inherited);
@@ -382,6 +405,8 @@ export async function runEngineer(
   if (!previous) saveBaseline(fixed);
   const check = async (report: Report) => {
     observedFiles = undefined;
+    pending = undefined;
+    reusedVerified = undefined;
     await assertHead();
     if (report.status === "spec_dispute") {
       if (!report.dispute) {
@@ -485,11 +510,64 @@ export async function runEngineer(
       recordBaseline(p.digest, inputs, candidate.tests, candidate.frozenFiles),
     );
     attempted.add(identity);
+    const tryReuseVerifiedCandidate = async (): Promise<
+      { scope: string[]; source: string; head: string | null } | undefined
+    > => {
+      if (
+        !verifiedReuse ||
+        files.length ||
+        conflict ||
+        live.run.deviations?.length
+      )
+        return undefined;
+      if (live.run.verification?.id !== verifiedReuse.verification.id)
+        return undefined;
+      if (fixed.digest !== verifiedReuse.baseline.digest) return undefined;
+      const verifiedScope = store.scope(live, p);
+      if (canonicalJson(verifiedScope) !== canonicalJson(verifiedReuse.scope))
+        return undefined;
+      const verifiedSource = await sourceIdentityAsync(
+        cwd,
+        verifiedScope,
+        dispatchSignal(live),
+      );
+      if (verifiedSource !== verifiedReuse.verification.source)
+        return undefined;
+      validateInputs(fixed);
+      if (live.delivery) {
+        const accepted = verifiedReuse.accepted;
+        if (
+          !accepted ||
+          !verifiedReuse.deliveryAcceptance ||
+          live.delivery.view.candidate !== accepted.candidate ||
+          live.delivery.view.acceptance?.candidate !== accepted.candidate ||
+          live.delivery.candidateBase() !== accepted.base ||
+          head !== accepted.candidate ||
+          accepted.record.baseline !== fixed.digest ||
+          accepted.record.planDigest !== p.digest ||
+          accepted.record.contextDigest !== hash(canonicalJson(live.execution))
+        )
+          return undefined;
+        await assertCandidate(cwd, head, store.confirmedLinks(live, cwd));
+        await assertCommittedScope(cwd, accepted.base, head, verifiedScope);
+        const tree = (
+          await gitText(cwd, ["rev-parse", `${head}^{tree}`])
+        ).trim();
+        if (tree !== accepted.record.tree) return undefined;
+      }
+      return {
+        scope: verifiedScope,
+        source: verifiedSource,
+        head: head || null,
+      };
+    };
+    const reused = await tryReuseVerifiedCandidate();
     if (
       job.failure &&
       !files.length &&
       !conflict &&
-      !(job.failure instanceof ConflictRepair)
+      !(job.failure instanceof ConflictRepair) &&
+      !reused
     )
       throw job.failure;
     for (const path of changed) live.delivered.add(path);
@@ -561,6 +639,15 @@ export async function runEngineer(
           (await sourceIdentityAsync(cwd, scope, dispatchSignal(live)))
         )
           throw new ContractError("stale");
+      } else if (reused) {
+        // Candidate commit, tree, baseline, tests and runner inputs are
+        // cryptographically identical to the already-verified acceptance; keep
+        // that witness intact and hand straight back to independent re-review
+        // without re-running host checks.
+        reusedVerified = reused;
+        live.run.stage = "Finish";
+        live.run.phase = "verifying";
+        store.save(live);
       } else {
         live.run.stage = "Finish";
         live.run.phase = "verifying";
@@ -568,6 +655,7 @@ export async function runEngineer(
       }
       validateInputs(fixed);
     } catch (error) {
+      reusedVerified = undefined;
       saveBaseline(unpinned(fixed));
       throw error;
     }
@@ -681,6 +769,46 @@ export async function runEngineer(
           (await sourceIdentityAsync(cwd, value.scope, dispatchSignal(live)))
         )
           throw new ContractError("stale");
+      } else if (reusedVerified) {
+        if (
+          !verifiedReuse ||
+          live.run.verification?.id !== verifiedReuse.verification.id
+        )
+          throw new ContractError("stale");
+        if (
+          reusedVerified.source !==
+          (await sourceIdentityAsync(
+            cwd,
+            reusedVerified.scope,
+            dispatchSignal(live),
+          ))
+        )
+          throw new ContractError("stale");
+        if (live.delivery) {
+          const accepted = verifiedReuse.accepted;
+          if (
+            !accepted ||
+            !reusedVerified.head ||
+            live.delivery.view.candidate !== accepted.candidate ||
+            live.delivery.candidateBase() !== accepted.base
+          )
+            throw new ContractError("stale");
+          await assertCandidate(
+            cwd,
+            reusedVerified.head,
+            store.confirmedLinks(live, cwd),
+          );
+          await assertCommittedScope(
+            cwd,
+            accepted.base,
+            reusedVerified.head,
+            reusedVerified.scope,
+          );
+          const tree = (
+            await gitText(cwd, ["rev-parse", `${reusedVerified.head}^{tree}`])
+          ).trim();
+          if (tree !== accepted.record.tree) throw new ContractError("stale");
+        }
       } else {
         if (!pending) throw new ContractError("stale");
         await verifier.finalize(live, cwd, p, pending);
@@ -695,7 +823,9 @@ export async function runEngineer(
       runner.checkpoint(
         live,
         `${id}-verified`,
-        "Checks passed and source identity confirmed after Engineer shutdown.",
+        reusedVerified
+          ? "Candidate unchanged; verified acceptance retained for independent re-review."
+          : "Checks passed and source identity confirmed after Engineer shutdown.",
       );
       if (!scopedTask) {
         const assets = await assetEvidence(live, cwd, store);

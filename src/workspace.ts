@@ -6,15 +6,19 @@ export { gitArguments, gitEnvironment } from "./git-environment.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
+  rmdirSync,
   type Stats,
+  unlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import {
@@ -26,6 +30,7 @@ import {
   relative,
   resolve,
   sep,
+  win32,
 } from "node:path";
 import { object } from "./data-shapes.ts";
 export function parseRecord(data: Buffer): unknown {
@@ -119,6 +124,156 @@ export function retryWindowsFileOperation<T>(
     }
   }
 }
+/** Convert an absolute path to a Win32 extended-length path (`\\?\...`) on
+ * Windows so file/directory operations bypass the 260-character MAX_PATH cap. */
+export function toWindowsLongPath(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "win32") return resolve(path);
+  if (path.startsWith("\\\\?\\")) return path;
+  const full = win32.resolve(path);
+  if (full.startsWith("\\\\?\\")) return full;
+  if (full.startsWith("\\\\")) return `\\\\?\\UNC\\${full.slice(2)}`;
+  return `\\\\?\\${full}`;
+}
+
+const permissionDenied = new Set(["EPERM", "EACCES"]);
+
+function unlinkEntrySafe(longPath: string, isSymlink: boolean): void {
+  retryWindowsFileOperation(() => {
+    try {
+      unlinkSync(longPath);
+    } catch (error) {
+      if (absent(error)) return;
+      if (object(error) && permissionDenied.has(String(error.code))) {
+        if (isSymlink) {
+          // Windows directory junctions/symlinks fail unlinkSync with EPERM
+          // and must be removed with rmdirSync without touching the target.
+          if (process.platform === "win32") {
+            try {
+              rmdirSync(longPath);
+              return;
+            } catch (rmdirError) {
+              if (absent(rmdirError)) return;
+            }
+          }
+          throw error;
+        }
+        try {
+          chmodSync(longPath, 0o600);
+        } catch {
+          /* Best effort for read-only Windows files. */
+        }
+        try {
+          unlinkSync(longPath);
+          return;
+        } catch (secondError) {
+          if (absent(secondError)) return;
+          throw secondError;
+        }
+      }
+      throw error;
+    }
+  });
+}
+
+function rmdirSafe(longPath: string): void {
+  retryWindowsFileOperation(() => {
+    try {
+      rmdirSync(longPath);
+    } catch (error) {
+      if (absent(error)) return;
+      if (object(error) && permissionDenied.has(String(error.code))) {
+        try {
+          chmodSync(longPath, 0o700);
+        } catch {
+          /* Best effort for read-only directories. */
+        }
+        try {
+          rmdirSync(longPath);
+          return;
+        } catch (secondError) {
+          if (absent(secondError)) return;
+          throw secondError;
+        }
+      }
+      throw error;
+    }
+  });
+}
+
+/** Symlink-safe, Windows-long-path-safe recursive directory removal strictly
+ * confined beneath `allowedParentRoot`. Never follows symlinks or NTFS
+ * junctions; clears read-only attributes and retries transient Windows locks. */
+export function removeDirectoryTreeSafe(
+  targetPath: string,
+  allowedParentRoot: string,
+): void {
+  const fullTarget = resolve(targetPath);
+  const fullParent = resolve(allowedParentRoot);
+  if (fullTarget === fullParent || !withinWorkspace(fullParent, fullTarget)) {
+    throw new Error("Refused directory removal outside allowed root");
+  }
+  if (!safeDirectory(dirname(fullTarget))) return;
+  const longTarget = toWindowsLongPath(fullTarget);
+  let rootStat: Stats;
+  try {
+    rootStat = lstatSync(longTarget);
+  } catch (error) {
+    if (absent(error)) return;
+    throw error;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("Unsafe directory removal target");
+  }
+  const visit = (longDir: string): void => {
+    let entries: string[];
+    try {
+      entries = readdirSync(longDir);
+    } catch (error) {
+      if (absent(error)) return;
+      if (object(error) && permissionDenied.has(String(error.code))) {
+        try {
+          chmodSync(longDir, 0o700);
+        } catch {
+          /* Best effort for read-only directories. */
+        }
+        entries = readdirSync(longDir);
+      } else {
+        throw error;
+      }
+    }
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(longDir, 0o700);
+      } catch {
+        /* Best effort so read-only parent dirs allow unlinking children on POSIX. */
+      }
+    }
+    for (const name of entries) {
+      const child = join(longDir, name);
+      let st: Stats;
+      try {
+        st = lstatSync(child);
+      } catch (error) {
+        if (absent(error)) continue;
+        throw error;
+      }
+      if (st.isSymbolicLink()) {
+        unlinkEntrySafe(child, true);
+      } else if (st.isDirectory()) {
+        visit(child);
+        rmdirSafe(child);
+      } else {
+        unlinkEntrySafe(child, false);
+      }
+    }
+  };
+  visit(longTarget);
+  rmdirSafe(longTarget);
+}
+
 /** `packaged` reads the installed package's own files (web assets, Agent
  * profiles). A package manager may hard-link them into its store (Bun's default
  * backend), so a second link is not an alias of workspace or task state; their

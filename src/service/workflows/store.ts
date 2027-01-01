@@ -1,5 +1,6 @@
 /** Workflow durable storage, owner-health guards, crash recovery, WIP backup expiry, managed links, and private reports. */
 import {
+  lstatSync,
   opendirSync,
   realpathSync,
   rmdirSync,
@@ -13,8 +14,11 @@ import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
 import { executionDirectory } from "../../worker-workspace.ts";
 import {
   projectWorktreeRoot,
+  removeDirectoryTreeSafe,
   resolveWorkspace,
+  retryWindowsFileOperation,
   safeDirectory,
+  toWindowsLongPath,
   withinWorkspace,
 } from "../../workspace.ts";
 import {
@@ -1887,14 +1891,20 @@ export class WorkflowStore {
       const target = resolve(cwd, clean);
       const within = relative(cwd, target);
       if (!within || within.startsWith("..") || target === cwd) continue;
-      rmSync(target, { recursive: true, force: true });
+      const longTarget = toWindowsLongPath(target);
+      const st = lstatSync(longTarget, { throwIfNoEntry: false });
+      if (st?.isDirectory() && !st.isSymbolicLink()) {
+        removeDirectoryTreeSafe(target, cwd);
+      } else if (st) {
+        retryWindowsFileOperation(() => rmSync(longTarget, { force: true }));
+      }
       for (
         let dir = dirname(target);
         dir !== cwd && !relative(cwd, dir).startsWith("..");
         dir = dirname(dir)
       ) {
         try {
-          rmdirSync(dir);
+          rmdirSync(toWindowsLongPath(dir));
         } catch {
           break;
         }

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -16,6 +18,7 @@ import {
   type EpicLedgerV1,
 } from "../src/service/contracts/epic.ts";
 import type { WorkflowTask } from "../src/service/contracts/workflow.ts";
+import { prepareCandidate } from "../src/service/workflows/acceptance.ts";
 import { VerifierEscalation } from "../src/service/workflows/independent-verifier.ts";
 import {
   evaluateGreenCriteria,
@@ -1449,5 +1452,481 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     expect(repo.gitAt(dRepair.cwd, "show", `HEAD:${protectedPath}`)).toBe(
       lockedBody.trim(),
     );
+  });
+
+  it("allows zero-source-change verifier repair to retain verified acceptance without re-running host checks", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    writeRepoFile(repo.root, ".gitignore", "artifacts/\n");
+    writeRepoFile(repo.root, "README.md", "# Demo\n");
+    writeRepoFile(
+      repo.root,
+      "src/calc.mjs",
+      "export function add(a, b) { return 0; }\n",
+    );
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed repo");
+
+    const externalArchive = join(repo.home, "main-artifacts");
+    let hostCheckRuns = 0;
+    const d = repo.delivery("Non-source verifier artifact repair", {
+      scope: ["src/calc.mjs", "README.md"],
+      checks: [
+        {
+          name: "calc-and-evidence",
+          command: "calc-and-evidence",
+        },
+      ],
+    });
+    await d.create();
+    d.live.epic = makeEpicLedger(d.id, d.base, 2);
+
+    const origRun = d.engine.runner.run.bind(d.engine.runner);
+    d.engine.runner.run = async (targetLive, cwd, operation, runOptions) => {
+      if ("check" in operation) {
+        hostCheckRuns++;
+        const src = readFileSync(join(cwd, "src/calc.mjs"), "utf8");
+        const ok = src.includes("a + b");
+        if (ok) {
+          mkdirSync(join(cwd, "artifacts"), { recursive: true });
+          writeFileSync(
+            join(cwd, "artifacts/latest.txt"),
+            `run-${hostCheckRuns}`,
+          );
+        }
+        return {
+          outcome: ok ? "completed" : "failed",
+          closed: true,
+          exitCode: ok ? 0 : 1,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: ok ? "CALC_EVIDENCE_OK" : "CALC_FAIL",
+          truncated: false,
+        };
+      }
+      return origRun(targetLive, cwd, operation, runOptions);
+    };
+
+    let verifierAttempt = 0;
+    let repairCount = 0;
+    let candidateAfterRepair1 = "";
+
+    d.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      prompt,
+      readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = d.engine.runner.step(d.live, id, kind, randomUUID());
+      if (kind === "review") {
+        expect(readonly).toBe(true);
+        verifierAttempt++;
+        const latestWorktreeArtifact = readFileSync(
+          join(workCwd, "artifacts", "latest.txt"),
+          "utf8",
+        );
+        const archivedPath = join(externalArchive, "latest.txt");
+        const archivedMatches =
+          existsSync(archivedPath) &&
+          readFileSync(archivedPath, "utf8") === latestWorktreeArtifact;
+
+        const verdictPayload = archivedMatches
+          ? {
+              verdict: "approved",
+              summary: "All code checks and external artifact archive match.",
+              findings: [],
+            }
+          : {
+              verdict: "changes_requested",
+              summary:
+                "Latest host-check artifact is not yet copied to persistent external archive.",
+              findings: [
+                {
+                  severity: "blocker",
+                  path: "artifacts/latest.txt",
+                  detail:
+                    verifierAttempt === 1
+                      ? "Copy latest worktree artifact to external archive."
+                      : "Copy the newest worktree artifact without editing any Git-tracked files.",
+                },
+              ],
+            };
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: JSON.stringify(verdictPayload),
+          output: "",
+          truncated: false,
+        };
+        d.engine.runner.finishStep(d.live, step, result);
+        return { result, step, report: null };
+      }
+
+      expect(readonly).toBe(false);
+      if (verifierAttempt === 0) {
+        writeRepoFile(
+          workCwd,
+          "src/calc.mjs",
+          "export function add(a, b) { return a + b; }\n",
+        );
+      } else {
+        repairCount++;
+        mkdirSync(externalArchive, { recursive: true });
+        writeFileSync(
+          join(externalArchive, "latest.txt"),
+          readFileSync(join(workCwd, "artifacts", "latest.txt"), "utf8"),
+        );
+        if (repairCount === 1) {
+          // Repair #1 touches a tracked file -> MUST re-seal and re-run host checks!
+          writeRepoFile(workCwd, "README.md", "# Demo\nArchived run 1.\n");
+        } else {
+          // Repair #2 ONLY copies the gitignored external artifact, leaving Git
+          // tracked/untracked files untouched (changedFiles: [])!
+          expect(prompt).toContain("leave Git-tracked files unchanged");
+          candidateAfterRepair1 = d.live.delivery?.view.candidate ?? "";
+        }
+      }
+
+      const report = {
+        status: "completed" as const,
+        summary: `turn-${verifierAttempt}-${repairCount}`,
+      };
+      const fb = await check!(JSON.stringify(report), []);
+      expect(fb).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      d.engine.runner.finishStep(d.live, step, result, undefined, report);
+      return { result, step, report };
+    };
+
+    await d.engine.planner.assignments(d.live, d.cwd, d.proposal);
+
+    // 1 initial run + 1 re-run after Repair #1 edited README.md; Repair #2
+    // left the candidate unchanged so host checks did NOT re-run a 3rd time!
+    expect(hostCheckRuns).toBe(2);
+    expect(repairCount).toBe(2);
+    expect(verifierAttempt).toBe(3);
+    expect(d.live.delivery?.view.candidate).toBe(candidateAfterRepair1);
+    expect(d.live.delivery?.view.acceptance?.candidate).toBe(
+      candidateAfterRepair1,
+    );
+    expect(
+      (d.live.epic as EpicLedgerV1).waves[0].verifierVerdict?.verdict,
+    ).toBe("approved");
+    expect(
+      d.live.run.steps.some(
+        (s) =>
+          s.kind === "checkpoint" &&
+          s.text.includes("Candidate unchanged; verified acceptance retained"),
+      ),
+    ).toBe(true);
+  });
+
+  it("still bounds unresolved zero-source-change verifier repairs via maxVerifierRepairs", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    writeRepoFile(
+      repo.root,
+      "src/calc.mjs",
+      "export function add(a, b) { return 0; }\n",
+    );
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed repo");
+
+    const dCap = repo.delivery("Unresolved non-source verifier cap", {
+      scope: ["src/calc.mjs"],
+      checks: [{ name: "present", command: "present" }],
+    });
+    await dCap.create();
+    dCap.live.epic = makeEpicLedger(dCap.id, dCap.base, 1);
+
+    let capCheckRuns = 0;
+    const origRun = dCap.engine.runner.run.bind(dCap.engine.runner);
+    dCap.engine.runner.run = async (targetLive, cwd, operation, runOptions) => {
+      if ("check" in operation) {
+        capCheckRuns++;
+        return {
+          outcome: "completed",
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: "OK",
+          truncated: false,
+        };
+      }
+      return origRun(targetLive, cwd, operation, runOptions);
+    };
+
+    let capReviews = 0;
+    let capRepairs = 0;
+    dCap.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = dCap.engine.runner.step(dCap.live, id, kind, randomUUID());
+      if (kind === "review") {
+        capReviews++;
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: JSON.stringify({
+            verdict: "changes_requested",
+            summary: "Blocker still unresolved",
+            findings: [{ severity: "blocker", detail: "Missing archive" }],
+          }),
+          output: "",
+          truncated: false,
+        };
+        dCap.engine.runner.finishStep(dCap.live, step, result);
+        return { result, step, report: null };
+      }
+      if (capReviews === 0) {
+        writeRepoFile(
+          workCwd,
+          "src/calc.mjs",
+          "export function add(a, b) { return a + b; }\n",
+        );
+      } else {
+        capRepairs++;
+      }
+      const report = { status: "completed" as const, summary: "done" };
+      expect(await check!(JSON.stringify(report), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      dCap.engine.runner.finishStep(dCap.live, step, result, undefined, report);
+      return { result, step, report };
+    };
+
+    await expect(
+      dCap.engine.planner.assignments(dCap.live, dCap.cwd, dCap.proposal),
+    ).rejects.toThrow(VerifierEscalation);
+    expect(capCheckRuns).toBe(1);
+    expect(capRepairs).toBe(1);
+    expect(capReviews).toBe(2);
+  });
+
+  it("retries independent verifier once when a clean turn omits cadence_verdict, and fails after the bounded retry", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    writeRepoFile(repo.root, "src/val.mjs", "export const v = 1;\n");
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed val");
+
+    const passChecks = (d: ReturnType<typeof repo.delivery>) => {
+      const orig = d.engine.runner.run.bind(d.engine.runner);
+      d.engine.runner.run = async (targetLive, cwd, operation, runOptions) =>
+        "check" in operation
+          ? {
+              outcome: "completed",
+              closed: true,
+              exitCode: 0,
+              signal: null,
+              durationMs: 1,
+              text: "",
+              output: "OK",
+              truncated: false,
+            }
+          : orig(targetLive, cwd, operation, runOptions);
+    };
+
+    const d = repo.delivery("Verifier single protocol retry", {
+      scope: ["src/val.mjs"],
+      checks: [{ name: "present", command: "present" }],
+    });
+    await d.create();
+    passChecks(d);
+    d.live.epic = makeEpicLedger(d.id, d.base, 1);
+
+    let reviewLaunches = 0;
+    d.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = d.engine.runner.step(d.live, id, kind, randomUUID());
+      if (kind === "review") {
+        reviewLaunches++;
+        const text =
+          reviewLaunches === 1
+            ? "Looks good to me! (forgot to call cadence_verdict)"
+            : (() => {
+                expect(prompt).toContain("without calling cadence_verdict");
+                return JSON.stringify({
+                  verdict: "approved",
+                  summary: "Verified cleanly on retry.",
+                  findings: [],
+                });
+              })();
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text,
+          output: "",
+          truncated: false,
+        };
+        d.engine.runner.finishStep(d.live, step, result);
+        return { result, step, report: null };
+      }
+      writeRepoFile(workCwd, "src/val.mjs", "export const v = 2;\n");
+      const report = { status: "completed" as const, summary: "updated v" };
+      expect(await check!(JSON.stringify(report), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      d.engine.runner.finishStep(d.live, step, result, undefined, report);
+      return { result, step, report };
+    };
+
+    await d.engine.planner.assignments(d.live, d.cwd, d.proposal);
+    expect(reviewLaunches).toBe(2);
+    expect(
+      (d.live.epic as EpicLedgerV1).waves[0].verifierVerdict?.verdict,
+    ).toBe("approved");
+
+    // Exhausted retry: two consecutive plain-text replies fail cleanly.
+    const dFail = repo.delivery("Verifier exhausted protocol retry", {
+      scope: ["src/val.mjs"],
+      checks: [{ name: "present", command: "present" }],
+    });
+    await dFail.create();
+    passChecks(dFail);
+    dFail.live.epic = makeEpicLedger(dFail.id, dFail.base, 1);
+
+    let failLaunches = 0;
+    dFail.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = dFail.engine.runner.step(dFail.live, id, kind, randomUUID());
+      if (kind === "review") {
+        failLaunches++;
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "Plain prose without tool call",
+          output: "",
+          truncated: false,
+        };
+        dFail.engine.runner.finishStep(dFail.live, step, result);
+        return { result, step, report: null };
+      }
+      writeRepoFile(workCwd, "src/val.mjs", "export const v = 3;\n");
+      const report = { status: "completed" as const, summary: "updated v" };
+      expect(await check!(JSON.stringify(report), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      dFail.engine.runner.finishStep(
+        dFail.live,
+        step,
+        result,
+        undefined,
+        report,
+      );
+      return { result, step, report };
+    };
+
+    await expect(
+      dFail.engine.planner.assignments(dFail.live, dFail.cwd, dFail.proposal),
+    ).rejects.toThrow("did not submit a valid structured cadence_verdict");
+    expect(failLaunches).toBe(2);
+  });
+
+  it("prepareCandidate permits re-reporting an existing non-protected prior executable test", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    const testRel = "test/existing.test.ts";
+    writeRepoFile(
+      repo.root,
+      testRel,
+      'import { expect, it } from "vitest";\nit("ok", () => expect(1).toBe(1));\n',
+    );
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "add test");
+
+    const prepared = await prepareCandidate(
+      repo.root,
+      [testRel],
+      [],
+      true,
+      [],
+      [testRel],
+    );
+    expect(prepared.tests).toEqual([testRel]);
+    expect(Object.keys(prepared.frozenFiles)).toEqual([testRel]);
   });
 });

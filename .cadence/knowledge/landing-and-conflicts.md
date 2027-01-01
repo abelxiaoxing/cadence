@@ -7,9 +7,10 @@
 Local delivery runs detached under `projectWorktreeRoot`, pinning commits at `refs/cadence/runs/<allocation-id>/checkpoints/<n>` with monotonic `nextSeq` in `checkpoints.json`.
 `candidate` seals one commit, reads `refs/heads/<B>` from Git, and has `absorb` replay onto the new head when moved; builds rerun and reseal.
 The merge base is the sealed parent, so rewritten history is followed too.
-Residue retains the worktree; exact-OID checkpoint deletion follows removal or wave landing (`resetWaveCheckpoints`, retaining `cleanup-failed` and active seals), never deleting `taskBranch`.
+Residue retains the worktree; exact-OID checkpoint deletion follows removal or wave landing (`resetWaveCheckpoints`), never deleting `taskBranch`.
+Worktree removal tries `git worktree remove` first, with a symlink-safe `\\?\` + `prune` fallback on Windows long-path/partial-delete errors.
 
-Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/epic-v2-capacity-recovery.test.ts`
+Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflow-git.ts#removeRegisteredWorktree`, `src/service/workflows/merge.ts#candidate`, `test/task-worktree.test.ts`
 
 ### A landing moves the branch to the verified commit and verifies nothing in the user's checkout
 

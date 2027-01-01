@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -21,9 +22,14 @@ import {
   WorkflowDelivery,
 } from "../src/service/workflow-delivery.ts";
 import {
+  removeRegisteredWorktree,
   WorkflowRefusal,
   worktreeResidue,
 } from "../src/service/workflow-git.ts";
+import {
+  removeDirectoryTreeSafe,
+  toWindowsLongPath,
+} from "../src/workspace.ts";
 import { repository } from "./helpers/delivery-engine.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 
@@ -911,3 +917,145 @@ it.each([
     expect(x.asked.map((a) => a.kind)).not.toContain("implementation");
   },
 );
+
+it("toWindowsLongPath and removeDirectoryTreeSafe handle deep read-only trees without following symlinks", () => {
+  expect(toWindowsLongPath("C:\\work\\a\\b", "win32")).toMatch(
+    /^\\\\\?\\[A-Za-z]:\\/u,
+  );
+  expect(toWindowsLongPath("\\\\?\\C:\\work\\a", "win32")).toBe(
+    "\\\\?\\C:\\work\\a",
+  );
+  expect(toWindowsLongPath("\\\\server\\share\\dir", "win32")).toMatch(
+    /^\\\\\?\\UNC\\/u,
+  );
+
+  const f = deliveryFixture();
+  const worktrees = dirname(f.delivery.home);
+  const root = join(worktrees, "safe-rm-root");
+  const target = join(root, "deep-wt");
+  const deep = join(
+    target,
+    "a".repeat(70),
+    "b".repeat(70),
+    "c".repeat(70),
+    "d".repeat(70),
+  );
+  mkdirSync(deep, { recursive: true });
+  const deepFile = join(deep, `${"f".repeat(70)}.txt`);
+  writeFileSync(deepFile, "readonly deep payload\n");
+  chmodSync(deepFile, 0o444);
+
+  const externalTarget = join(worktrees, "external-target");
+  mkdirSync(externalTarget, { recursive: true });
+  const externalFile = join(externalTarget, "keep.txt");
+  writeFileSync(externalFile, "must survive\n");
+  const linkInside = join(target, "linked-dir");
+  symlinkSync(
+    externalTarget,
+    linkInside,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+
+  // Refuses deleting parent root or paths outside allowedParentRoot.
+  expect(() => removeDirectoryTreeSafe(root, root)).toThrow(
+    /outside allowed root/u,
+  );
+  expect(() => removeDirectoryTreeSafe(externalTarget, root)).toThrow(
+    /outside allowed root/u,
+  );
+
+  removeDirectoryTreeSafe(target, root);
+  expect(existsSync(target)).toBe(false);
+  expect(readFileSync(externalFile, "utf8")).toBe("must survive\n");
+});
+
+it("removeRegisteredWorktree falls back to safe long-path removal and prunes when git worktree remove hits Filename too long", async () => {
+  const f = deliveryFixture();
+  const wt = await f.create();
+  const deep = join(
+    wt,
+    "artifacts",
+    "a".repeat(70),
+    "b".repeat(70),
+    "c".repeat(70),
+  );
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, `${"e".repeat(70)}.jsonl`), "{}\n");
+
+  const gitCalls: string[][] = [];
+  await removeRegisteredWorktree({
+    path: wt,
+    allowedParentRoot: f.delivery.home,
+    force: false,
+    git: async (args) => {
+      gitCalls.push(args);
+      f.git(...args);
+    },
+    answer: async (args) => {
+      gitCalls.push(args);
+      // Simulate Git for Windows failing mid-remove with Filename too long
+      // after already removing the worktree's .git file.
+      rmSync(join(wt, ".git"), { force: true });
+      return {
+        exitCode: 128,
+        outcome: "failed",
+        closed: true,
+        output: `error: failed to delete '${wt}': Filename too long\n`,
+        text: "",
+      };
+    },
+  });
+
+  expect(existsSync(wt)).toBe(false);
+  expect(gitCalls).toEqual([
+    ["worktree", "remove", wt],
+    ["worktree", "prune"],
+  ]);
+  expect(f.git("worktree", "list", "--porcelain")).not.toContain(wt);
+
+  // Never falls back on canceled or unknown process closure.
+  const worktrees = dirname(f.delivery.home);
+  const wt2 = join(worktrees, "canceled-wt");
+  mkdirSync(wt2, { recursive: true });
+  await expect(
+    removeRegisteredWorktree({
+      path: wt2,
+      allowedParentRoot: worktrees,
+      force: true,
+      git: async () => {},
+      answer: async () => ({
+        exitCode: null,
+        outcome: "canceled",
+        closed: true,
+        output: "",
+        text: "canceled",
+      }),
+    }),
+  ).rejects.toMatchObject({
+    code: "unavailable",
+    detail: expect.stringMatching(/did not settle cleanly/u),
+  });
+  expect(existsSync(wt2)).toBe(true);
+
+  // When force=false, never bypass a dirty-worktree refusal even on Windows.
+  await expect(
+    removeRegisteredWorktree({
+      path: wt2,
+      allowedParentRoot: worktrees,
+      force: false,
+      platform: "win32",
+      git: async () => {},
+      answer: async () => ({
+        exitCode: 128,
+        outcome: "failed",
+        closed: true,
+        output: `fatal: '${wt2}' contains modified or untracked files, use --force to delete it`,
+        text: "",
+      }),
+    }),
+  ).rejects.toMatchObject({
+    code: "unavailable",
+    detail: expect.stringMatching(/contains modified or untracked files/u),
+  });
+  expect(existsSync(wt2)).toBe(true);
+});

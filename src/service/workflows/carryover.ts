@@ -9,7 +9,12 @@ import { clipUnits, type WorkflowProposal } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { conflictMarkers } from "../workflow-derived.ts";
-import { gitRun, gitText, safeWorkflowFile } from "../workflow-git.ts";
+import {
+  gitRun,
+  gitText,
+  removeRegisteredWorktree,
+  safeWorkflowFile,
+} from "../workflow-git.ts";
 import {
   type Carried,
   carriedNotice,
@@ -965,9 +970,15 @@ Write only: ${request.paths.join(", ")}`;
             live,
             this.store.cwd,
             `worktree-remove-${id}`,
-            async (git) => {
+            async (git, answer) => {
               await check();
-              await git(["worktree", "remove", path]);
+              await removeRegisteredWorktree({
+                path,
+                allowedParentRoot: delivery.home,
+                force: false,
+                git,
+                answer,
+              });
             },
           ),
         {

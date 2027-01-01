@@ -53,6 +53,7 @@ import {
   committedPaths,
   gitHead,
   gitRun,
+  removeRegisteredWorktree,
   worktreeResidue,
 } from "../workflow-git.ts";
 import { readAcceptanceBaseline } from "../workflow-seed.ts";
@@ -2197,6 +2198,9 @@ export class RollingWaveOrchestrator {
         delivery.restored(sealed.oid, sealed.base);
       },
     );
+    for (const path of await committedPaths(cwd, sealed.base, sealed.oid)) {
+      live.delivered.add(path);
+    }
     const runner = observeRunner(this.store, live, live, cwd, p);
     // For v2 seals, prefer the immutable baseline stored inside waves/seal-*.json
     // so overwrites of acceptance-baseline.json on earlier/later waves never corrupt resume.
@@ -2554,7 +2558,7 @@ export class RollingWaveOrchestrator {
                   live,
                   this.store.cwd,
                   "cleanup-paused-worktree",
-                  async (git) => {
+                  async (git, answer) => {
                     await guardAssetCleanup(
                       live,
                       path,
@@ -2563,7 +2567,13 @@ export class RollingWaveOrchestrator {
                     );
                     this.store.unlinkLinks(live, path);
                     this.store.assertOwnerForSettlement(live);
-                    await git(["worktree", "remove", "--force", path]);
+                    await removeRegisteredWorktree({
+                      path,
+                      allowedParentRoot: live.delivery!.home,
+                      force: true,
+                      git,
+                      answer,
+                    });
                   },
                   undefined,
                   true,
@@ -2796,13 +2806,19 @@ export class RollingWaveOrchestrator {
               live,
               this.store.cwd,
               `cleanup-wave-child-${artifact.id}`,
-              async (git) => {
+              async (git, answer) => {
                 await guardAssetCleanup(live, path, this.store);
                 this.store.unlinkLinks(live, path);
                 if (protectedSettlement)
                   this.store.assertOwnerForSettlement(live);
                 else this.store.assertRunning(live);
-                await git(["worktree", "remove", "--force", path]);
+                await removeRegisteredWorktree({
+                  path,
+                  allowedParentRoot: delivery.home,
+                  force: true,
+                  git,
+                  answer,
+                });
               },
               undefined,
               protectedSettlement,
@@ -2836,8 +2852,14 @@ export class RollingWaveOrchestrator {
               live,
               this.store.cwd,
               "remove-merged-worktree",
-              async (git) => {
-                await git(["worktree", "remove", path]);
+              async (git, answer) => {
+                await removeRegisteredWorktree({
+                  path,
+                  allowedParentRoot: delivery.home,
+                  force: false,
+                  git,
+                  answer,
+                });
               },
               undefined,
               protectedSettlement,
