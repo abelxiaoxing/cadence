@@ -5,7 +5,13 @@
 // knowledge in .cadence/project.md and .cadence/knowledge/*.md must stay within
 // budget with valid routes, headings, source anchors and links.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import {
   delimiter,
   dirname,
@@ -18,11 +24,9 @@ import {
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// Repository references must be relative paths contained by their base
-// directory; reject absolute paths, drive-qualified paths and dot-dot escapes.
-const isContained = (base, value) => {
-  if (!value || isAbsolute(value) || /^[A-Za-z]:/u.test(value)) return false;
-  const rel = relative(base, resolve(base, value));
+const REAL_ROOT = realpathSync(ROOT);
+const isWithin = (base, target) => {
+  const rel = relative(base, target);
   return (
     rel !== "" &&
     rel !== ".." &&
@@ -30,6 +34,17 @@ const isContained = (base, value) => {
     !isAbsolute(rel)
   );
 };
+// Repository references must be relative paths contained by their base
+// directory; reject absolute paths, drive-qualified paths and dot-dot escapes.
+const isContained = (base, value) => {
+  if (!value || isAbsolute(value) || /^(?:[A-Za-z]:|\\)/u.test(value))
+    return false;
+  return isWithin(base, resolve(base, value));
+};
+// Resolve symlinks and junctions on existing paths so links inside a base
+// directory cannot escape containment.
+const isRealContained = (realBase, candidate) =>
+  isWithin(realBase, realpathSync(candidate));
 const agentsPath = join(ROOT, "AGENTS.md");
 const agents = readFileSync(agentsPath, "utf8");
 
@@ -80,7 +95,12 @@ for (const [pattern, what] of FORBIDDEN) {
 // Every `path`-style backticked route must exist (file, directory, or command).
 const routes = [...block.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 for (const route of routes) {
-  if (route.startsWith("/") || route.includes("..")) {
+  if (
+    route.startsWith("/") ||
+    route.startsWith("\\") ||
+    /^[A-Za-z]:/u.test(route) ||
+    /(?:^|[/\\\s])\.\.(?:$|[/\\\s])/u.test(route)
+  ) {
     throw new Error(`route must stay inside the repository: ${route}`);
   }
   if (
@@ -98,12 +118,18 @@ for (const route of routes) {
     if (!onPath) throw new Error(`indexed command not on PATH: ${token}`);
     continue;
   }
+  if (!isContained(ROOT, route)) {
+    throw new Error(`route must stay inside the repository: ${route}`);
+  }
   const candidate = resolve(ROOT, route);
   if (!existsSync(candidate)) {
     throw new Error(`indexed path does not exist: ${route}`);
   }
   if (lstatSync(candidate).isSymbolicLink()) {
     throw new Error(`indexed path must not be a symlink: ${route}`);
+  }
+  if (!isRealContained(REAL_ROOT, candidate)) {
+    throw new Error(`route must stay inside the repository: ${route}`);
   }
 }
 
@@ -134,6 +160,9 @@ const KNOWLEDGE_BUDGET = {
 const projectIndexPath = join(ROOT, ".cadence/project.md");
 if (!existsSync(projectIndexPath))
   throw new Error(".cadence/project.md is missing");
+if (!isRealContained(REAL_ROOT, projectIndexPath)) {
+  throw new Error(".cadence/project.md resolves outside the repository");
+}
 const projectIndex = readFileSync(projectIndexPath, "utf8");
 const indexBytes = Buffer.byteLength(projectIndex, "utf8");
 if (indexBytes > KNOWLEDGE_BUDGET.indexBytes) {
@@ -168,9 +197,14 @@ for (const line of routeLines) {
       throw new Error(
         `.cadence/project.md route names a path outside the repository: ${src}`,
       );
-    if (!existsSync(resolve(ROOT, src)))
+    const absSrc = resolve(ROOT, src);
+    if (!existsSync(absSrc))
       throw new Error(
         `.cadence/project.md route names a missing source path: ${src}`,
+      );
+    if (!isRealContained(REAL_ROOT, absSrc))
+      throw new Error(
+        `.cadence/project.md route names a path outside the repository: ${src}`,
       );
   }
   const [relPath, heading] = target.split("#");
@@ -183,6 +217,10 @@ for (const line of routeLines) {
     throw new Error(
       `.cadence/project.md route targets a missing file: ${relPath}`,
     );
+  if (!isRealContained(REAL_ROOT, absTarget))
+    throw new Error(
+      `.cadence/project.md route targets a path outside the repository: ${relPath}`,
+    );
   if (heading && !hasHeading(readFileSync(absTarget, "utf8"), heading)) {
     throw new Error(
       `.cadence/project.md route targets a missing heading: ${target}`,
@@ -192,6 +230,9 @@ for (const line of routeLines) {
 }
 
 const knowledgeDir = join(ROOT, ".cadence/knowledge");
+if (existsSync(knowledgeDir) && !isRealContained(REAL_ROOT, knowledgeDir)) {
+  throw new Error(".cadence/knowledge/ resolves outside the repository");
+}
 const topicFiles = existsSync(knowledgeDir)
   ? readdirSync(knowledgeDir)
       .filter((name) => name.endsWith(".md"))
@@ -204,13 +245,18 @@ if (topicFiles.length > KNOWLEDGE_BUDGET.topicFiles) {
     `.cadence/knowledge/ exceeds ${KNOWLEDGE_BUDGET.topicFiles} files (${topicFiles.length})`,
   );
 }
+const realKnowledgeDir = realpathSync(knowledgeDir);
 let totalKnowledgeBytes = indexBytes;
 for (const name of topicFiles) {
   const relCard = `.cadence/knowledge/${name}`;
   if (!routedTargets.has(relCard)) {
     throw new Error(`${relCard} is not routed from .cadence/project.md`);
   }
-  const card = readFileSync(join(knowledgeDir, name), "utf8");
+  const cardPath = join(knowledgeDir, name);
+  if (!isRealContained(realKnowledgeDir, cardPath)) {
+    throw new Error(`${relCard} resolves outside the knowledge directory`);
+  }
+  const card = readFileSync(cardPath, "utf8");
   const cardBytes = Buffer.byteLength(card, "utf8");
   totalKnowledgeBytes += cardBytes;
   if (cardBytes > KNOWLEDGE_BUDGET.topicBytes) {
@@ -257,6 +303,10 @@ for (const name of topicFiles) {
       const abs = resolve(ROOT, rel);
       if (!existsSync(abs))
         throw new Error(`${relCard}#${title} anchors a missing path: ${rel}`);
+      if (!isRealContained(REAL_ROOT, abs))
+        throw new Error(
+          `${relCard}#${title} anchors a path outside the repository: ${anchor}`,
+        );
       if (sym && !readFileSync(abs, "utf8").includes(sym)) {
         throw new Error(
           `${relCard}#${title} anchors a missing symbol: ${anchor}`,
@@ -265,13 +315,18 @@ for (const name of topicFiles) {
     }
   }
   for (const [, target] of card.matchAll(/\]\(([^)#\s]+)[^)]*\)/gu)) {
-    if (/^[a-z]+:/u.test(target)) continue;
+    if (/^[a-z]{2,}:/u.test(target)) continue;
     if (!isContained(knowledgeDir, target))
       throw new Error(
         `${relCard} links outside the knowledge directory: ${target}`,
       );
-    if (!existsSync(resolve(knowledgeDir, target)))
+    const absTarget = resolve(knowledgeDir, target);
+    if (!existsSync(absTarget))
       throw new Error(`${relCard} links to a missing file: ${target}`);
+    if (!isRealContained(realKnowledgeDir, absTarget))
+      throw new Error(
+        `${relCard} links outside the knowledge directory: ${target}`,
+      );
   }
 }
 if (totalKnowledgeBytes > KNOWLEDGE_BUDGET.totalBytes) {
