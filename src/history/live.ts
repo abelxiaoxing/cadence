@@ -87,7 +87,7 @@ export class HistoryLive implements LiveProjectionPort {
     this.detach = history.subscribeCommitted((notice) => {
       if (this.closed) return;
       if (notice.gap)
-        for (const v of this.viewers) this.enqueue(v, this.watermark(v.scope));
+        for (const v of [...this.viewers]) this.enqueueWatermark(v);
       for (const id of notice.runs)
         this.pending.set(`run/${id}`, { kind: "run", id });
       for (const id of notice.tasks)
@@ -97,7 +97,7 @@ export class HistoryLive implements LiveProjectionPort {
         this.pending.set(`${v.scope.kind}/${v.scope.id}`, v.scope);
       if (this.pending.size > LIMITS.maxPageEntries) {
         this.pending.clear();
-        for (const v of this.viewers) this.enqueue(v, this.watermark(v.scope));
+        for (const v of [...this.viewers]) this.enqueueWatermark(v);
       }
       if (!this.scheduled) {
         this.scheduled = true;
@@ -137,25 +137,43 @@ export class HistoryLive implements LiveProjectionPort {
       };
     this.viewers.add(viewer);
     return () => {
-      viewer.closed = true;
-      viewer.queue = [];
-      viewer.bytes = 0;
-      this.viewers.delete(viewer);
+      this.closeViewer(viewer);
     };
   };
+  private closeViewer(v: Viewer): void {
+    v.closed = true;
+    v.queue = [];
+    v.bytes = 0;
+    this.viewers.delete(v);
+  }
+  private enqueueWatermark(v: Viewer): void {
+    if (v.closed) return;
+    try {
+      this.enqueue(v, this.watermark(v.scope));
+    } catch {
+      this.closeViewer(v);
+    }
+  }
   private enqueue(v: Viewer, event: LiveEvent): void {
     if (v.closed) return;
-    const bytes = Buffer.byteLength(canonicalJson(event));
-    if (
-      v.queue.length >= LIMITS.viewerMessages ||
-      v.bytes + bytes > LIMITS.viewerBytes
-    ) {
-      // A newer heartbeat explicitly drives W1 resync; never split sibling updates.
-      v.queue = [this.watermark(v.scope)];
-      v.bytes = Buffer.byteLength(canonicalJson(v.queue[0]));
-    } else {
-      v.queue.push(event);
-      v.bytes += bytes;
+    try {
+      const bytes = Buffer.byteLength(canonicalJson(event));
+      if (
+        v.queue.length >= LIMITS.viewerMessages ||
+        v.bytes + bytes > LIMITS.viewerBytes
+      ) {
+        // A newer heartbeat explicitly drives W1 resync; never split sibling updates.
+        const replacement =
+          event.kind === "heartbeat" ? event : this.watermark(v.scope);
+        v.queue = [replacement];
+        v.bytes = Buffer.byteLength(canonicalJson(replacement));
+      } else {
+        v.queue.push(event);
+        v.bytes += bytes;
+      }
+    } catch {
+      this.closeViewer(v);
+      return;
     }
     if (v.scheduled) return;
     v.scheduled = true;
@@ -174,10 +192,7 @@ export class HistoryLive implements LiveProjectionPort {
         await v.callback(event);
       }
     } catch {
-      v.closed = true;
-      this.viewers.delete(v);
-      v.queue = [];
-      v.bytes = 0;
+      this.closeViewer(v);
     } finally {
       v.scheduled = false;
     }
@@ -212,9 +227,8 @@ export class HistoryLive implements LiveProjectionPort {
         try {
           snapshot ??= await this.projection.snapshot(scope);
         } catch {
-          for (const v of this.viewers)
-            if (v.scope.id === scope.id)
-              this.enqueue(v, this.watermark(v.scope));
+          for (const v of [...this.viewers])
+            if (v.scope.id === scope.id) this.enqueueWatermark(v);
           continue;
         }
         // Retain only originals that can serve viewers in this round. No copy
@@ -290,7 +304,8 @@ export class HistoryLive implements LiveProjectionPort {
             else break;
           }
         }
-        for (const v of this.viewers) {
+        for (const v of [...this.viewers]) {
+          if (v.closed) continue;
           const matches =
             (v.scope.kind === scope.kind && v.scope.id === scope.id) ||
             (scope.kind === "run" &&
@@ -300,7 +315,7 @@ export class HistoryLive implements LiveProjectionPort {
             continue;
           try {
             if (!v.keys) {
-              this.enqueue(v, this.watermark(v.scope));
+              this.enqueueWatermark(v);
               continue;
             }
             const event = update(v.seq, v.scope, v.keys);
@@ -315,19 +330,12 @@ export class HistoryLive implements LiveProjectionPort {
             v.seq = snapshot.committedSeq;
             this.enqueue(v, event);
           } catch {
-            this.enqueue(v, this.watermark(v.scope));
+            this.enqueueWatermark(v);
           }
         }
       }
     } catch {
-      for (const viewer of this.viewers) {
-        try {
-          this.enqueue(viewer, this.watermark(viewer.scope));
-        } catch {
-          viewer.closed = true;
-          this.viewers.delete(viewer);
-        }
-      }
+      for (const viewer of [...this.viewers]) this.enqueueWatermark(viewer);
     } finally {
       this.scheduled = false;
       if (!this.closed && this.pending.size) {
@@ -353,10 +361,6 @@ export class HistoryLive implements LiveProjectionPort {
     this.detachSnapshots();
     this.pending.clear();
     this.rings.clear();
-    for (const v of this.viewers) {
-      v.closed = true;
-      v.queue = [];
-    }
-    this.viewers.clear();
+    for (const v of [...this.viewers]) this.closeViewer(v);
   }
 }
