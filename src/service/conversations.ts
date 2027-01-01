@@ -692,11 +692,32 @@ export class Conversations {
     this.o.owner.lease.assert();
     return (
       this.active.has(commandId) ||
+      this.inputs.has(commandId) ||
       this.files.directory(
         dirname(this.records.path(commandId, "accepted.json")),
       ) ||
       this.records.index(conversationId).commands.includes(commandId)
     );
+  }
+  /** An input is committed only once accepted.json, state.json, and the
+   * session index all succeed. An orphaned accepted.json left by a failed
+   * state.json or index write was never queued or dispatched and must never
+   * produce an accepted receipt on retry. */
+  private isCommittedInput(session: string, command: Input): boolean {
+    const { commandId, turnId } = command;
+    if (this.inputs.has(commandId)) return true;
+    if (this.active.has(turnId)) return false;
+    const recorded = this.records.recordedState(commandId);
+    if (!recorded) return false;
+    if (!isLiveChatStatus(recorded.status)) return true;
+    return this.records.index(session).commands.includes(commandId);
+  }
+  private assertCommittedReceipt(prior: Accepted): void {
+    if (
+      prior.command.kind === "conversation-input" &&
+      !this.isCommittedInput(prior.session, prior.command)
+    )
+      throw new ContractError("corrupt-selected");
   }
   private command<C extends Send | Input>(input: C, reply = false): C {
     if (input.textRef) throw new ContractError("invalid");
@@ -731,8 +752,10 @@ export class Conversations {
    * recreate the body or issue a new Send. An altered/redacted digest cannot
    * establish equality; in that case only observation by ID is available. */
   uploadReceipt(input: MessageCommand): WorkbenchResult | undefined {
+    this.o.owner.lease.assert();
     const prior = this.records.accepted(input.commandId);
     if (!prior) return;
+    this.assertCommittedReceipt(prior);
     let command: Send | Input;
     if (input.kind === "cadence-send") {
       const { revision: _, intent: __, ...rest } = input;
@@ -748,6 +771,7 @@ export class Conversations {
     this.o.owner.lease.assert();
     const prior = this.records.accepted(input.commandId);
     if (!prior) return undefined;
+    this.assertCommittedReceipt(prior);
     const compare = (c: Send | Input) => (reply ? withoutModel(c) : c);
     if (
       canonicalJson(compare(prior.command)) !==

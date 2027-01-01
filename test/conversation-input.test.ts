@@ -454,6 +454,7 @@ function fixture(root = mkdtempSync(join(tmpdir(), "conversation-input-"))) {
   });
   return {
     root,
+    coordination,
     conversations,
     records,
     owner,
@@ -2080,4 +2081,302 @@ it("coordinator turns keep static instructions in request.instructions and dynam
   expect(f.preparedRequests[1].context).toContain(
     "CONVERSATION CONTEXT (data):",
   );
+});
+
+it.each(["state", "index"] as const)(
+  "retrying a conversation-input after a failed %s write never returns accepted, directly, via Workbench, or after restart",
+  async (failure) => {
+    const f = fixture();
+    const run = await f.start();
+    run.worker.ready();
+    const commandId = randomUUID();
+    const request = {
+      kind: "conversation-input" as const,
+      commandId,
+      conversationId: run.conversationId,
+      turnId: run.commandId,
+      epoch: f.epoch,
+      mode: "steer" as const,
+      text: "Never queued",
+    };
+    const statePath = f.records.path(commandId, "state.json");
+    const indexPath = f.records.indexPath(run.conversationId);
+    const originalCreate = f.coordination.files.create.bind(
+      f.coordination.files,
+    );
+    const originalReplace = f.coordination.files.replace.bind(
+      f.coordination.files,
+    );
+    const createSpy = vi
+      .spyOn(f.coordination.files, "create")
+      .mockImplementation((path, content, max) => {
+        if (failure === "state" && path === statePath)
+          throw new Error("simulated state.json write failure");
+        return originalCreate(path, content, max);
+      });
+    const replaceSpy = vi
+      .spyOn(f.coordination.files, "replace")
+      .mockImplementation((path, expected, content, max) => {
+        if (failure === "index" && path === indexPath)
+          throw new Error("simulated index write failure");
+        return originalReplace(path, expected, content, max);
+      });
+
+    try {
+      expect(() => f.conversations.input(request, false)).toThrow(
+        `simulated ${failure === "state" ? "state.json" : "index"} write failure`,
+      );
+    } finally {
+      createSpy.mockRestore();
+      replaceSpy.mockRestore();
+    }
+
+    expect(f.owner.state).toBe("quarantined");
+    expect(f.records.accepted(commandId)).toBeDefined();
+    expect(f.records.recordedState(commandId)).toEqual(
+      failure === "state"
+        ? undefined
+        : expect.objectContaining({ status: "queued", user: null }),
+    );
+    expect(f.records.index(run.conversationId).commands).toEqual([
+      run.commandId,
+    ]);
+    expect(run.worker.received).toEqual([]);
+
+    const expectCorruptNotUnaccepted = (invoke: () => unknown) => {
+      try {
+        invoke();
+        throw Error("must refuse");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractError);
+        expect(error).not.toBeInstanceOf(UnacceptedConversationCommand);
+        expect((error as ContractError).code).toBe("corrupt-selected");
+      }
+    };
+
+    // Retry while live run is active and owner is quarantined: neither direct
+    // Conversations.input() nor Workbench.command() may return accepted.
+    expectCorruptNotUnaccepted(() => f.conversations.input(request, false));
+    expectCorruptNotUnaccepted(() => f.workbench.command(request));
+    expect(run.worker.received).toEqual([]);
+
+    // Retry after the live run finishes on the same owner.
+    run.worker.end("canceled");
+    await f.settled[0];
+    expectCorruptNotUnaccepted(() => f.conversations.input(request, false));
+    expectCorruptNotUnaccepted(() => f.workbench.command(request));
+
+    // Retry on a fresh idle owner after restart: orphaned accepted.json still
+    // never yields an accepted receipt.
+    const restarted = fixture(f.root);
+    expect(restarted.owner.state).toBe("idle");
+    expectCorruptNotUnaccepted(() =>
+      restarted.conversations.input(request, false),
+    );
+    expectCorruptNotUnaccepted(() => restarted.workbench.command(request));
+  },
+);
+
+it.each(["state", "index"] as const)(
+  "retrying a multipart conversation-input after a failed %s write via Workbench refuses instead of returning accepted",
+  async (failure) => {
+    const f = fixture();
+    const run = await f.start();
+    run.worker.ready();
+    const caller = {
+      authority: "browser" as const,
+      attachmentId: randomUUID(),
+      accessGeneration: 1,
+    };
+    const body = `${"汉".repeat(65535)}🙂\n${"y".repeat(8000)}`;
+    const commandId = randomUUID();
+    const rawInput = {
+      kind: "conversation-input" as const,
+      commandId,
+      conversationId: run.conversationId,
+      turnId: run.commandId,
+      epoch: f.epoch,
+      mode: "queue" as const,
+      text: body,
+    };
+    const wire = await uploadMessage(
+      {
+        workbenchCommand: async (command) => {
+          expect(command.kind).toBe("text-upload");
+          return {
+            kind: "ok",
+            value: decodeWorkbenchResult(
+              await f.workbench.command(command, caller),
+            ),
+          };
+        },
+      },
+      rawInput,
+      () => true,
+    );
+    const statePath = f.records.path(commandId, "state.json");
+    const indexPath = f.records.indexPath(run.conversationId);
+    const originalCreate = f.coordination.files.create.bind(
+      f.coordination.files,
+    );
+    const originalReplace = f.coordination.files.replace.bind(
+      f.coordination.files,
+    );
+    const createSpy = vi
+      .spyOn(f.coordination.files, "create")
+      .mockImplementation((path, content, max) => {
+        if (failure === "state" && path === statePath)
+          throw new Error("simulated multipart state.json failure");
+        return originalCreate(path, content, max);
+      });
+    const replaceSpy = vi
+      .spyOn(f.coordination.files, "replace")
+      .mockImplementation((path, expected, content, max) => {
+        if (failure === "index" && path === indexPath)
+          throw new Error("simulated multipart index failure");
+        return originalReplace(path, expected, content, max);
+      });
+
+    try {
+      expect(() => f.workbench.command(wire, caller)).toThrow(
+        `simulated multipart ${failure === "state" ? "state.json" : "index"} failure`,
+      );
+    } finally {
+      createSpy.mockRestore();
+      replaceSpy.mockRestore();
+    }
+
+    expect(f.owner.state).toBe("quarantined");
+    expect(run.worker.received).toEqual([]);
+
+    const expectCorruptNotUnaccepted = (invoke: () => unknown) => {
+      try {
+        invoke();
+        throw Error("must refuse");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractError);
+        expect(error).not.toBeInstanceOf(UnacceptedConversationCommand);
+        expect((error as ContractError).code).toBe("corrupt-selected");
+      }
+    };
+
+    expectCorruptNotUnaccepted(() => f.workbench.command(wire, caller));
+    run.worker.end("canceled");
+    await f.settled[0];
+    const restarted = fixture(f.root);
+    expectCorruptNotUnaccepted(() => restarted.workbench.command(wire, caller));
+  },
+);
+
+it("committed conversation-inputs still return their accepted receipt across live quarantine, settlement, and mid-run crash restart", async () => {
+  const f = fixture();
+  const run = await f.start();
+  run.worker.ready();
+  const caller = {
+    authority: "browser" as const,
+    attachmentId: randomUUID(),
+    accessGeneration: 1,
+  };
+  const plain = {
+    kind: "conversation-input" as const,
+    commandId: randomUUID(),
+    conversationId: run.conversationId,
+    turnId: run.commandId,
+    epoch: f.epoch,
+    mode: "steer" as const,
+    text: "Committed steer",
+  };
+  expect(f.workbench.command(plain, caller)).toEqual({
+    kind: "accepted",
+    commandId: plain.commandId,
+  });
+  const body = `${"汉".repeat(65535)}🙂\n${"z".repeat(8000)}`;
+  const longWire = await uploadMessage(
+    {
+      workbenchCommand: async (command) => ({
+        kind: "ok",
+        value: decodeWorkbenchResult(
+          await f.workbench.command(command, caller),
+        ),
+      }),
+    },
+    {
+      kind: "conversation-input" as const,
+      commandId: randomUUID(),
+      conversationId: run.conversationId,
+      turnId: run.commandId,
+      epoch: f.epoch,
+      mode: "queue" as const,
+      text: body,
+    },
+    () => true,
+  );
+  expect(f.workbench.command(longWire, caller)).toEqual({
+    kind: "accepted",
+    commandId: longWire.commandId,
+  });
+  expect(run.worker.received).toHaveLength(2);
+
+  // An unrelated quarantine must not break idempotent receipt observation of
+  // already-committed inputs.
+  f.owner.quarantine();
+  expect(f.conversations.input(plain, false)).toEqual({
+    kind: "accepted",
+    commandId: plain.commandId,
+  });
+  expect(f.workbench.command(plain, caller)).toEqual({
+    kind: "accepted",
+    commandId: plain.commandId,
+  });
+  expect(f.workbench.command(longWire, caller)).toEqual({
+    kind: "accepted",
+    commandId: longWire.commandId,
+  });
+  expect(run.worker.received).toHaveLength(2);
+
+  // After settlement and restart, committed inputs still observe accepted.
+  run.worker.turn(run.commandId, "Start", undefined, "toolUse");
+  run.worker.turn(plain.commandId, "Committed steer", run.commandId);
+  run.worker.end();
+  await f.settled[0];
+  const afterSettle = fixture(f.root);
+  expect(afterSettle.conversations.input(plain, false)).toEqual({
+    kind: "accepted",
+    commandId: plain.commandId,
+  });
+  expect(afterSettle.workbench.command(longWire, caller)).toEqual({
+    kind: "accepted",
+    commandId: longWire.commandId,
+  });
+
+  // A committed input whose owner crashed mid-run (state.json still "queued",
+  // session index includes commandId) still observes accepted after restart.
+  const g = fixture();
+  const crashedRun = await g.start();
+  crashedRun.worker.ready();
+  const midRun = {
+    kind: "conversation-input" as const,
+    commandId: randomUUID(),
+    conversationId: crashedRun.conversationId,
+    turnId: crashedRun.commandId,
+    epoch: g.epoch,
+    mode: "queue" as const,
+    text: "Committed before crash",
+  };
+  expect(g.workbench.command(midRun)).toEqual({
+    kind: "accepted",
+    commandId: midRun.commandId,
+  });
+  const recovered = fixture(g.root);
+  expect(recovered.records.recordedState(midRun.commandId)?.status).toBe(
+    "queued",
+  );
+  expect(recovered.conversations.input(midRun, false)).toEqual({
+    kind: "accepted",
+    commandId: midRun.commandId,
+  });
+  expect(recovered.workbench.command(midRun)).toEqual({
+    kind: "accepted",
+    commandId: midRun.commandId,
+  });
 });

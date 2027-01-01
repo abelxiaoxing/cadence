@@ -571,6 +571,10 @@ export class ConversationRecords {
     const value = this.read(this.path(commandId, "accepted.json"));
     return value === undefined ? undefined : decodeAccepted(value);
   }
+  recordedState(commandId: string): CommandState | undefined {
+    const value = this.read(this.path(commandId, "state.json"));
+    return value === undefined ? undefined : decodeState(value);
+  }
   private acceptedMeta(commandId: string): AcceptedMeta | undefined {
     const value = this.read(this.path(commandId, "accepted.json"));
     return value === undefined
