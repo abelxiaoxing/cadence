@@ -286,12 +286,13 @@ export async function createGateway(
       resolve();
     });
   });
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new ContractError("unavailable");
-  const endpoint = localOrigin(input.policy, address.port);
+  let endpoint = "";
   let acquired: ReturnType<GatewayStore["acquire"]>;
   try {
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new ContractError("unavailable");
+    endpoint = localOrigin(input.policy, address.port);
     acquired = await waitForControlLock(store, () =>
       store.acquire(endpoint, configured.token, input),
     );
@@ -344,16 +345,46 @@ export async function createGateway(
         }
       })();
       retirements.add(original);
-      // Retain a failed retirement until Stop, rather than pretending grants or
-      // attachment charges were released. No action/SDK cancellation here.
-      void original.then(
-        () => retirements.delete(original),
-        () => {},
-      );
+      // Track in-flight retirements for Stop and concurrent rotations, then
+      // release settled entries so a failed detachment cannot permanently
+      // poison later rotations. No action/SDK cancellation here.
+      const releaseRetirement = () => {
+        retirements.delete(original);
+      };
+      void original.then(releaseRetirement, releaseRetirement);
     });
     accepting = true;
   } catch (error) {
-    server.close();
+    const listener = new Promise<void>((resolve) => {
+      if (!server.listening) {
+        resolve();
+        return;
+      }
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    const upgrades = new Promise<void>((resolve) => {
+      try {
+        wss.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    const closedSockets = [...connections].map(
+      (socket) =>
+        new Promise<void>((resolve) => {
+          if (socket.closed) resolve();
+          else {
+            socket.once("close", () => resolve());
+            socket.destroy();
+          }
+        }),
+    );
+    server.closeAllConnections?.();
+    await Promise.allSettled([listener, upgrades, ...closedSockets]);
     throw error;
   }
   const activity = new ActivityDiscoveryReader({
@@ -1262,7 +1293,18 @@ export async function createGateway(
         }
         closed(value, []);
         if (operation === "token-rotate") {
-          acquired.access.rotate();
+          const generation = acquired.access.generation;
+          try {
+            acquired.access.rotate();
+          } catch (error) {
+            if (
+              !acquired.access.available ||
+              acquired.access.generation !== generation
+            )
+              effect = true;
+            throw error;
+          }
+          effect = true;
           await Promise.all([...retirements]);
           reply(res, 200, {
             kind: "ok",
