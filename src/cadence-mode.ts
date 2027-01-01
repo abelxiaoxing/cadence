@@ -77,8 +77,10 @@ import {
   answerText,
   available,
   clearDesignInvestigations,
+  createDesignImageGrant,
   type DesignDraft,
   decodeDesign,
+  designImageAuthorizationLine,
   designSummary,
   newDesign,
   normalizeDesignToolInput,
@@ -99,6 +101,7 @@ import {
 import {
   continuationCandidate,
   hasReviewHistory,
+  type ImageGrant,
   INVALID_IMAGE_DIRECTIVE,
   imageModelForSend,
   readableDeliveryRun,
@@ -1055,6 +1058,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     draft: DesignDraft,
     publish = false,
+    options?: { revokeImageGrant?: boolean },
   ) => {
     const expected = generation,
       revision = ownerRevision;
@@ -1077,7 +1081,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             designId: draft.id,
             answers: draft.answers,
             head: ctx.sessionManager.getLeafId?.() ?? null,
-            ...(draft.submitted ? { submit: true } : {}),
+            ...(draft.submitted && !options?.revokeImageGrant
+              ? { submit: true }
+              : {}),
+            ...(options?.revokeImageGrant ? { revokeImageGrant: true } : {}),
           },
     );
     if (expected !== generation) throw new ContractError("stale");
@@ -1973,6 +1980,30 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         send.matchesSubmission = () => matched.text === deliveredText();
       }
     }
+    if (!matched?.design && state.design?.imageGrant) {
+      const revoked = reviseDesign(
+        state.design,
+        state.design.answers,
+        state.design.submitted,
+        { revokeImageGrant: true },
+      );
+      state.design = revoked;
+      persist();
+      if (connection.client && ownerControlSupported) {
+        const expected = generation;
+        const prior = send.designSync;
+        send.designSync = (async () => {
+          if (prior && !(await prior)) return false;
+          if (generation !== expected) return false;
+          try {
+            await syncDesign(ctx, revoked, false, { revokeImageGrant: true });
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+      }
+    }
     if (
       !send.discussOnly &&
       state.design?.submitted &&
@@ -2093,13 +2124,36 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         d.next === "discuss"
           ? "Submit choices and continue discussion (use recommendations for unanswered)"
           : "Submit choices and start implementation (use recommendations for unanswered)";
-      const selected = await ctx.ui.select("Design choices", [
-        ...labels,
-        submit,
-        "Use all recommendations",
-      ]);
+      const imageLine = designImageAuthorizationLine(d);
+      const revokeImage =
+        imageLine && !d.submitted && d.imageGrant
+          ? `Remove image authorization (${d.imageGrant.imageModel.provider}/${d.imageGrant.imageModel.model})`
+          : undefined;
+      const selected = await ctx.ui.select(
+        imageLine ? `Design choices\n${imageLine}` : "Design choices",
+        [
+          ...labels,
+          submit,
+          "Use all recommendations",
+          ...(revokeImage ? [revokeImage] : []),
+        ],
+      );
       valid();
       if (!selected) return;
+      if (revokeImage && selected === revokeImage) {
+        const revised = reviseDesign(d, d.answers, false, {
+          revokeImageGrant: true,
+        });
+        await syncDesign(ctx, revised, false, { revokeImageGrant: true });
+        valid();
+        state.design = revised;
+        if (send) {
+          send.imageModel = undefined;
+          send.matchesImageSend = undefined;
+        }
+        persist();
+        continue;
+      }
       if (selected === "Use all recommendations") {
         const answers = selectDesign(d.questions, [], true);
         const revised = reviseDesign(d, answers, false);
@@ -2321,11 +2375,26 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             ...(boundSend(ctx)?.investigations ?? []),
           ]),
         );
+        if (draft.next !== "discuss" && send?.imageModel === null)
+          throw new Error(INVALID_IMAGE_DIRECTIVE);
         await connect(ctx, false);
         check();
         const entry = ctx.sessionManager.getLeafId();
         if (!entry) throw new ContractError("stale");
         draft.anchor = { session: ctx.sessionManager.getSessionId(), entry };
+        if (
+          draft.next !== "discuss" &&
+          send?.sendId &&
+          send.imageModel &&
+          boundSend(ctx) === send &&
+          send.matchesImageSend?.()
+        ) {
+          draft.imageGrant = createDesignImageGrant(
+            draft.id,
+            send.sendId,
+            send.imageModel,
+          );
+        }
         if (send && send.revision !== ownerRevision)
           throw new ContractError("stale");
         await syncDesign(ctx, draft, true);
@@ -2470,6 +2539,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         throw new Error(
           "Cadence delivery requires a direct user request in this session; nothing was started.",
         );
+      const sendId = origin.sendId;
       if (origin.discussOnly)
         throw new Error(
           'This design batch was submitted for discussion (next: "discuss"). Continue discussing without starting implementation.',
@@ -2479,10 +2549,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           "A delivery was already started or attempted for this message. Use cadence_status to observe it.",
         );
       if (origin.imageModel === null) throw new Error(INVALID_IMAGE_DIRECTIVE);
-      const imageGrant = origin.imageModel
-        ? { sendId: origin.sendId, imageModel: origin.imageModel }
-        : undefined;
-      const commandId = deriveDeliveryRunId(origin.sendId);
+      const commandId = deriveDeliveryRunId(sendId);
       return changingSend(ctx, async (claim) => {
         if (origin.revision !== ownerRevision) throw new ContractError("stale");
         if (state.design && !state.design.submitted)
@@ -2495,6 +2562,24 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         const design = state.design;
         const deliverDesign =
           design?.submitted && design.next === "deliver" ? design : undefined;
+        let imageGrant: ImageGrant | undefined;
+        if (origin.imageModel) {
+          imageGrant = {
+            sendId,
+            imageModel: origin.imageModel,
+          };
+        } else if (deliverDesign && confirmed?.imageGrant) {
+          imageGrant = {
+            sendId,
+            imageModel: confirmed.imageGrant.imageModel,
+            design: {
+              id: confirmed.id,
+              revision: confirmed.revision,
+              originSendId: confirmed.imageGrant.sendId,
+              digest: confirmed.imageGrant.digest,
+            },
+          };
+        }
         const workspaceRoot = resolveWorkspace(ctx.cwd).root;
         const plan = coordinatorInput("cadence_deliver", input, () => {
           const normalized = normalizeDeliverArguments(input);
@@ -2552,7 +2637,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
               if (
                 signal?.aborted ||
                 (imageGrant &&
-                  (boundSend(ctx) !== origin || !origin.matchesImageSend?.()))
+                  (boundSend(ctx) !== origin ||
+                    (imageGrant.design
+                      ? origin.confirmed !== deliverDesign
+                      : !origin.matchesImageSend?.())))
               )
                 throw new ContractError("stale");
               state.runId = commandId;

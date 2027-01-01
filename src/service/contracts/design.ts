@@ -1,5 +1,9 @@
 /** One batch of product decisions, shared by the terminal, browser and owner. */
 import {
+  decodeImageModelSelector,
+  type ImageModelSelector,
+} from "../../worker-public.ts";
+import {
   bool,
   ContractError,
   canonicalJson,
@@ -18,6 +22,7 @@ import {
 } from "./models.ts";
 import {
   type AcceptanceKind,
+  designImageGrantDigest,
   entries,
   fields,
   issue,
@@ -44,6 +49,27 @@ export type DesignAnswer =
   | { question: string; option: string }
   | { question: string; other: string };
 export type DesignNext = "deliver" | "discuss";
+/** Authentic user-Send image authorization bound to one `deliver` DesignDraft.
+ * Never a coordinator tool input; consumed once or cleared on any unrelated turn. */
+export interface DesignImageGrant {
+  sendId: string;
+  digest: string;
+  imageModel: ImageModelSelector;
+}
+export function createDesignImageGrant(
+  designId: string,
+  sendId: string,
+  imageModel: ImageModelSelector,
+): DesignImageGrant {
+  const id = decodeId(designId);
+  const originSendId = decodeId(sendId);
+  const selector = decodeImageModelSelector(imageModel);
+  return {
+    sendId: originSendId,
+    digest: designImageGrantDigest(id, originSendId, selector),
+    imageModel: selector,
+  };
+}
 export interface DesignDraft {
   revision: number;
   id: string;
@@ -57,6 +83,9 @@ export interface DesignDraft {
   anchor?: { session: string; entry: string };
   /** Host-owned snapshot from the send that published this batch; never a tool input. */
   investigations?: string[];
+  /** Host-owned image authorization from the Send that published this `deliver`
+   * batch; displayed to the user for confirmation/revocation and never a tool input. */
+  imageGrant?: DesignImageGrant;
   /** Browser only: the original file and successful tool result. Older cards
    * without a file source remain readable, but cannot hand off evidence. */
   publication?: { session: string; entry: string; source?: string };
@@ -363,15 +392,28 @@ export function decodeDesign(v: unknown): DesignDraft {
     ...(hasAnchor ? ["anchor"] : []),
     ...["agreement", "prepared"].filter((k) => Object.hasOwn(v ?? {}, k)),
     ...(Object.hasOwn(v ?? {}, "investigations") ? ["investigations"] : []),
+    ...(Object.hasOwn(v ?? {}, "imageGrant") ? ["imageGrant"] : []),
     ...(Object.hasOwn(v ?? {}, "publication") ? ["publication"] : []),
     ...(Object.hasOwn(v ?? {}, "pendingPublication")
       ? ["pendingPublication"]
       : []),
   ]);
+  const id = decodeId(o.id);
   const { questions } = designQuestions({ questions: o.questions }, "record");
   const next = hasNext
     ? oneOf(o.next, ["deliver", "discuss"] as const)
     : undefined;
+  let imageGrant: DesignImageGrant | undefined;
+  if (o.imageGrant !== undefined) {
+    if (next === "discuss") throw new ContractError("invalid");
+    const g = closed(o.imageGrant, ["sendId", "digest", "imageModel"]);
+    const sendId = decodeId(g.sendId);
+    const digest = decodeHash(g.digest);
+    const imageModel = decodeImageModelSelector(g.imageModel);
+    if (digest !== designImageGrantDigest(id, sendId, imageModel))
+      throw new ContractError("invalid");
+    imageGrant = { sendId, digest, imageModel };
+  }
   let anchor: DesignDraft["anchor"];
   if (hasAnchor) {
     const a = closed(o.anchor, ["session", "entry"]);
@@ -421,7 +463,7 @@ export function decodeDesign(v: unknown): DesignDraft {
     };
   }
   return {
-    id: decodeId(o.id),
+    id,
     ...(o.agreement === undefined
       ? {}
       : { agreement: readStoredPlan(o.agreement) }),
@@ -442,6 +484,7 @@ export function decodeDesign(v: unknown): DesignDraft {
     ...(next ? { next } : {}),
     ...(anchor ? { anchor } : {}),
     ...designInvestigations(o.investigations),
+    ...(imageGrant ? { imageGrant } : {}),
     questions,
     answers,
     submitted,
@@ -470,6 +513,7 @@ function designInvestigations(
 export function clearDesignInvestigations(d: DesignDraft): DesignDraft {
   const {
     investigations: _consumed,
+    imageGrant: _imageGrant,
     publication: _source,
     pendingPublication: _pending,
     prepared: _prepared,
@@ -519,8 +563,15 @@ export function submittedChoices(d: DesignDraft): Map<string, string> {
     }),
   );
 }
+export function designImageAuthorizationLine(
+  d: Pick<DesignDraft, "imageGrant" | "next">,
+): string {
+  if (!d.imageGrant || d.next === "discuss") return "";
+  const { provider, model, api } = d.imageGrant.imageModel;
+  return `Image authorization: ${provider}/${model} (${api})`;
+}
 export function designSummary(d: DesignDraft) {
-  return d.questions
+  const rows = d.questions
     .filter((q) => available(q, d.answers))
     .map(
       (q) =>
@@ -530,18 +581,21 @@ export function designSummary(d: DesignDraft) {
             d.answers.find((a) => a.question === q.id),
           ) ?? "…"
         }\n  Acceptance: ${q.acceptance}`,
-    )
-    .join("\n");
+    );
+  const imageLine = designImageAuthorizationLine(d);
+  if (imageLine) rows.push(imageLine);
+  return rows.join("\n");
 }
 /** The turn retains its visible decisions where they fit. The owner keeps
  * the full revision and exposes it to the coordinator in either case. */
 export function designMessage(d: DesignDraft, maximum: number) {
   const summary = designSummary(d);
-  return new TextEncoder().encode(summary).length <= maximum
-    ? summary
-    : d.next === "discuss"
-      ? `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and continue the discussion without starting implementation.`
-      : `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and start delivery with cadence_deliver.`;
+  if (new TextEncoder().encode(summary).length <= maximum) return summary;
+  const imageLine = designImageAuthorizationLine(d);
+  const suffix = imageLine ? `\n${imageLine}` : "";
+  return d.next === "discuss"
+    ? `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and continue the discussion without starting implementation.`
+    : `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and start delivery with cadence_deliver.${suffix}`;
 }
 export const recommendsDesign = (s: string) =>
   /^(?:按你推荐的来|采用全部推荐|use (?:all |your )?recommendations)[。.!！]?$/iu.test(
@@ -552,9 +606,14 @@ export function reviseDesign(
   d: DesignDraft,
   answers: DesignAnswer[],
   submit: boolean,
+  options?: { revokeImageGrant?: boolean },
 ): DesignDraft {
+  const { imageGrant, ...rest } = d;
+  const keepGrant =
+    !options?.revokeImageGrant && d.next !== "discuss" && imageGrant;
   return {
-    ...d,
+    ...rest,
+    ...(keepGrant ? { imageGrant: keepGrant } : {}),
     revision: d.revision + 1,
     answers: selectDesign(d.questions, answers, submit),
     submitted: submit,

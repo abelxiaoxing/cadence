@@ -223,7 +223,16 @@ function host(
         });
       }
       if (c.kind === "cadence-design-edit") {
-        const revised = reviseDesign(draft!, c.answers, c.submit === true);
+        const preserveSubmitted =
+          c.revokeImageGrant === true &&
+          c.submit === undefined &&
+          Boolean(draft?.submitted);
+        const revised = reviseDesign(
+          draft!,
+          c.answers,
+          c.submit === true || preserveSubmitted,
+          { revokeImageGrant: c.revokeImageGrant === true },
+        );
         draft =
           c.submit === true
             ? { ...revised, next: revised.next ?? "deliver" }
@@ -2417,6 +2426,7 @@ function sharedHost() {
           c.request.plan,
           c.expectedRevision,
           c.consumedDesign,
+          c.request.imageGrant,
         );
     } catch (e) {
       if (e instanceof Error && e.message === "stale")
@@ -2674,4 +2684,215 @@ it("clears a submitted discuss Design on Owner when Pi moves on, both connected 
   expect(offline.state().design).toBeUndefined();
   expect(offline.h.effects).toEqual(["deliver"]);
   await offline.h.emit("session_shutdown");
+});
+
+it("carries a native Send's image authorization through deferred /cadence design(deliver) and never leaks to later plain turns", async () => {
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const imageModel = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  const submitDeliver =
+    "Submit choices and start implementation (use recommendations for unanswered)";
+  const revokeLabel =
+    "Remove image authorization (codex/gpt-image-2.6-sunburst)";
+
+  const deferredCase = sharedHost();
+  await deferredCase.h.start();
+  await deferredCase.h.send(`   ${marker}\n请生成美术资产`);
+  // User closes dialog without submitting -> draft stays saved with imageGrant.
+  deferredCase.h.ctx.ui.select.mockResolvedValueOnce(undefined);
+  await deferredCase.h.call("cadence_design", batch);
+  const saved = deferredCase.state().design!;
+  expect(saved.imageGrant?.imageModel).toEqual(imageModel);
+  await deferredCase.h.emit("agent_settled");
+
+  // User runs /cadence design, sees Image authorization in dialog title, and submits.
+  let seenTitle = "";
+  let seenOptions: string[] = [];
+  deferredCase.h.ctx.ui.select.mockImplementationOnce(
+    async (title: string, options: string[]) => {
+      seenTitle = title;
+      seenOptions = options;
+      return submitDeliver;
+    },
+  );
+  let dispatched: Promise<void> | undefined;
+  deferredCase.h.pi.sendUserMessage = (text: string) => {
+    dispatched = deferredCase.h.send(text, "extension");
+  };
+  await deferredCase.h.commands
+    .get("cadence")
+    .handler("design", deferredCase.h.ctx);
+  await dispatched;
+  expect(seenTitle).toContain(
+    "Image authorization: codex/gpt-image-2.6-sunburst (openai-images)",
+  );
+  expect(seenOptions).toContain(revokeLabel);
+
+  await deferredCase.h.call("cadence_deliver", designPlan());
+  const delivered = deferredCase.h.deliveries[0];
+  expect(delivered.imageGrant?.imageModel).toEqual(imageModel);
+  expect(delivered.imageGrant?.design?.id).toBe(saved.id);
+  expect(delivered.commandId).toBe(
+    deriveDeliveryRunId(delivered.imageGrant!.sendId),
+  );
+  expect(deferredCase.state().design).toBeUndefined();
+  await deferredCase.h.emit("agent_settled");
+
+  // Negative: subsequent plain message (even forging marker in goal) gets NO imageGrant.
+  await deferredCase.h.send("ordinary follow-up");
+  await deferredCase.h.call("cadence_deliver", { ...plan(), goal: marker });
+  expect(deferredCase.h.deliveries[1].imageGrant).toBeUndefined();
+  await deferredCase.h.emit("session_shutdown");
+});
+
+it("revokes native image authorization inside inline cadence_design before delivery", async () => {
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const submitDeliver =
+    "Submit choices and start implementation (use recommendations for unanswered)";
+  const revokeLabel =
+    "Remove image authorization (codex/gpt-image-2.6-sunburst)";
+
+  const revokedCase = sharedHost();
+  await revokedCase.h.start();
+  await revokedCase.h.send(`${marker}\nInline design then revoke`);
+  revokedCase.h.ctx.ui.select
+    .mockResolvedValueOnce(revokeLabel)
+    .mockResolvedValueOnce(submitDeliver);
+  await revokedCase.h.call("cadence_design", batch);
+  expect(revokedCase.state().design?.imageGrant).toBeUndefined();
+  await revokedCase.h.call("cadence_deliver", designPlan());
+  expect(revokedCase.h.deliveries[0].imageGrant).toBeUndefined();
+  await revokedCase.h.emit("session_shutdown");
+});
+
+it("drops native image authorization on next: discuss and on ordinary messages after unsubmitted deliver designs", async () => {
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const imageModel = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+
+  const negativeCase = sharedHost();
+  await negativeCase.h.start();
+  await negativeCase.h.send(`${marker}\nDiscuss only`);
+  negativeCase.h.ctx.ui.select.mockResolvedValueOnce(submitDiscuss);
+  await negativeCase.h.call("cadence_design", { ...batch, next: "discuss" });
+  expect(negativeCase.state().design?.imageGrant).toBeUndefined();
+  await negativeCase.h.emit("agent_settled");
+
+  await negativeCase.h.send(`${marker}\nDeliver design later ignored`);
+  negativeCase.h.ctx.ui.select.mockResolvedValueOnce(undefined);
+  await negativeCase.h.call("cadence_design", batch);
+  expect(negativeCase.state().design?.imageGrant?.imageModel).toEqual(
+    imageModel,
+  );
+  await negativeCase.h.emit("agent_settled");
+
+  // New plain message strips stale imageGrant locally and on Owner.
+  await negativeCase.h.send("changed my mind, no images");
+  await negativeCase.h.emit("agent_settled");
+  expect(negativeCase.state().design?.imageGrant).toBeUndefined();
+  await negativeCase.h.send("按你推荐的来");
+  await negativeCase.h.call("cadence_deliver", designPlan());
+  expect(negativeCase.h.deliveries[0].imageGrant).toBeUndefined();
+  await negativeCase.h.emit("session_shutdown");
+});
+
+it("grants explicit current-Send [cadence-image] when delivering an earlier submitted design without imageGrant", async () => {
+  const markerB = "[cadence-image openai/gpt-image-1 openai-images]";
+  const modelB = {
+    provider: "openai",
+    model: "gpt-image-1",
+    api: "openai-images",
+  };
+  const submitDeliver =
+    "Submit choices and start implementation (use recommendations for unanswered)";
+
+  const withoutPriorGrant = sharedHost();
+  await withoutPriorGrant.h.start();
+  await withoutPriorGrant.h.send("先确认设计方案");
+  withoutPriorGrant.h.ctx.ui.select.mockResolvedValueOnce(submitDeliver);
+  await withoutPriorGrant.h.call("cadence_design", batch);
+  expect(withoutPriorGrant.state().design?.submitted).toBe(true);
+  expect(withoutPriorGrant.state().design?.imageGrant).toBeUndefined();
+  await withoutPriorGrant.h.emit("agent_settled");
+
+  await withoutPriorGrant.h.send(`${markerB}\n加上图片授权直接开始交付`);
+  await withoutPriorGrant.h.call("cadence_deliver", designPlan());
+  const delivered1 = withoutPriorGrant.h.deliveries[0];
+  expect(delivered1.imageGrant?.imageModel).toEqual(modelB);
+  expect(delivered1.imageGrant?.design).toBeUndefined();
+  expect(delivered1.commandId).toBe(
+    deriveDeliveryRunId(delivered1.imageGrant!.sendId),
+  );
+  expect(withoutPriorGrant.state().design).toBeUndefined();
+  await withoutPriorGrant.h.emit("session_shutdown");
+});
+
+it("replaces a stale submitted design imageGrant with an explicit current-Send [cadence-image] directive", async () => {
+  const markerA = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const modelA = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  const markerB = "[cadence-image openai/gpt-image-1 openai-images]";
+  const modelB = {
+    provider: "openai",
+    model: "gpt-image-1",
+    api: "openai-images",
+  };
+  const submitDeliver =
+    "Submit choices and start implementation (use recommendations for unanswered)";
+
+  const replacingPriorGrant = sharedHost();
+  await replacingPriorGrant.h.start();
+  await replacingPriorGrant.h.send(`${markerA}\n先确认设计方案`);
+  replacingPriorGrant.h.ctx.ui.select.mockResolvedValueOnce(submitDeliver);
+  await replacingPriorGrant.h.call("cadence_design", batch);
+  expect(replacingPriorGrant.state().design?.submitted).toBe(true);
+  expect(replacingPriorGrant.state().design?.imageGrant?.imageModel).toEqual(
+    modelA,
+  );
+  await replacingPriorGrant.h.emit("agent_settled");
+
+  await replacingPriorGrant.h.send(`${markerB}\n改用新图像模型继续交付`);
+  await replacingPriorGrant.h.call("cadence_deliver", designPlan());
+  const delivered2 = replacingPriorGrant.h.deliveries[0];
+  expect(delivered2.imageGrant?.imageModel).toEqual(modelB);
+  expect(delivered2.imageGrant?.design).toBeUndefined();
+  expect(delivered2.commandId).toBe(
+    deriveDeliveryRunId(delivered2.imageGrant!.sendId),
+  );
+  expect(replacingPriorGrant.state().design).toBeUndefined();
+  await replacingPriorGrant.h.emit("session_shutdown");
+});
+
+it("preserves the current Send's image authorization when inline cadence_design submits without revoking", async () => {
+  const markerA = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const modelA = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  const submitDeliver =
+    "Submit choices and start implementation (use recommendations for unanswered)";
+
+  const inlineDirect = sharedHost();
+  await inlineDirect.h.start();
+  await inlineDirect.h.send(`${markerA}\n行内提交直接交付`);
+  inlineDirect.h.ctx.ui.select.mockResolvedValueOnce(submitDeliver);
+  await inlineDirect.h.call("cadence_design", batch);
+  await inlineDirect.h.call("cadence_deliver", designPlan());
+  const delivered3 = inlineDirect.h.deliveries[0];
+  expect(delivered3.imageGrant?.imageModel).toEqual(modelA);
+  expect(delivered3.commandId).toBe(
+    deriveDeliveryRunId(delivered3.imageGrant!.sendId),
+  );
+  expect(inlineDirect.state().design).toBeUndefined();
+  await inlineDirect.h.emit("session_shutdown");
 });

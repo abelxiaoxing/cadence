@@ -32,7 +32,7 @@ const SHA256_K = new Uint32Array([
 
 /** Browser-safe FIPS 180-4 SHA-256 hex digest (zero Node built-in imports so
  * shared contract modules bundle cleanly into the browser build). */
-function sha256Hex(input: string): string {
+export function sha256Hex(input: string): string {
   const bytes = new TextEncoder().encode(input);
   const bitLen = bytes.length * 8;
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;

@@ -449,6 +449,7 @@ export class WorkflowQueries {
     model: ChoiceVersion,
     submittedDesign?: SubmittedDesignSnapshot,
     imageGrant?: ImageGrant,
+    consumedDesign?: { id: string; revision: number },
   ) {
     this.store.floor();
     const secrets = this.store.secrets();
@@ -639,12 +640,28 @@ export class WorkflowQueries {
         plan.limits = frozenContract.limits;
       }
     }
-    // Only the Send whose delivery was claimed can authorize an image route.
+    // Only the Send whose delivery was claimed (or its one-shot confirmed
+    // `deliver` design revision) can authorize an image route.
     // Recheck the expanded worker context as well as the sealed record size.
     if (imageGrant !== undefined) {
       const grant = decodeImageGrant(imageGrant);
       if (deriveDeliveryRunId(grant.sendId) !== commandId)
         throw new ContractError("forbidden");
+      if (grant.design) {
+        if (
+          !consumedDesign ||
+          consumedDesign.id !== grant.design.id ||
+          consumedDesign.revision !== grant.design.revision
+        )
+          throw new ContractError("forbidden");
+        const boundDesign = plan.contract?.submittedDesign;
+        if (
+          boundDesign &&
+          (boundDesign.id !== grant.design.id ||
+            boundDesign.revision !== grant.design.revision)
+        )
+          throw new ContractError("forbidden");
+      }
       plan.imageModel = grant.imageModel;
       decodeStoredWorkflowPlan(plan);
     } else canonicalJson(plan, WORKFLOW_LIMITS.bytes);
@@ -2437,6 +2454,7 @@ export class WorkflowQueries {
         request.model,
         submittedDesign,
         request.imageGrant,
+        consumedDesign,
       );
       proposal = built.proposal;
       runtime = built.runtime;

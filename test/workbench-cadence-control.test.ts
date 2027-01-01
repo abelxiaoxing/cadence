@@ -2578,3 +2578,128 @@ it("mid-turn steer on the same branch still observes the pending Design publishe
   expect(f.cw.records.state(id, u1).design?.id).toBe(published.designId);
   await f.settle(turn);
 });
+
+it("carries browser image authorization through cadence_design(deliver) and revokes it on edit, overwrite, discuss, or ordinary message", async () => {
+  const f = fixture();
+  const id = randomUUID();
+  const marker = "[cadence-image codex/gpt-image-2.6-sunburst openai-images]";
+  const imageModel = {
+    provider: "codex",
+    model: "gpt-image-2.6-sunburst",
+    api: "openai-images",
+  };
+  const caller = {
+    attachmentId: randomUUID(),
+    authority: "browser" as const,
+    accessGeneration: 1,
+  };
+
+  // 1. Leading whitespace directive -> cadence_design(deliver) -> "按你推荐的来" -> cadence_deliver
+  const t1 = f.send(id, "enter", `/cadence\n  ${marker}\n使用 working-copy`);
+  await f.tool(t1, "cadence_design", {
+    next: "deliver",
+    questions: [designQuestionsFixture[0]],
+  });
+  await f.settle(t1);
+  const d1 = f.cw.records.state(id).design!;
+  expect(d1.imageGrant?.imageModel).toEqual(imageModel);
+  expect(d1.imageGrant?.sendId).toBe(t1);
+
+  const t2 = f.send(id, "message", "按你推荐的来");
+  const r1 = await f.tool(t2, "cadence_deliver", {
+    goal: "deliver via recommendations",
+    spec: "Simple spec",
+    delivery: "working-copy",
+    checks: ['node -e "process.exit(0)"'],
+  });
+  expect(f.grants.get(String(r1.runId))).toEqual({
+    sendId: t2,
+    imageModel,
+    design: {
+      id: d1.id,
+      revision: d1.revision + 1,
+      originSendId: t1,
+      digest: d1.imageGrant!.digest,
+    },
+  });
+  await f.settle(t2);
+
+  // 2. Revoking imageGrant via cadence-design-edit removes grant before submission
+  const t3 = f.send(id, "message", `${marker}\nSecond design`);
+  await f.tool(t3, "cadence_design", {
+    next: "deliver",
+    questions: [designQuestionsFixture[0]],
+  });
+  await f.settle(t3);
+  const s3 = f.cw.records.state(id);
+  expect(s3.design?.imageGrant?.imageModel).toEqual(imageModel);
+  const revoked = f.cw.editDesign(
+    {
+      kind: "cadence-design-edit",
+      commandId: randomUUID(),
+      conversationId: id,
+      revision: s3.revision,
+      designId: s3.design!.id,
+      answers: s3.design!.answers,
+      head: f.leaves.get(id) ?? null,
+      revokeImageGrant: true,
+    },
+    caller,
+  );
+  expect(revoked.kind).toBe("cadence-design-edited");
+  expect(f.cw.records.state(id).design?.imageGrant).toBeUndefined();
+
+  // 3. Overwriting an existing design with a new cadence_design without directive drops imageGrant
+  const t4 = f.send(id, "message", `${marker}\nThird design`);
+  await f.tool(t4, "cadence_design", {
+    next: "deliver",
+    questions: [designQuestionsFixture[0]],
+  });
+  await f.settle(t4);
+  expect(f.cw.records.state(id).design?.imageGrant?.imageModel).toEqual(
+    imageModel,
+  );
+  const t5 = f.send(id, "message", "换个需求重新问");
+  await f.tool(t5, "cadence_design", {
+    next: "deliver",
+    questions: [designQuestionsFixture[0]],
+  });
+  await f.settle(t5);
+  expect(f.cw.records.state(id).design?.imageGrant).toBeUndefined();
+
+  // 4. assertNativeDelivery refuses a forged or mismatched design-bound ImageGrant
+  const s5 = f.cw.records.state(id);
+  f.cw.editDesign(
+    {
+      kind: "cadence-design-edit",
+      commandId: randomUUID(),
+      conversationId: id,
+      revision: s5.revision,
+      designId: s5.design!.id,
+      answers: [{ question: "surface", option: "everywhere" }],
+      head: f.leaves.get(id) ?? null,
+      submit: true,
+    },
+    caller,
+  );
+  const s5Submitted = f.cw.records.state(id);
+  const forgedDigest = d1.imageGrant!.digest;
+  expect(() =>
+    f.cw.assertNativeDelivery(
+      id,
+      plan(),
+      s5Submitted.revision,
+      { id: s5Submitted.design!.id, revision: s5Submitted.design!.revision },
+      {
+        sendId: randomUUID(),
+        imageModel,
+        design: {
+          id: s5Submitted.design!.id,
+          revision: s5Submitted.design!.revision,
+          originSendId: t1,
+          digest: forgedDigest,
+        },
+      },
+    ),
+  ).toThrow(ContractError);
+});

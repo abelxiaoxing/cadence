@@ -9,7 +9,11 @@ import {
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
+import {
+  createDesignImageGrant,
+  newDesign,
+  reviseDesign,
+} from "../../src/service/contracts/design.ts";
 import type { EpicProjection } from "../../src/service/contracts/epic.ts";
 import {
   type CadenceConversation,
@@ -1702,6 +1706,60 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
   expect(zhLine).toContain("设计选项");
   expect(zhLine).toContain("已选择");
   expect(zhLine).toContain("查看或修改");
+
+  // DesignCard and DesignLine surface bound image authorization in EN and ZH,
+  // allow revoking before submission, and hide it for read-only/discuss drafts.
+  const granted = {
+    ...d,
+    imageGrant: createDesignImageGrant(d.id, randomUUID(), {
+      provider: "codex",
+      model: "gpt-image-2.6-sunburst",
+      api: "openai-images",
+    }),
+  };
+  const grantedEn = card(granted);
+  expect(grantedEn).toContain("design-image-grant");
+  expect(grantedEn).toContain(
+    "Image authorization: codex/gpt-image-2.6-sunburst (openai-images)",
+  );
+  expect(grantedEn).toContain("Remove image authorization");
+  const grantedZh = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <DesignCard
+        draft={granted}
+        disabled={false}
+        onReview={() => {}}
+        onEdit={async () => ({ kind: "saved", draft: granted })}
+      />
+    </LocaleProvider>,
+  );
+  expect(grantedZh).toContain(
+    "图像授权：codex/gpt-image-2.6-sunburst（openai-images）",
+  );
+  expect(grantedZh).toContain("取消图像授权");
+  const grantedReadOnly = renderToStaticMarkup(
+    <DesignCard
+      draft={granted}
+      disabled={false}
+      readOnly
+      onReview={() => {}}
+      onEdit={async () => ({ kind: "saved", draft: granted })}
+    />,
+  );
+  expect(grantedReadOnly).toContain("codex/gpt-image-2.6-sunburst");
+  expect(grantedReadOnly).not.toContain("Remove image authorization");
+  const grantedSubmitted = reviseDesign(
+    granted,
+    [{ question: "surface", option: "everywhere" }],
+    true,
+  );
+  const grantedLine = renderToStaticMarkup(
+    <DesignLine draft={grantedSubmitted} active onOpen={() => {}} />,
+  );
+  expect(grantedLine).toContain(
+    "Image authorization: codex/gpt-image-2.6-sunburst (openai-images)",
+  );
+  expect(open).not.toContain("design-image-grant");
   const turns = [
     { header: { id: "t1", at: 1_000 } },
     { header: { id: "t2", at: 2_000 } },

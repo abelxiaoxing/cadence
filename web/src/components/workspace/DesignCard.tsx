@@ -66,6 +66,13 @@ export function DesignLine({
       draft.answers.find((a) => a.question === row.id),
     ),
   }));
+  const imageGrantText =
+    draft.imageGrant && draft.next !== "discuss"
+      ? t("Image authorization: {model} ({api})", {
+          model: `${draft.imageGrant.imageModel.provider}/${draft.imageGrant.imageModel.model}`,
+          api: draft.imageGrant.imageModel.api,
+        })
+      : "";
   return (
     <article
       className="workflow-line design-line"
@@ -76,15 +83,19 @@ export function DesignLine({
         className="workflow-line-open"
         ref={buttonRef}
         disabled={!active}
-        title={summary
-          .map((row) => `${row.question}: ${row.answer ?? "…"}`)
-          .join("\n")}
+        title={[
+          ...summary.map((row) => `${row.question}: ${row.answer ?? "…"}`),
+          ...(imageGrantText ? [imageGrantText] : []),
+        ].join("\n")}
         onClick={onOpen}
       >
         <FiCheck className="design-line-icon" aria-hidden="true" />
         <span role="status">{t("Choices saved")}</span>
         <span className="design-line-summary">
-          {summary.map((row) => row.answer).join(" · ")}
+          {[
+            ...summary.map((row) => row.answer),
+            ...(imageGrantText ? [imageGrantText] : []),
+          ].join(" · ")}
         </span>
         <span className="design-line-action">
           {t("Review choices")}
@@ -146,7 +157,10 @@ export function DesignCard({
   requestStatus?: string;
   requestFailed?: boolean;
   onRetry?(): void;
-  onEdit(answers: DesignAnswer[]): Promise<DesignSave>;
+  onEdit(
+    answers: DesignAnswer[],
+    options?: { revokeImageGrant?: boolean },
+  ): Promise<DesignSave>;
 }) {
   const { t } = useT();
   const questions = visible(draft);
@@ -262,6 +276,20 @@ export function DesignCard({
   };
   const choose = (choice: DesignAnswer) =>
     save([...draft.answers.filter((old) => old.question !== q.id), choice]);
+  const revokeImageGrant = async () => {
+    if (saving.current || disabled || !draft.imageGrant) return;
+    saving.current = true;
+    focusCard();
+    setSavingAnswer(true);
+    setError("");
+    try {
+      const result = await onEdit(draft.answers, { revokeImageGrant: true });
+      if (result.kind === "failed") setError(result.error);
+    } finally {
+      saving.current = false;
+      setSavingAnswer(false);
+    }
+  };
   const jump = (at: number) => {
     const row = questions[at];
     if (!row || saving.current) return;
@@ -479,6 +507,25 @@ export function DesignCard({
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {draft.imageGrant && draft.next !== "discuss" && (
+              <div className="design-image-grant" role="note">
+                <span>
+                  {t("Image authorization: {model} ({api})", {
+                    model: `${draft.imageGrant.imageModel.provider}/${draft.imageGrant.imageModel.model}`,
+                    api: draft.imageGrant.imageModel.api,
+                  })}
+                </span>
+                {!draft.submitted && !readOnly && (
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => void revokeImageGrant()}
+                  >
+                    {t("Remove image authorization")}
+                  </button>
+                )}
               </div>
             )}
             {notice && (

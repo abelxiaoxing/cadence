@@ -28,6 +28,7 @@ import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
 import { ContractError, canonicalJson, decodeId } from "./contracts/core.ts";
 import {
+  createDesignImageGrant,
   type DesignDraft,
   designMessage,
   newDesign,
@@ -160,6 +161,7 @@ function visibleDesign({
   pendingPublication: _pending,
   prepared: _prepared,
   agreement: _agreement,
+  imageGrant: _imageGrant,
   ...draft
 }: DesignDraft) {
   return draft;
@@ -256,11 +258,20 @@ export class ConversationWorkflow {
     plan: ProposalInput,
     expectedRevision?: number,
     consumedDesign?: { id: string; revision: number },
+    imageGrant?: ImageGrant,
   ): void {
     const { state, file } = this.records.usable(conversationId);
-    if (!file && expectedRevision === undefined && !consumedDesign) return;
+    const designGrant = imageGrant?.design;
+    if (
+      !file &&
+      expectedRevision === undefined &&
+      !consumedDesign &&
+      !designGrant
+    )
+      return;
     if (!state.enabled || state.revision !== expectedRevision)
       throw new ContractError("stale");
+    if (designGrant && !consumedDesign) throw new ContractError("forbidden");
     if (consumedDesign) {
       const d = state.design;
       if (
@@ -272,6 +283,19 @@ export class ConversationWorkflow {
         !("goal" in plan)
       )
         throw new ContractError("stale");
+      if (designGrant) {
+        const storedGrant = d.imageGrant;
+        if (
+          !storedGrant ||
+          designGrant.id !== d.id ||
+          designGrant.revision !== d.revision ||
+          storedGrant.sendId !== designGrant.originSendId ||
+          storedGrant.digest !== designGrant.digest ||
+          canonicalJson(storedGrant.imageModel) !==
+            canonicalJson(imageGrant.imageModel)
+        )
+          throw new ContractError("forbidden");
+      }
       // Verify the delivered agreement carries the exact submitted design
       // choices (either via contract.submittedDesign or legacy outcomes.choices).
       const expected = submittedChoices(d);
@@ -886,6 +910,11 @@ export class ConversationWorkflow {
       design.next === "discuss"
     ) {
       design = undefined;
+    } else if (design?.imageGrant) {
+      // Any non-submitting turn immediately expires a previous draft's image
+      // authorization so it can never leak into a later unrelated delivery.
+      const { imageGrant: _expired, ...withoutGrant } = design;
+      design = withoutGrant;
     }
     const discussOnlySubmission = submitting && design?.next === "discuss";
     // Preserve the actual Send, not a redacted prompt or generated design summary.
@@ -1112,10 +1141,29 @@ export class ConversationWorkflow {
               );
             }
             if (origin) origin.rejectedDesign = undefined;
+            const currentImageModel = origin
+              ? origin.commandId === c.commandId
+                ? sentImageModel
+                : origin.inputImageModel
+              : undefined;
+            if (published.next !== "discuss" && currentImageModel === null)
+              return refusal(
+                "invalid-image-directive",
+                INVALID_IMAGE_DIRECTIVE,
+              );
             if (origin)
               published = {
                 ...published,
                 anchor: { session: c.conversationId, entry: origin.user },
+                ...(published.next !== "discuss" && currentImageModel
+                  ? {
+                      imageGrant: createDesignImageGrant(
+                        published.id,
+                        origin.commandId,
+                        currentImageModel,
+                      ),
+                    }
+                  : {}),
               };
             const encoded = canonicalJson(published);
             if (sanitizeData(published, this.o.secrets()) !== encoded)
@@ -1307,15 +1355,42 @@ export class ConversationWorkflow {
                 "conflict",
                 "A delivery was already started or attempted for this message. Use cadence_status to observe it.",
               );
-            const imageModel =
+            const directImageModel =
               origin.commandId === c.commandId
                 ? sentImageModel
                 : origin.inputImageModel;
-            if (imageModel === null)
+            if (directImageModel === null)
               return refusal(
                 "invalid-image-directive",
                 INVALID_IMAGE_DIRECTIVE,
               );
+            const activeDraft = branchDesign(origin.user);
+            let effectiveGrant: ImageGrant | undefined;
+            if (directImageModel) {
+              effectiveGrant = {
+                sendId: origin.commandId,
+                imageModel: directImageModel,
+              };
+            } else if (
+              submitting &&
+              origin.commandId === c.commandId &&
+              activeDraft?.submitted &&
+              activeDraft.next === "deliver" &&
+              activeDraft.id === design?.id &&
+              activeDraft.revision === design?.revision &&
+              activeDraft.imageGrant
+            ) {
+              effectiveGrant = {
+                sendId: origin.commandId,
+                imageModel: activeDraft.imageGrant.imageModel,
+                design: {
+                  id: activeDraft.id,
+                  revision: activeDraft.revision,
+                  originSendId: activeDraft.imageGrant.sendId,
+                  digest: activeDraft.imageGrant.digest,
+                },
+              };
+            }
             // Claim synchronously before validation/owner admission so parallel
             // tool calls in the same message cannot double-start deliveries.
             origin.deliveryClaimed = true;
@@ -1326,8 +1401,8 @@ export class ConversationWorkflow {
               model,
               origin.commandId,
               investigations,
-              branchDesign(origin.user),
-              imageModel ? { sendId: origin.commandId, imageModel } : undefined,
+              activeDraft,
+              effectiveGrant,
             );
             if ("releaseClaim" in outcome && outcome.releaseClaim)
               origin.deliveryClaimed = false;
@@ -1794,7 +1869,16 @@ export class ConversationWorkflow {
           )
       )
         throw new ContractError("conflict");
-      const revised = reviseDesign(state.design, c.answers, c.submit === true);
+      const preserveSubmitted =
+        c.revokeImageGrant === true &&
+        c.submit === undefined &&
+        state.design.submitted;
+      const revised = reviseDesign(
+        state.design,
+        c.answers,
+        c.submit === true || preserveSubmitted,
+        { revokeImageGrant: c.revokeImageGrant === true },
+      );
       const design =
         c.submit === true
           ? { ...revised, next: revised.next ?? "deliver" }

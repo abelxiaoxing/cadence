@@ -1211,6 +1211,8 @@ export const zh = {
     "{steerKeys} 插队 · {queueKeys} 排队",
   Discuss: "讨论",
   "Implement directly": "直接实施",
+  "Image authorization: {model} ({api})": "图像授权：{model}（{api}）",
+  "Remove image authorization": "取消图像授权",
   "History not readable yet.": "历史暂不可读。",
   "Workflow results unavailable.": "工作流结果加载失败。",
   "Editing message": "编辑消息",

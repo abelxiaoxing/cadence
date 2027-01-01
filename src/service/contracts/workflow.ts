@@ -47,6 +47,7 @@ import {
   parseSpecMarkdown,
   SpecParseError,
   type SubmittedDesignSnapshot,
+  sha256Hex,
   type WorkflowCheckOutputAssertions,
   type WriteScope,
 } from "./epic.ts";
@@ -733,32 +734,80 @@ export function continuationCandidate(run: WorkflowRun): boolean {
       : d.workspace.head === d.binding.target.head)
   );
 }
-/** Separate from coordinator arguments; the owner checks the Send/run binding. */
+/** Deterministic digest binding an authentic user Send's image authorization
+ * to one exact DesignDraft identity and image model selector. */
+export function designImageGrantDigest(
+  designId: string,
+  sendId: string,
+  imageModel: ImageModelSelector,
+): string {
+  return sha256Hex(
+    canonicalJson({
+      designId: decodeId(designId),
+      sendId: decodeId(sendId),
+      imageModel: decodeImageModelSelector(imageModel),
+    }),
+  );
+}
+
+/** Separate from coordinator arguments; the owner checks the Send/run binding
+ * (and, when carried through a `deliver` design, the exact design revision). */
 export interface ImageGrant {
   sendId: string;
   imageModel: ImageModelSelector;
+  design?: {
+    id: string;
+    revision: number;
+    originSendId: string;
+    digest: string;
+  };
 }
 export function decodeImageGrant(value: unknown): ImageGrant {
-  const o = closed(value, ["sendId", "imageModel"]);
+  const hasDesign =
+    value !== null &&
+    typeof value === "object" &&
+    Object.hasOwn(value, "design");
+  const o = closed(value, [
+    "sendId",
+    "imageModel",
+    ...(hasDesign ? ["design"] : []),
+  ]);
+  const sendId = decodeId(o.sendId);
+  const imageModel = decodeImageModelSelector(o.imageModel);
+  if (!hasDesign) return { sendId, imageModel };
+  const d = closed(o.design, ["id", "revision", "originSendId", "digest"]);
+  const id = decodeId(d.id);
+  const revision = integer(d.revision, 1);
+  const originSendId = decodeId(d.originSendId);
+  const digest = decodeHash(d.digest);
+  if (digest !== designImageGrantDigest(id, originSendId, imageModel))
+    throw new ContractError("invalid");
   return {
-    sendId: decodeId(o.sendId),
-    imageModel: decodeImageModelSelector(o.imageModel),
+    sendId,
+    imageModel,
+    design: { id, revision, originSendId, digest },
   };
 }
 
 export const INVALID_IMAGE_DIRECTIVE =
   "Invalid image authorization. Use [cadence-image provider/model api] alone on the first line of your Send. Nothing was started.";
 
-/** Only the first line of a real user Send may opt in. null means a malformed
+const LEADING_SEND_WHITESPACE_RE = /^\uFEFF?(?:[ \t]*\r?\n)*[ \t]*/u;
+
+/** Only the effective first line of a real user Send may opt in (ignoring
+ * leading BOM, blank lines, and horizontal whitespace). null means a malformed
  * directive: never start a delivery by dropping or repairing it. */
 export function imageModelForSend(
   message: string,
 ): ImageModelSelector | null | undefined {
-  const prefix = /^\/cadence(?:[ \t]+|\r?\n)/u.exec(message);
-  const goal = prefix ? message.slice(prefix[0].length) : message;
+  const trimmedHead = message.replace(LEADING_SEND_WHITESPACE_RE, "");
+  const prefix = /^\/cadence(?:[ \t]+|\r?\n)/u.exec(trimmedHead);
+  const goal = (
+    prefix ? trimmedHead.slice(prefix[0].length) : trimmedHead
+  ).replace(LEADING_SEND_WHITESPACE_RE, "");
   if (!goal.startsWith("[cadence-image")) return undefined;
   const match =
-    /^\[cadence-image ([^/\s]{1,128})\/(\S{1,128}) (\S{1,128})\](?=\r?\n|$)/u.exec(
+    /^\[cadence-image ([^/\s]{1,128})\/(\S{1,128}) (\S{1,128})\][ \t]*(?=\r?\n|$)/u.exec(
       goal,
     );
   if (!match) return null;

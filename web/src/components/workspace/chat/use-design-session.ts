@@ -153,7 +153,10 @@ export function useDesignSession({
     (!viewer || viewer.current()) &&
     capturedView === designView.current;
 
-  const editDesign = async (answers: DesignAnswer[]): Promise<DesignSave> => {
+  const editDesign = async (
+    answers: DesignAnswer[],
+    options?: { revokeImageGrant?: boolean },
+  ): Promise<DesignSave> => {
     const stale = {
       kind: "failed",
       error: t("The choices changed before this answer was saved."),
@@ -176,7 +179,13 @@ export function useDesignSession({
     setBusy(true);
     try {
       const commandId = crypto.randomUUID();
-      const expected = reviseDesign(activeDesign, answers, false);
+      const revokeImageGrant = options?.revokeImageGrant === true;
+      const expected = reviseDesign(
+        activeDesign,
+        answers,
+        false,
+        revokeImageGrant ? { revokeImageGrant: true } : undefined,
+      );
       const response = await client.workbenchCommand({
         kind: "cadence-design-edit",
         commandId,
@@ -185,6 +194,7 @@ export function useDesignSession({
         designId: activeDesign.id,
         answers: expected.answers,
         head: leaf,
+        ...(revokeImageGrant ? { revokeImageGrant: true } : {}),
       });
       if (!currentView()) return stale;
       if (response.kind !== "ok") {
@@ -224,6 +234,7 @@ export function useDesignSession({
       latestState.current = next;
       setEditedState(next);
       if (
+        !revokeImageGrant &&
         !draft.submitted &&
         draft.questions.filter((q) => questionAvailable(q, draft.answers))
           .length === draft.answers.length

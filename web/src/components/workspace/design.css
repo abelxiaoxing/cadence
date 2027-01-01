@@ -250,6 +250,29 @@
 .design-body > p {
   margin: 4px 0;
 }
+.design-image-grant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 4px 0 6px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--workspace-meta-size);
+}
+.design-image-grant button {
+  min-height: 32px;
+  padding: 2px 8px;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  border-radius: 999px;
+  color: var(--accent-text);
+  font-size: var(--workspace-meta-size);
+}
 .design-body > [role="alert"] {
   color: var(--err-text);
 }

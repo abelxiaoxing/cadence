@@ -508,6 +508,7 @@ export type WorkbenchCommand =
       answers: DesignAnswer[];
       head?: string | null;
       submit?: boolean;
+      revokeImageGrant?: boolean;
     }
   | {
       kind: "cadence-design-clear";
@@ -1839,6 +1840,10 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       v !== null && typeof v === "object" && Object.hasOwn(v, "head");
     const hasSubmit =
       v !== null && typeof v === "object" && Object.hasOwn(v, "submit");
+    const hasRevokeImageGrant =
+      v !== null &&
+      typeof v === "object" &&
+      Object.hasOwn(v, "revokeImageGrant");
     const o = closed(v, [
       "kind",
       "commandId",
@@ -1848,6 +1853,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "answers",
       ...(hasHead ? ["head"] : []),
       ...(hasSubmit ? ["submit"] : []),
+      ...(hasRevokeImageGrant ? ["revokeImageGrant"] : []),
     ]);
     return {
       kind,
@@ -1858,6 +1864,9 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       answers: designAnswers(o.answers),
       ...(hasHead ? { head: nullable(o.head, decodeEntryId) } : {}),
       ...(hasSubmit ? { submit: bool(o.submit) } : {}),
+      ...(hasRevokeImageGrant
+        ? { revokeImageGrant: bool(o.revokeImageGrant) }
+        : {}),
     };
   }
   if (kind === "cadence-design-clear") {

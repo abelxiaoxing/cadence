@@ -749,6 +749,8 @@ export class Workbench implements WorkbenchPort {
       const delivery =
         request.request.action === "deliver" ? request.request : undefined;
       const conversationId = delivery?.model.conversation?.id;
+      if (delivery?.imageGrant?.design && (!conversationId || !this.cadence))
+        throw new ContractError("forbidden");
       const result = this.workflows.command(
         request.commandId,
         request.epoch,
@@ -769,6 +771,7 @@ export class Workbench implements WorkbenchPort {
                     delivery.plan,
                     request.expectedRevision,
                     request.consumedDesign,
+                    delivery.imageGrant,
                   ),
               }
             : {}),

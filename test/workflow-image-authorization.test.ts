@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import {
+  createDesignImageGrant,
+  decodeDesign,
+  designSummary,
+  newDesign,
+  reviseDesign,
+} from "../src/service/contracts/design.ts";
+import {
   currentAgreementTerms,
+  decodeImageGrant,
   decodeStoredWorkflowPlan,
   decodeWorkflowPlan,
   decodeWorkflowRequest,
@@ -30,10 +38,17 @@ it("recognizes only a standalone first line, preserving case and model namespace
     imageModelForSend("/cadence\n[cadence-image P/org/M.1 A_2]\nDraw"),
   ).toEqual({ provider: "P", model: "org/M.1", api: "A_2" });
   for (const text of [
-    "Draw an image with codex/gpt-image-2.6-sunburst",
-    `/cadence explain\n${directive}`,
     `\n${directive}`,
     `  ${directive}`,
+    `\t${directive}  \r\nDraw`,
+    `\uFEFF\n  ${directive}\nDraw`,
+    `/cadence\n  ${directive}\nDraw`,
+  ])
+    expect(imageModelForSend(text)).toEqual(imageModel);
+  for (const text of [
+    "Draw an image with codex/gpt-image-2.6-sunburst",
+    `/cadence explain\n${directive}`,
+    `First line\n${directive}`,
     `> ${directive}`,
     `\`${directive}\``,
     "[CADENCE-IMAGE codex/m openai-images]",
@@ -123,4 +138,64 @@ it("keeps the grant outside coordinator plans, closes its wire shape and seals t
   expect(proposalDigest(previous, undefined, undefined)).not.toBe(digest);
   expect(currentAgreementTerms(sealed)).toEqual(previous);
   expect(workflowContext(previous)).not.toContain("cadence-image");
+
+  // Design-carried image grants verify digest integrity and stay forbidden on discuss designs.
+  const designId = randomUUID();
+  const originSendId = randomUUID();
+  const designGrant = createDesignImageGrant(
+    designId,
+    originSendId,
+    imageModel,
+  );
+  const draft = {
+    ...newDesign(designId, {
+      next: "deliver",
+      questions: [
+        {
+          id: "mode",
+          question: "Mode?",
+          options: [
+            { id: "a", label: "A", cost: "Low" },
+            { id: "b", label: "B", cost: "High" },
+          ],
+          recommended: "a",
+          reason: "Default",
+          acceptance: "Mode selected",
+        },
+      ],
+    }),
+    imageGrant: designGrant,
+  };
+  expect(decodeDesign(draft).imageGrant).toEqual(designGrant);
+  expect(designSummary(draft)).toContain(
+    "Image authorization: codex/gpt-image-2.6-sunburst (openai-images)",
+  );
+  expect(() => decodeDesign({ ...draft, next: "discuss" })).toThrow();
+  expect(() =>
+    decodeDesign({
+      ...draft,
+      imageGrant: { ...designGrant, digest: "0".repeat(64) },
+    }),
+  ).toThrow();
+  const revoked = reviseDesign(draft, draft.answers, false, {
+    revokeImageGrant: true,
+  });
+  expect(revoked.imageGrant).toBeUndefined();
+  const wireGrant = {
+    sendId: randomUUID(),
+    imageModel,
+    design: {
+      id: designId,
+      revision: 2,
+      originSendId,
+      digest: designGrant.digest,
+    },
+  };
+  expect(decodeImageGrant(wireGrant)).toEqual(wireGrant);
+  expect(() =>
+    decodeImageGrant({
+      ...wireGrant,
+      imageModel: { ...imageModel, model: "other" },
+    }),
+  ).toThrow();
 });

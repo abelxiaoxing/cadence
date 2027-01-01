@@ -7,6 +7,7 @@ import {
   answerText,
   available,
   type DesignDraft,
+  designImageAuthorizationLine,
 } from "./service/contracts/design.ts";
 import {
   type ExecutionContext,
@@ -251,7 +252,13 @@ function formatDesignSection(
       `- [${q.id}] ${clean(q.question)}\n${statusLine}\n  Acceptance: ${clean(q.acceptance)}`,
     );
   }
-  const full = [header, ...rows, footer].join("\n");
+  const imageLine = designImageAuthorizationLine(design);
+  const full = [
+    header,
+    ...(imageLine ? [clean(imageLine)] : []),
+    ...rows,
+    footer,
+  ].join("\n");
   return fitWithNotice(full, budget, DESIGN_TRUNCATED);
 }
 
