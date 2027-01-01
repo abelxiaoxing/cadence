@@ -409,3 +409,83 @@ it("never sends damaged or unsupported previews or starts a decoder after cancel
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(resize).toHaveBeenCalledTimes(1);
 });
+
+it("keeps two distinct images across consecutive image-read turns without carrying over into non-image turns", async () => {
+  const pixelA: ImageContent = {
+    type: "image",
+    mimeType: "image/png",
+    data: pixel.data,
+  };
+  const pixelB: ImageContent = {
+    type: "image",
+    mimeType: "image/jpeg",
+    data: Buffer.from([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01,
+      0x01, 0x11, 0x00, 0xff, 0xd9,
+    ]).toString("base64"),
+  };
+  const pixelC: ImageContent = {
+    type: "image",
+    mimeType: "image/jpeg",
+    data: Buffer.from([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x02, 0x00, 0x02, 0x01,
+      0x01, 0x11, 0x00, 0xff, 0xd9,
+    ]).toString("base64"),
+  };
+  const assistant = {
+    role: "assistant" as const,
+    timestamp: 0,
+    content: [],
+  } as unknown as AgentMessage;
+  const resize = vi.fn<typeof resizeImage>();
+
+  // Sequential read(A) then read(B) keeps BOTH distinct images visible.
+  const twoSequential = await projectToolImages(
+    [assistant, result("a", pixelA), assistant, result("b", pixelB)],
+    {},
+    resize,
+  );
+  expect(images(twoSequential)).toEqual([pixelA, pixelB]);
+
+  // Sequential read(A) -> read(B) -> read(C) keeps only the two newest (B, C) and omits A with guidance.
+  const threeSequential = await projectToolImages(
+    [
+      assistant,
+      result("a", pixelA),
+      assistant,
+      result("b", pixelB),
+      assistant,
+      result("c", pixelC),
+    ],
+    {},
+    resize,
+  );
+  expect(images(threeSequential)).toEqual([pixelB, pixelC]);
+  expect(JSON.stringify(threeSequential[1])).toContain(
+    "Read up to 2 images in parallel",
+  );
+
+  // Re-reading the exact same image across consecutive turns deduplicates it to 1 copy.
+  const duplicateSequential = await projectToolImages(
+    [assistant, result("a1", pixelA), assistant, result("a2", pixelA)],
+    {},
+    resize,
+  );
+  expect(images(duplicateSequential)).toEqual([pixelA]);
+
+  // Moving on to a non-image tool turn carries 0 images forward.
+  const textTurn: ToolResultMessage = {
+    role: "toolResult",
+    toolName: "grep",
+    toolCallId: "g1",
+    content: [{ type: "text", text: "match" }],
+    timestamp: 0,
+    isError: false,
+  };
+  const afterNonImage = await projectToolImages(
+    [assistant, result("a", pixelA), assistant, textTurn],
+    {},
+    resize,
+  );
+  expect(images(afterNonImage)).toEqual([]);
+});

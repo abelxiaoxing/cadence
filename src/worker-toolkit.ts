@@ -1,6 +1,6 @@
 /** Trusted capability composition. No discovery, plugin claims or model-selected
  * permissions. Role prompts do not grant tools; the validated owner request does. */
-import { relative, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import {
   createBashToolDefinition,
   createEditToolDefinition,
@@ -79,6 +79,11 @@ export interface WorkerToolkit {
   settled(): boolean;
   close(): Promise<void>;
 }
+
+/** Maximum number of successful image reads allowed for the same normalized
+ * file path within a single worker session before blocking repeated re-reads
+ * (prevents alternating image read loops when a model varies limit/offset). */
+export const MAX_REPEATED_IMAGE_READS = 3;
 
 export function createWorkerToolkit(
   options: WorkerToolkitOptions,
@@ -235,6 +240,7 @@ export function createWorkerToolkit(
   if (new Set(names).size !== names.length)
     throw new Error("Duplicate worker tool");
   const originals = new Set<Promise<unknown>>();
+  const imageReadCounts = new Map<string, number>();
   let closed = false;
   let closing: Promise<void> | undefined;
   return {
@@ -302,6 +308,24 @@ export function createWorkerToolkit(
               // child close on abort, so preserve its stop signal like shell.
               const forwardedSignal =
                 fileTool && tool.name !== "grep" ? undefined : signal;
+              const rawReadPath =
+                tool.name === "read" &&
+                params &&
+                typeof params === "object" &&
+                "path" in params &&
+                typeof (params as { path?: unknown }).path === "string"
+                  ? (params as { path: string }).path
+                  : undefined;
+              const readPathKey = rawReadPath
+                ? resolve(options.workspace.cwd, rawReadPath).toLowerCase()
+                : undefined;
+              if (readPathKey) {
+                const prior = imageReadCounts.get(readPathKey) ?? 0;
+                if (prior >= MAX_REPEATED_IMAGE_READS)
+                  throw new Error(
+                    `Repeated image read blocked for ${rawReadPath} (already read ${prior} times in this worker). Do not re-read the same image repeatedly or vary limit/offset on binary images; at most 2 recent distinct tool images remain visible at once. Record your observations in text and proceed.`,
+                  );
+              }
               const result = await tool.execute(
                 toolCallId,
                 params,
@@ -309,6 +333,22 @@ export function createWorkerToolkit(
                 onUpdate,
                 ctx,
               );
+              if (
+                readPathKey &&
+                Array.isArray(result.content) &&
+                result.content.some(
+                  (block) =>
+                    block &&
+                    typeof block === "object" &&
+                    "type" in block &&
+                    block.type === "image",
+                )
+              ) {
+                imageReadCounts.set(
+                  readPathKey,
+                  (imageReadCounts.get(readPathKey) ?? 0) + 1,
+                );
+              }
               if (
                 ((purpose === "plan" && tool.name === "cadence_route") ||
                   (purpose === "verify" && tool.name === "cadence_verdict")) &&

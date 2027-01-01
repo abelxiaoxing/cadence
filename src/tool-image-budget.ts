@@ -255,11 +255,24 @@ export async function projectToolImages(
       ? stats.imageLimit
       : imageLimit(settings, messages);
   if (stats) stats.imageLimit = remaining;
-  let current = true;
+  // Keep images from the current tool batch. If the current tool batch has at
+  // least one image and still has spare slots (<= CURRENT_IMAGES), also keep
+  // distinct image(s) from the immediately preceding adjacent image tool turn
+  // so sequential two-image comparisons (`read A` then `read B`) do not evict
+  // `A` and trigger an infinite alternating re-read loop.
+  let window: "current" | "previous" | "history" = "current";
+  let currentImages = 0;
+  const keptCurrent = new Set<string>();
   let next: Messages | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.role === "assistant") current = false;
+    if (message.role === "assistant") {
+      window =
+        window === "current" && currentImages > 0 && remaining > 0
+          ? "previous"
+          : "history";
+      continue;
+    }
     if (message.role === "user") {
       if (
         !attachments ||
@@ -277,7 +290,7 @@ export async function projectToolImages(
             counts.set(block.data, (counts.get(block.data) ?? 0) + 1);
           }
         }
-        current = false;
+        window = "history";
         continue;
       }
     }
@@ -352,17 +365,23 @@ export async function projectToolImages(
             continue;
           }
         }
-        if (!current || !remaining) {
+        const fingerprint = `${block.mimeType}:${block.data}`;
+        const active =
+          window === "current" ||
+          (window === "previous" &&
+            remaining > 0 &&
+            !keptCurrent.has(fingerprint));
+        if (!active || !remaining) {
           if (stats) {
-            if (!current) stats.historyImages++;
+            if (!active) stats.historyImages++;
             else stats.omittedImages++;
           }
           content ??= source.slice();
           content[j] = note(
-            !current
-              ? "[Earlier tool image omitted.]"
+            !active
+              ? "[Earlier tool image omitted; at most 2 recent distinct tool images stay visible. Read up to 2 images in parallel or record observations in text instead of re-reading alternately.]"
               : settings.blockImages
-                ? "Image reading is disabled."
+                ? "Image reading is disabled. Do not retry reading image files."
                 : settings.supportsImages === false
                   ? "[Model cannot inspect images.]"
                   : "[Image over budget; inspect in a smaller batch.]",
@@ -370,6 +389,10 @@ export async function projectToolImages(
           continue;
         }
         remaining--;
+        if (window === "current") {
+          currentImages++;
+          keptCurrent.add(fingerprint);
+        }
         if (settings.autoResize === false) {
           if (stats && !attachments?.collecting) stats.toolImages++;
           continue;
@@ -386,7 +409,7 @@ export async function projectToolImages(
       }
       if (content) projected = { ...projected, content };
     }
-    if (message.role === "user") current = false;
+    if (message.role === "user") window = "history";
     if (projected !== message) {
       next ??= messages.slice();
       next[i] = projected;

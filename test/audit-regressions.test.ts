@@ -50,7 +50,10 @@ import {
   DetailSanitizer,
   sanitizedJsonChunks,
 } from "../src/worker-redaction.ts";
-import { createWorkerToolkit } from "../src/worker-toolkit.ts";
+import {
+  createWorkerToolkit,
+  MAX_REPEATED_IMAGE_READS,
+} from "../src/worker-toolkit.ts";
 import { captureShell } from "../src/worker-tools.ts";
 import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { submission } from "./helpers/capture-frames.ts";
@@ -262,6 +265,65 @@ it("worker submission validators catch invalid route/recovery fields and oversiz
       {} as never,
     ),
   ).rejects.toThrow("exceeds bound");
+
+  // Guard against alternating/repeated image read thrashing (varying limit/offset).
+  const fakeRead = {
+    name: "read",
+    label: "read",
+    description: "test read",
+    parameters: { type: "object", properties: {} },
+    execute: async (_id: string, params: { path: string }) =>
+      params.path.endsWith(".jpg")
+        ? {
+            content: [
+              { type: "text" as const, text: `Read ${params.path}` },
+              {
+                type: "image" as const,
+                mimeType: "image/jpeg",
+                data: "AAAA",
+              },
+            ],
+            details: {},
+          }
+        : {
+            content: [{ type: "text" as const, text: `Text ${params.path}` }],
+            details: {},
+          },
+  };
+  const [wrappedRead] = kit.wrap([fakeRead as never]);
+  for (let i = 0; i < MAX_REPEATED_IMAGE_READS; i++) {
+    await wrappedRead.execute(
+      `img-${i}`,
+      {
+        path: "artifacts/v0-c-day/preview.jpg",
+        limit: 1000 - i * 100,
+        offset: 1,
+      },
+      undefined,
+      undefined,
+      {} as never,
+    );
+  }
+  await expect(
+    wrappedRead.execute(
+      "img-blocked",
+      { path: "./artifacts/v0-c-day/preview.jpg", limit: 5, offset: 1 },
+      undefined,
+      undefined,
+      {} as never,
+    ),
+  ).rejects.toThrow("Repeated image read blocked");
+  // Paginated text reads on the same file are never blocked.
+  for (let i = 0; i < MAX_REPEATED_IMAGE_READS + 3; i++) {
+    const out = await wrappedRead.execute(
+      `txt-${i}`,
+      { path: "notes.txt", limit: 20, offset: i * 20 + 1 },
+      undefined,
+      undefined,
+      {} as never,
+    );
+    expect(out.content[0]).toMatchObject({ type: "text" });
+  }
 
   const recorder = new WorkflowTranscript(
     {
