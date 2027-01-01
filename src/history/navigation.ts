@@ -26,6 +26,7 @@ import { RunState } from "./run-state.ts";
 import { sourceLocator } from "./source-row.ts";
 import {
   batchArtifacts,
+  type CommitMarker,
   decodeJournalText,
   type JournalRow,
   RECORD_BYTES,
@@ -52,6 +53,20 @@ export interface LocatedBatch {
 }
 function bad(): never {
   throw new ContractError("corrupt-selected");
+}
+function decodeUtf8(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    bad();
+  }
+}
+function decodeJournalLineText(line: string): JournalRow | CommitMarker {
+  try {
+    return decodeJournalText(line);
+  } catch {
+    bad();
+  }
 }
 const stamp = (s: Stats) =>
   [s.dev, s.ino, s.size, s.ctimeMs, s.mtimeMs, s.mode, s.uid, s.nlink].join(
@@ -541,22 +556,20 @@ export class HistoryNavigation {
       return cached.batch;
     }
     if (bytes.at(-1) !== 10) bad();
-    const lines = new TextDecoder("utf-8", { fatal: true })
-      .decode(bytes)
-      .split("\n");
+    const lines = decodeUtf8(bytes).split("\n");
     lines.pop();
     const rows: JournalRow[] = [];
     let used = 0;
     for (const line of lines.slice(0, -1)) {
       budget.reserve(0);
-      const row = decodeJournalText(line);
+      const row = decodeJournalLineText(line);
       if (row.kind !== "record") bad();
       rows.push(row);
       used += Buffer.byteLength(line) + 1;
     }
     const last = lines.at(-1);
     if (!last) bad();
-    const m = decodeJournalText(last);
+    const m = decodeJournalLineText(last);
     if (
       m.kind !== "commit" ||
       !rows.length ||
@@ -643,9 +656,8 @@ export class HistoryNavigation {
           if (end < 0) break;
           const line = pending.subarray(0, end + 1);
           pending = pending.subarray(end + 1);
-          const v = decodeJournalText(
-            new TextDecoder("utf-8", { fatal: true }).decode(line),
-          );
+          if (line.length > RECORD_BYTES) bad();
+          const v = decodeJournalLineText(decodeUtf8(line));
           if (v.kind === "record") {
             rows.push(v);
             checksum.update(line);

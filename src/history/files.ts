@@ -140,6 +140,16 @@ export async function retryStalled<T>(read: () => Promise<T>): Promise<T> {
 function corrupt(): never {
   throw new ContractError("corrupt-selected");
 }
+function decodeJournalBytes(bytes: Uint8Array): JournalRow | CommitMarker {
+  if (bytes.length > RECORD_BYTES) corrupt();
+  try {
+    return decodeJournalText(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    );
+  } catch {
+    corrupt();
+  }
+}
 // A live owner's readers must not infer durability from page-cache visibility of
 // a marker whose original append/sync/close is still pending. One small prefix
 // fence per store, shared by readonly opens; failed writes retain it until restart.
@@ -568,15 +578,7 @@ export class HistoryFiles {
           break;
         }
         const line = file.bytes.subarray(at, end + 1);
-        if (line.length > RECORD_BYTES) corrupt();
-        let decoded: JournalRow | CommitMarker;
-        try {
-          decoded = decodeJournalText(
-            new TextDecoder("utf-8", { fatal: true }).decode(line),
-          );
-        } catch {
-          corrupt();
-        }
+        const decoded = decodeJournalBytes(line);
         at = end + 1;
         state.records++;
         if (state.records > LIMITS.segmentRecords) corrupt();
@@ -723,15 +725,9 @@ export class HistoryFiles {
     const first = next.bytes.indexOf(10),
       second = next.bytes.indexOf(10, first + 1);
     if (first < 0 || second < 0) corrupt();
-    const row = decodeJournalText(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        next.bytes.subarray(0, first + 1),
-      ),
-    );
-    const marker = decodeJournalText(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        next.bytes.subarray(first + 1, second + 1),
-      ),
+    const row = decodeJournalBytes(next.bytes.subarray(0, first + 1));
+    const marker = decodeJournalBytes(
+      next.bytes.subarray(first + 1, second + 1),
     );
     if (
       row.kind !== "record" ||
