@@ -6,12 +6,15 @@ import {
   type WriteScope,
 } from "../contracts/epic.ts";
 import {
+  clipUtf8WithNotice,
+  PLAN_SUMMARY_TRUNCATION_NOTICE,
   scopeEncodedBytes,
   WORKFLOW_LIMITS,
   type WorkflowProposal,
   type WorkflowStep,
   type WorkflowTask,
   workflowBoundary,
+  workflowContext,
   workflowCovers,
 } from "../contracts/workflow.ts";
 import {
@@ -60,7 +63,12 @@ import {
 } from "./protected-tests.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { dispatchSignal, type Live } from "./types.ts";
+import {
+  dispatchSignal,
+  type Live,
+  materializeContractSpecFile,
+  PROMPT_BYTES,
+} from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
 import {
   concreteAllowPrefixes,
@@ -599,7 +607,7 @@ export async function runEngineer(
             6144,
           )
         : "";
-    const start = [
+    let start = [
       failure
         ? `Repair preserved work, do not replay commands. ${failure.message}`
         : "",
@@ -611,6 +619,39 @@ export async function runEngineer(
     ]
       .filter(Boolean)
       .join("\n");
+    const fullSpec = contract?.spec.trim() ?? "";
+    if (fullSpec) {
+      const contextText = workflowContext(plan);
+      const needsSpecInPrompt =
+        contextText.includes(PLAN_SUMMARY_TRUNCATION_NOTICE) ||
+        contextText.includes("[Global Spec truncated") ||
+        contextText.includes("Global Spec: [Omitted") ||
+        Buffer.byteLength(contextText, "utf8") <
+          Buffer.byteLength(fullSpec, "utf8");
+      if (needsSpecInPrompt) {
+        const specHeader = "\nAuthoritative Specification:\n";
+        const usedBytes =
+          Buffer.byteLength(start, "utf8") +
+          Buffer.byteLength(evidence, "utf8") +
+          Buffer.byteLength(specHeader, "utf8") +
+          128;
+        const specBudget = Math.max(0, PROMPT_BYTES - usedBytes);
+        const specBytes = Buffer.byteLength(fullSpec, "utf8");
+        if (specBytes <= specBudget) {
+          start = `${start}${specHeader}${fullSpec}`;
+        } else {
+          const fullSpecPath = materializeContractSpecFile(live, cwd, contract);
+          const notice = fullSpecPath
+            ? `\n\n[Authoritative specification truncated to fit prompt budget (${specBytes} UTF-8 bytes total). Read the complete specification at: ${fullSpecPath}]`
+            : `\n\n[Authoritative specification truncated to fit prompt budget (${specBytes} UTF-8 bytes total)]`;
+          if (specBudget >= 128) {
+            start = `${start}${specHeader}${clipUtf8WithNotice(fullSpec, specBudget, notice)}`;
+          } else if (fullSpecPath) {
+            start = `${start}\nAuthoritative Specification: [Omitted to fit prompt budget (${specBytes} UTF-8 bytes total). Read the complete specification at: ${fullSpecPath}]`;
+          }
+        }
+      }
+    }
     progress(
       failure
         ? "Repairing a settled failure in a fresh Engineer."

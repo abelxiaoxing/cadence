@@ -37,8 +37,12 @@ import {
   type WaveSummaryV2,
 } from "../contracts/epic.ts";
 import {
+  agreementText,
+  clipUtf8WithNotice,
   decodeStoredWorkflowPlan,
   deliveryOutcomes,
+  IMAGE_PERMISSION_HEADROOM,
+  PLAN_SUMMARY_TRUNCATION_NOTICE,
   WORKFLOW_LIMITS,
   type WorkflowCheck,
   type WorkflowPlan,
@@ -1045,6 +1049,42 @@ export function submitAmendmentDraft(
   });
   declaredAssets(nextContract);
 
+  const nextDecisionsRaw =
+    request.nonGoals !== undefined
+      ? nextNonGoals.length
+        ? nextNonGoals.map((n) => `- ${n}`).join("\n")
+        : "None."
+      : basePlan.decisions;
+  const nextDesignRaw =
+    request.globalSpec !== undefined
+      ? nextGlobalSpec ||
+        basePlan.design ||
+        `Amended plan for: ${clipBytes(nextGoal, 256)}`
+      : basePlan.design;
+  const amendOverhead =
+    utf8Bytes(
+      agreementText({
+        ...basePlan,
+        goal: nextGoal,
+        design: request.globalSpec !== undefined ? "" : nextDesignRaw,
+        decisions: request.nonGoals !== undefined ? "" : nextDecisionsRaw,
+      }),
+    ) + (basePlan.imageModel ? 0 : IMAGE_PERMISSION_HEADROOM);
+  const amendAvail = Math.max(0, WORKFLOW_LIMITS.context - amendOverhead);
+  const amendDecisionsCap =
+    request.nonGoals !== undefined
+      ? Math.min(
+          16384,
+          request.globalSpec !== undefined
+            ? Math.min(utf8Bytes(nextDecisionsRaw), 4096, amendAvail)
+            : amendAvail,
+        )
+      : 0;
+  const amendDesignCap =
+    request.globalSpec !== undefined
+      ? Math.min(32768, Math.max(0, amendAvail - amendDecisionsCap))
+      : 0;
+
   const candidate = {
     ...basePlan,
     goal: nextGoal,
@@ -1055,16 +1095,20 @@ export function submitAmendmentDraft(
     ...(request.globalSpec !== undefined
       ? {
           design:
-            clipBytes(nextGlobalSpec, 8192) ||
-            basePlan.design ||
-            `Amended plan for: ${clipBytes(nextGoal, 256)}`,
+            clipUtf8WithNotice(
+              nextDesignRaw,
+              amendDesignCap,
+              PLAN_SUMMARY_TRUNCATION_NOTICE,
+            ) || `Amended plan for: ${clipBytes(nextGoal, 256)}`,
         }
       : {}),
     ...(request.nonGoals !== undefined
       ? {
-          decisions: nextNonGoals.length
-            ? clipBytes(nextNonGoals.map((n) => `- ${n}`).join("\n"), 8192)
-            : "None.",
+          decisions: clipUtf8WithNotice(
+            nextDecisionsRaw,
+            amendDecisionsCap,
+            PLAN_SUMMARY_TRUNCATION_NOTICE,
+          ),
         }
       : {}),
   };

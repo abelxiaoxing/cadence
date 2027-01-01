@@ -12,10 +12,12 @@ import {
   projectEpicLedger,
   type VerifierVerdict,
 } from "../contracts/epic.ts";
-import type {
-  WorkflowProposal,
-  WorkflowStep,
-  WorkflowTask,
+import {
+  clipUtf8WithNotice,
+  fitJsonStringWithNotice,
+  type WorkflowProposal,
+  type WorkflowStep,
+  type WorkflowTask,
 } from "../contracts/workflow.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { gitRun } from "../workflow-git.ts";
@@ -28,7 +30,13 @@ import {
 } from "./epic-store.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { dispatchSignal, type Live, WorkflowFailure } from "./types.ts";
+import {
+  dispatchSignal,
+  type Live,
+  materializeContractSpecFile,
+  PROMPT_BYTES,
+  WorkflowFailure,
+} from "./types.ts";
 import {
   checkVisualEvidence,
   unverifiedVisual,
@@ -88,6 +96,10 @@ export interface IndependentVerifierContext {
   diffBody: string;
   checkLogs: string;
   checkedCommands: readonly string[];
+  /** UTF-8 byte ceiling for the complete verifier prompt (defaults to PROMPT_BYTES). */
+  maxBytes?: number;
+  /** Optional readable file path holding the complete authoritative spec when truncated. */
+  fullSpecPath?: string;
 }
 
 /** True when a run carries an Epic ledger or Goal Contract and is NOT inside
@@ -200,45 +212,108 @@ export function buildVerifierPrompt(ctx: IndependentVerifierContext): string {
       ? { protectedTestPaths: task.protectedTestPaths }
       : {}),
   }));
-  const header = [
-    `Independent readonly verification for wave ${ctx.waveIndex}${ctx.totalWaves ? ` of ${ctx.totalWaves}` : ""} (attempt ${ctx.attempt}).`,
-    "You are running in a brand-new clean readonly context. Do NOT assume any unverified claim; verify directly against the Goal Contract, wave git diff, executed host check/test logs, and files on disk via readonly tools.",
-    "Submit your verdict by calling cadence_verdict alone with verdict (approved | changes_requested | escalate), summary, findings, and optional contractDrift/checkedCommands.",
-    "Never approve when any blocker finding remains. Use escalate if the candidate violates the Goal Contract or hits an unresolvable contract/spec dispute.",
-    "",
-    "## Goal Contract",
-    JSON.stringify(
-      ctx.contract
-        ? {
-            goal: ctx.contract.goal,
-            contractDigest: ctx.contract.contractDigest,
-            delivery: ctx.contract.delivery,
-            installs: ctx.contract.installs,
-            totalMilestones: ctx.contract.milestones.length,
-            activeMilestones: waveMilestones,
-            nonGoals: ctx.contract.nonGoals,
-            spec: ctx.contract.spec.slice(0, 4096),
-          }
-        : { goal: ctx.goal },
-    ),
-    ...(acceptanceCriteria.length
-      ? [
-          "",
-          "## Wave Acceptance Criteria & Write Scopes",
-          JSON.stringify(acceptanceCriteria),
-        ]
-      : []),
-    "",
-    "## Wave Git Diffstat",
-    ctx.diffStat,
-    "",
-    "## Wave Git Diff",
-    ctx.diffBody,
-    "",
-    "## Executed Host Check & Test Logs",
-    ctx.checkLogs,
-  ].join("\n");
-  return header;
+  const maxBytes = ctx.maxBytes ?? PROMPT_BYTES;
+  const assemble = (
+    specValue: string | undefined,
+    diffBody: string,
+    checkLogs: string,
+  ) =>
+    [
+      `Independent readonly verification for wave ${ctx.waveIndex}${ctx.totalWaves ? ` of ${ctx.totalWaves}` : ""} (attempt ${ctx.attempt}).`,
+      "You are running in a brand-new clean readonly context. Do NOT assume any unverified claim; verify directly against the Goal Contract, wave git diff, executed host check/test logs, and files on disk via readonly tools.",
+      "Submit your verdict by calling cadence_verdict alone with verdict (approved | changes_requested | escalate), summary, findings, and optional contractDrift/checkedCommands.",
+      "Never approve when any blocker finding remains. Use escalate if the candidate violates the Goal Contract or hits an unresolvable contract/spec dispute.",
+      "",
+      "## Goal Contract",
+      JSON.stringify(
+        ctx.contract
+          ? {
+              goal: ctx.contract.goal,
+              contractDigest: ctx.contract.contractDigest,
+              delivery: ctx.contract.delivery,
+              installs: ctx.contract.installs,
+              totalMilestones: ctx.contract.milestones.length,
+              activeMilestones: waveMilestones,
+              nonGoals: ctx.contract.nonGoals,
+              spec: specValue ?? "",
+            }
+          : { goal: ctx.goal },
+      ),
+      ...(acceptanceCriteria.length
+        ? [
+            "",
+            "## Wave Acceptance Criteria & Write Scopes",
+            JSON.stringify(acceptanceCriteria),
+          ]
+        : []),
+      "",
+      "## Wave Git Diffstat",
+      ctx.diffStat,
+      "",
+      "## Wave Git Diff",
+      diffBody,
+      "",
+      "## Executed Host Check & Test Logs",
+      checkLogs,
+    ].join("\n");
+
+  const fullSpec = ctx.contract?.spec ?? "";
+  const full = assemble(fullSpec, ctx.diffBody, ctx.checkLogs);
+  if (Buffer.byteLength(full, "utf8") <= maxBytes) return full;
+
+  // Combined prompt exceeds maxBytes: prioritize the authoritative Goal
+  // Contract spec while preserving guaranteed floors for check logs and diff.
+  const skeletonBytes = Buffer.byteLength(assemble("", "", ""), "utf8");
+  const avail = Math.max(0, maxBytes - skeletonBytes);
+  const actualLogsBytes = Buffer.byteLength(ctx.checkLogs, "utf8");
+  const actualDiffBytes = Buffer.byteLength(ctx.diffBody, "utf8");
+  const logsFloor = Math.min(actualLogsBytes, 4096, Math.floor(avail * 0.2));
+  const diffFloor = Math.min(actualDiffBytes, 4096, Math.floor(avail * 0.25));
+  const specJsonBudget = Math.max(0, avail - logsFloor - diffFloor + 2);
+  let specValue = fullSpec;
+  if (ctx.contract && fullSpec) {
+    const specBytes = Buffer.byteLength(fullSpec, "utf8");
+    if (Buffer.byteLength(JSON.stringify(fullSpec), "utf8") > specJsonBudget) {
+      if (specJsonBudget >= 128) {
+        const notice = ctx.fullSpecPath
+          ? `\n\n[Goal Contract spec truncated to fit verifier prompt budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${ctx.fullSpecPath}]`
+          : `\n\n[Goal Contract spec truncated to fit verifier prompt budget (${specBytes} UTF-8 bytes total)]`;
+        specValue = fitJsonStringWithNotice(fullSpec, specJsonBudget, notice);
+      } else {
+        specValue = ctx.fullSpecPath
+          ? `[Goal Contract spec omitted to fit verifier prompt budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${ctx.fullSpecPath}]`
+          : `[Goal Contract spec omitted to fit verifier prompt budget (${specBytes} UTF-8 bytes total)]`;
+      }
+    }
+  }
+  const usedSpecExtra = ctx.contract
+    ? Math.max(0, Buffer.byteLength(JSON.stringify(specValue), "utf8") - 2)
+    : 0;
+  const remainingForEvidence = Math.max(0, avail - usedSpecExtra);
+  let diffBody = ctx.diffBody;
+  let checkLogs = ctx.checkLogs;
+  if (actualDiffBytes + actualLogsBytes > remainingForEvidence) {
+    const logsCap = Math.min(
+      actualLogsBytes,
+      Math.max(logsFloor, Math.floor(remainingForEvidence * 0.35)),
+    );
+    const diffCap = Math.max(0, remainingForEvidence - logsCap);
+    diffBody = clipUtf8WithNotice(
+      ctx.diffBody,
+      diffCap,
+      "\n\n[Wave git diff truncated to fit verifier prompt budget — use readonly read tool to inspect changed files in full]",
+    );
+    const leftoverForLogs = Math.max(
+      0,
+      remainingForEvidence - Buffer.byteLength(diffBody, "utf8"),
+    );
+    checkLogs = clipUtf8WithNotice(
+      ctx.checkLogs,
+      leftoverForLogs,
+      "\n\n[Check logs truncated to fit verifier prompt budget]",
+    );
+  }
+  return assemble(specValue, diffBody, checkLogs);
 }
 
 /** Format concrete actionable repair instructions from a `changes_requested`
@@ -321,7 +396,13 @@ export async function runIndependentVerifier(params: {
       : [wave.milestoneId]
     : undefined;
   const tasks = live.routing.planned?.tasks ?? [];
-  const rawPrompt = buildVerifierPrompt({
+  const { visual } = declaredAssets(contract, activeMilestoneIds);
+  const visualPrefix = visual.length ? `${visualInstructions(visual)}\n` : "";
+  const verifierBudget = Math.max(
+    4096,
+    PROMPT_BYTES - Buffer.byteLength(visualPrefix, "utf8"),
+  );
+  const verifierContext: IndependentVerifierContext = {
     waveIndex,
     attempt,
     contract,
@@ -333,12 +414,23 @@ export async function runIndependentVerifier(params: {
     diffBody,
     checkLogs,
     checkedCommands,
-  });
-  const { visual } = declaredAssets(contract, activeMilestoneIds);
-  const prompt = runner.boundedPrompt(
-    visual.length ? `${visualInstructions(visual)}\n${rawPrompt}` : rawPrompt,
-    "",
-  );
+    maxBytes: verifierBudget,
+  };
+  let rawPrompt = buildVerifierPrompt(verifierContext);
+  if (
+    contract?.spec.trim() &&
+    (rawPrompt.includes("[Goal Contract spec truncated") ||
+      rawPrompt.includes("[Goal Contract spec omitted"))
+  ) {
+    const fullSpecPath = materializeContractSpecFile(live, cwd, contract);
+    if (fullSpecPath) {
+      rawPrompt = buildVerifierPrompt({
+        ...verifierContext,
+        fullSpecPath,
+      });
+    }
+  }
+  const prompt = runner.boundedPrompt(`${visualPrefix}${rawPrompt}`, "");
   const workerId = `verify-wave-${waveIndex}-attempt-${attempt}`;
   const { result, step } = await runner.worker(
     live,

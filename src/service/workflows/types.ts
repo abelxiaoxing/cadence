@@ -1,4 +1,6 @@
 /** Shared types, phased live sub-states, constants, and pure helpers for workflow orchestration. */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunResult } from "../../task-types.ts";
 import {
@@ -180,6 +182,30 @@ export function clipBytes(value: string, maximum: number): string {
     .subarray(0, maximum)
     .toString("utf8")
     .replace(/\uFFFD+$/u, "");
+}
+
+/** Materialize the verbatim authoritative GoalContract spec into the run's
+ * owner-managed temporary directory (outside Git, auto-cleaned on settlement)
+ * so workers can read the complete file via `read` whenever combined prompt
+ * budgets cannot hold the full specification inline. */
+export function materializeContractSpecFile(
+  live: Live,
+  cwd: string,
+  contract: GoalContract | undefined,
+): string | undefined {
+  const spec = contract?.spec;
+  if (!contract || !spec?.trim() || !live.environment) return undefined;
+  try {
+    const tmpDir = live.environment.forWorkspace(cwd).TMPDIR;
+    const filePath = join(
+      tmpDir,
+      `cadence-contract-spec-${contract.contractDigest.slice(0, 12)}.md`,
+    );
+    writeFileSync(filePath, spec, { encoding: "utf8", mode: 0o600 });
+    return filePath;
+  } catch {
+    return undefined;
+  }
 }
 
 /** True when a host command ran to a real process exit code (0 or nonzero),

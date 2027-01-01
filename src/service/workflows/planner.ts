@@ -52,6 +52,8 @@ import {
   dispatchSignal,
   isDispatchAborted,
   type Live,
+  materializeContractSpecFile,
+  PROMPT_BYTES,
   WorkflowFailure,
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
@@ -359,23 +361,46 @@ export class WorkflowPlanner {
         : undefined) ??
       plan.contract;
     const assets = await assetEvidence(live, integration, this.store);
+    const assetsPrefix = assets ? `${assets}\n` : "";
+    const routePromptBudget = Math.max(
+      4096,
+      PROMPT_BYTES - Buffer.byteLength(assetsPrefix, "utf8"),
+    );
+    const routePromptInput = {
+      previousFiles,
+      previousRefusal:
+        last?.status === "failed" &&
+        (!wave?.startedAt || (last.timing?.createdAt ?? 0) >= wave.startedAt)
+          ? diagnosticText(last.text, 512, this.store.secrets())
+          : undefined,
+      plan,
+      reserved,
+      head,
+      branch,
+      contract: activeContract,
+      epic: live.epic,
+      maxBytes: routePromptBudget,
+    };
+    let routePrompt = buildWaveRoutePrompt(routePromptInput);
+    if (
+      activeContract?.spec.trim() &&
+      (routePrompt.includes("[Specification truncated") ||
+        routePrompt.includes("[Specification omitted"))
+    ) {
+      const fullSpecPath = materializeContractSpecFile(
+        live,
+        integration,
+        activeContract,
+      );
+      if (fullSpecPath) {
+        routePrompt = buildWaveRoutePrompt({
+          ...routePromptInput,
+          fullSpecPath,
+        });
+      }
+    }
     const prompt = this.runner.boundedPrompt(
-      (assets ? `${assets}\n` : "") +
-        buildWaveRoutePrompt({
-          previousFiles,
-          previousRefusal:
-            last?.status === "failed" &&
-            (!wave?.startedAt ||
-              (last.timing?.createdAt ?? 0) >= wave.startedAt)
-              ? diagnosticText(last.text, 512, this.store.secrets())
-              : undefined,
-          plan,
-          reserved,
-          head,
-          branch,
-          contract: activeContract,
-          epic: live.epic,
-        }),
+      `${assetsPrefix}${routePrompt}`,
       "",
     );
     const { step, result } = await this.runner.worker(

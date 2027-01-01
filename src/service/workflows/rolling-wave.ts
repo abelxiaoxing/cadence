@@ -26,6 +26,8 @@ import {
   type WaveTaskLedger,
 } from "../contracts/epic.ts";
 import {
+  agreementText,
+  clipUtf8WithNotice,
   WORKFLOW_LIMITS,
   type WorkflowPlan,
   type WorkflowProposal,
@@ -89,10 +91,10 @@ import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   type ActiveWaveAgreement,
-  clipBytes,
   describeError,
   isPauseNowAborted,
   type Live,
+  materializeContractSpecFile,
   Unlandable,
   WorkflowFailure,
 } from "./types.ts";
@@ -102,6 +104,16 @@ export { latestCompletedWaveCommit };
 
 const ZERO_OID = "0".repeat(40);
 const MAX_ATTEMPT_HISTORY = 16;
+const WAVE_ACCEPTANCE_MAX_BYTES = 4096;
+const MIN_WAVE_DESIGN_BYTES = 2048;
+const WAVE_DECISIONS_FLOOR_BYTES = 1024;
+const WAVE_ASSUMPTIONS_FLOOR_BYTES = 1024;
+const WAVE_ACCEPTANCE_FLOOR_BYTES = 1024;
+const WAVE_DECISIONS_TRUNCATION_NOTICE =
+  "\n\n[Decisions truncated in wave view — full decisions retained in agreement]";
+const WAVE_ASSUMPTIONS_TRUNCATION_NOTICE =
+  "\n\n[Assumptions truncated in wave view — full assumptions retained in agreement]";
+const WAVE_ACCEPTANCE_TRUNCATION_NOTICE = "\n[Wave acceptance truncated]";
 
 /** Thrown when a rolling-wave run hits a circuit breaker, breakpoint, or user
  * pause and must exit its active loop cleanly with `run.status = "paused"`. */
@@ -239,10 +251,12 @@ export function buildWaveContext(
   baseCommit: string,
   contractOverride?: GoalContract,
   latestDoneDetail?: WaveDetailV2,
+  options?: { maxBytes?: number; fullSpecPath?: string },
 ): string {
   const contract =
     contractOverride ?? (isEpicLedgerV2(ledger) ? undefined : ledger.contract);
   if (!contract) throw new ContractError("stale");
+  const maxBytes = options?.maxBytes ?? WORKFLOW_LIMITS.context;
   const milestoneById = new Map(contract.milestones.map((m) => [m.id, m]));
   const currentMilestones = waveMilestoneIds(ledger, waveIndex)
     .map((id) => milestoneById.get(id))
@@ -315,15 +329,56 @@ export function buildWaveContext(
       `${upcoming.length} later wave(s) deferred; next: ${nextIds.join(", ")}.`,
     );
   }
-  if (contract.spec.trim()) {
-    lines.push(`Global Spec:\n${clipBytes(contract.spec.trim(), 4096)}`);
+  const prefix = lines.join("\n");
+  const trimmedSpec = contract.spec.trim();
+  if (!trimmedSpec) {
+    return clipUtf8WithNotice(
+      prefix,
+      maxBytes,
+      "\n\n[Rolling-wave context truncated to fit context budget]",
+    );
   }
-  return clipBytes(lines.join("\n"), 16384);
+  const specHeader = "\nGlobal Spec:\n";
+  const prefixBytes = Buffer.byteLength(prefix, "utf8");
+  const specHeaderBytes = Buffer.byteLength(specHeader, "utf8");
+  const specBytes = Buffer.byteLength(trimmedSpec, "utf8");
+  const specBudget = maxBytes - prefixBytes - specHeaderBytes;
+  if (specBytes <= specBudget) {
+    return `${prefix}${specHeader}${trimmedSpec}`;
+  }
+  const notice = options?.fullSpecPath
+    ? `\n\n[Global Spec truncated to fit context budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${options.fullSpecPath}]`
+    : `\n\n[Global Spec truncated to fit context budget (${specBytes} UTF-8 bytes total)]`;
+  const noticeBytes = Buffer.byteLength(notice, "utf8");
+  if (specBudget >= noticeBytes + 32) {
+    return `${prefix}${specHeader}${clipUtf8WithNotice(trimmedSpec, specBudget, notice)}`;
+  }
+  const omitted = options?.fullSpecPath
+    ? `\nGlobal Spec: [Omitted to fit context budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${options.fullSpecPath}]`
+    : `\nGlobal Spec: [Omitted to fit context budget (${specBytes} UTF-8 bytes total)]`;
+  const omittedBytes = Buffer.byteLength(omitted, "utf8");
+  if (prefixBytes + omittedBytes <= maxBytes) {
+    return `${prefix}${omitted}`;
+  }
+  if (maxBytes >= omittedBytes + 64) {
+    const truncatedPrefix = clipUtf8WithNotice(
+      prefix,
+      maxBytes - omittedBytes,
+      "\n\n[Rolling-wave context truncated to fit context budget]",
+    );
+    return `${truncatedPrefix}${omitted}`;
+  }
+  return clipUtf8WithNotice(
+    `${prefix}${omitted}`,
+    maxBytes,
+    "\n\n[Rolling-wave context truncated to fit context budget]",
+  );
 }
 
 /** Construct a derived wave-scoped proposal view preserving `p.digest` and all
  * bound checks/builds/links/setup while giving workers clean per-wave context.
- * Never mutates the immutable agreement proposal `p`. */
+ * Never mutates the immutable agreement proposal `p` and always keeps
+ * `agreementText(result.plan)` within `WORKFLOW_LIMITS.context`. */
 export function buildWaveProposal(
   p: WorkflowProposal,
   ledger: EpicLedger,
@@ -331,6 +386,7 @@ export function buildWaveProposal(
   baseCommit: string,
   contractOverride?: GoalContract,
   latestDoneDetail?: WaveDetailV2,
+  options?: { fullSpecPath?: string },
 ): WorkflowProposal {
   const contract =
     contractOverride ??
@@ -340,30 +396,142 @@ export function buildWaveProposal(
   const waveMilestones = waveMilestoneIds(ledger, waveIndex)
     .map((id) => milestoneById.get(id))
     .filter((m): m is NonNullable<typeof m> => Boolean(m));
-  const waveAcceptance = waveMilestones.length
-    ? clipBytes(
+  let waveAcceptance = waveMilestones.length
+    ? clipUtf8WithNotice(
         waveMilestones
           .map((m) => `[${m.id}] ${m.title}: ${m.acceptance}`)
           .join("\n"),
-        4096,
+        WAVE_ACCEPTANCE_MAX_BYTES,
+        WAVE_ACCEPTANCE_TRUNCATION_NOTICE,
       )
     : p.plan.acceptance;
-  const overhead =
-    Buffer.byteLength(p.plan.goal, "utf8") +
-    Buffer.byteLength(p.plan.decisions ?? "", "utf8") +
-    Buffer.byteLength(p.plan.assumptions ?? "", "utf8") +
-    Buffer.byteLength(waveAcceptance, "utf8") +
-    1024;
-  const designBudget = Math.max(1024, WORKFLOW_LIMITS.context - overhead);
-  const waveDesign = clipBytes(
-    buildWaveContext(ledger, waveIndex, baseCommit, contract, latestDoneDetail),
-    designBudget,
+  let waveDecisions = p.plan.decisions;
+  let waveAssumptions = p.plan.assumptions;
+
+  const remainingForDesign = () =>
+    WORKFLOW_LIMITS.context -
+    Buffer.byteLength(
+      agreementText({
+        ...p.plan,
+        design: "",
+        decisions: waveDecisions,
+        ...(p.plan.assumptions !== undefined
+          ? { assumptions: waveAssumptions }
+          : {}),
+        acceptance: waveAcceptance,
+      }),
+      "utf8",
+    );
+
+  const trimField = (
+    current: string,
+    floor: number,
+    targetDesign: number,
+    notice: string,
+  ): string => {
+    const deficit = targetDesign - remainingForDesign();
+    if (deficit <= 0) return current;
+    const currentBytes = Buffer.byteLength(current, "utf8");
+    if (currentBytes <= floor) return current;
+    return clipUtf8WithNotice(
+      current,
+      Math.max(floor, currentBytes - deficit),
+      notice,
+    );
+  };
+
+  // Reclaim from carried-over prose only when the wave view would otherwise
+  // overflow WORKFLOW_LIMITS.context or starve buildWaveContext.
+  if (remainingForDesign() < MIN_WAVE_DESIGN_BYTES) {
+    waveDecisions = trimField(
+      waveDecisions,
+      WAVE_DECISIONS_FLOOR_BYTES,
+      MIN_WAVE_DESIGN_BYTES,
+      WAVE_DECISIONS_TRUNCATION_NOTICE,
+    );
+    if (waveAssumptions) {
+      waveAssumptions = trimField(
+        waveAssumptions,
+        WAVE_ASSUMPTIONS_FLOOR_BYTES,
+        MIN_WAVE_DESIGN_BYTES,
+        WAVE_ASSUMPTIONS_TRUNCATION_NOTICE,
+      );
+    }
+    waveAcceptance = trimField(
+      waveAcceptance,
+      WAVE_ACCEPTANCE_FLOOR_BYTES,
+      MIN_WAVE_DESIGN_BYTES,
+      WAVE_ACCEPTANCE_TRUNCATION_NOTICE,
+    );
+  }
+
+  // Hard cap: when fixed agreement fields (e.g. large goal + outcomes) still
+  // leave tight or negative headroom, reclaim further so agreementText never
+  // exceeds WORKFLOW_LIMITS.context.
+  if (remainingForDesign() < 256) {
+    waveDecisions = trimField(
+      waveDecisions,
+      0,
+      256,
+      WAVE_DECISIONS_TRUNCATION_NOTICE,
+    );
+    if (waveAssumptions) {
+      waveAssumptions = trimField(
+        waveAssumptions,
+        0,
+        256,
+        WAVE_ASSUMPTIONS_TRUNCATION_NOTICE,
+      );
+    }
+    const rem = remainingForDesign();
+    if (rem < 256) {
+      const accBytes = Buffer.byteLength(waveAcceptance, "utf8");
+      const totalAccAndDesign = accBytes + rem;
+      if (totalAccAndDesign <= 0) {
+        waveAcceptance = "";
+      } else if (rem < 0) {
+        const accCap =
+          totalAccAndDesign >= 2
+            ? Math.max(1, Math.floor(totalAccAndDesign / 2))
+            : totalAccAndDesign;
+        waveAcceptance = clipUtf8WithNotice(
+          waveAcceptance,
+          accCap,
+          WAVE_ACCEPTANCE_TRUNCATION_NOTICE,
+        );
+      } else {
+        const accFloor = Math.min(
+          accBytes,
+          Math.max(1, Math.floor(totalAccAndDesign / 2)),
+        );
+        waveAcceptance = trimField(
+          waveAcceptance,
+          accFloor,
+          256,
+          WAVE_ACCEPTANCE_TRUNCATION_NOTICE,
+        );
+      }
+    }
+  }
+
+  const designBudget = Math.max(0, remainingForDesign());
+  const waveDesign = buildWaveContext(
+    ledger,
+    waveIndex,
+    baseCommit,
+    contract,
+    latestDoneDetail,
+    { maxBytes: designBudget, fullSpecPath: options?.fullSpecPath },
   );
   return {
     ...p,
     plan: {
       ...p.plan,
       design: waveDesign,
+      decisions: waveDecisions,
+      ...(p.plan.assumptions !== undefined
+        ? { assumptions: waveAssumptions }
+        : {}),
       acceptance: waveAcceptance,
     },
   };
@@ -1294,7 +1462,7 @@ export class RollingWaveOrchestrator {
         // Bounded wave execution & retry loop.
         for (;;) {
           this.store.assertRunning(live);
-          const waveProposal = buildWaveProposal(
+          let waveProposal = buildWaveProposal(
             waveBaseProposal,
             getLedger(),
             waveIndex,
@@ -1302,6 +1470,31 @@ export class RollingWaveOrchestrator {
             waveContract,
             latestDoneDetail,
           );
+          if (
+            waveContract.spec.trim() &&
+            (waveProposal.plan.design.includes("[Global Spec truncated") ||
+              waveProposal.plan.design.includes("Global Spec: [Omitted") ||
+              waveProposal.plan.design.includes(
+                "[Rolling-wave context truncated",
+              ))
+          ) {
+            const fullSpecPath = materializeContractSpecFile(
+              live,
+              integration,
+              waveContract,
+            );
+            if (fullSpecPath) {
+              waveProposal = buildWaveProposal(
+                waveBaseProposal,
+                getLedger(),
+                waveIndex,
+                latestHead,
+                waveContract,
+                latestDoneDetail,
+                { fullSpecPath },
+              );
+            }
+          }
           try {
             await withWaveProposal(live, waveProposal, async () => {
               // 1. Plan ONLY current wave's DAG via planner.planRoute.

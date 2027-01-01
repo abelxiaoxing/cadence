@@ -6,11 +6,15 @@ import {
   type GoalContract,
   isEpicLedgerV2,
 } from "./service/contracts/epic.ts";
-import type { WorkflowPlan } from "./service/contracts/workflow.ts";
+import {
+  fitJsonStringWithNotice,
+  type WorkflowPlan,
+} from "./service/contracts/workflow.ts";
 import { diagnosticText } from "./verification-diagnostics.ts";
 
 export const ROUTE_REFUSALS = { consecutive: 3, total: 8 } as const;
 export const ROUTE_INPUT_BYTES = 65536;
+const DEFAULT_ROUTE_PROMPT_BYTES = 32768;
 
 export interface WaveRoutePromptInput {
   plan: WorkflowPlan;
@@ -21,6 +25,10 @@ export interface WaveRoutePromptInput {
   epic?: EpicLedger;
   previousRefusal?: string;
   previousFiles?: readonly string[];
+  /** UTF-8 byte budget for the complete prompt (defaults to 32768). */
+  maxBytes?: number;
+  /** Optional readable file path holding the complete authoritative spec when truncated. */
+  fullSpecPath?: string;
 }
 
 /** Build a fresh clean-context wave route-planning prompt combining the Goal
@@ -56,9 +64,10 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
     lines.push(
       "Previous wave paths are lookup hints only. Verify relevant interfaces at HEAD, not the old checkpoint.",
     );
+  const maxBytes = input.maxBytes ?? DEFAULT_ROUTE_PROMPT_BYTES;
   // Put the current scope first. Repeating the entire Epic and the opening
   // spec on every wave can push the active milestone beyond the prompt cap.
-  const payload = {
+  const buildPayload = (specValue: string | undefined) => ({
     ...(input.previousRefusal
       ? { previousRefusal: input.previousRefusal }
       : {}),
@@ -95,10 +104,7 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
       installs: contract.installs,
       limits: contract.limits,
       nonGoals: contract.nonGoals,
-      spec:
-        epic && epic.waves.length > 1
-          ? undefined
-          : contract.spec.slice(0, 4096),
+      ...(specValue !== undefined ? { spec: specValue } : {}),
     },
     reserved,
     areas: plan.areas,
@@ -106,9 +112,31 @@ export function buildWaveRoutePrompt(input: WaveRoutePromptInput): string {
     checks: plan.checks,
     testFile: plan.testFile,
     testFiles: plan.testFiles,
-  };
-  lines.push(JSON.stringify(payload));
-  return lines.join("\n");
+  });
+  const prefixText = `${lines.join("\n")}\n`;
+  const rawSpec = contract?.spec ?? "";
+  let specValue: string | undefined = contract ? rawSpec : undefined;
+  if (contract && rawSpec.trim()) {
+    const fullPrompt = `${prefixText}${JSON.stringify(buildPayload(rawSpec))}`;
+    if (Buffer.byteLength(fullPrompt, "utf8") > maxBytes) {
+      const emptyPrompt = `${prefixText}${JSON.stringify(buildPayload(""))}`;
+      const baseBytes = Buffer.byteLength(emptyPrompt, "utf8");
+      // Account for the `""` already included in `emptyPrompt`.
+      const specJsonBudget = Math.max(0, maxBytes - baseBytes + 2);
+      const specBytes = Buffer.byteLength(rawSpec, "utf8");
+      if (specJsonBudget >= 128) {
+        const notice = input.fullSpecPath
+          ? `\n\n[Specification truncated to fit route prompt budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${input.fullSpecPath}]`
+          : `\n\n[Specification truncated to fit route prompt budget (${specBytes} UTF-8 bytes total)]`;
+        specValue = fitJsonStringWithNotice(rawSpec, specJsonBudget, notice);
+      } else {
+        specValue = input.fullSpecPath
+          ? `[Specification omitted to fit route prompt budget (${specBytes} UTF-8 bytes total). Read the complete authoritative specification at: ${input.fullSpecPath}]`
+          : `[Specification omitted to fit route prompt budget (${specBytes} UTF-8 bytes total)]`;
+      }
+    }
+  }
+  return `${prefixText}${JSON.stringify(buildPayload(specValue))}`;
 }
 
 export class RouteSession {

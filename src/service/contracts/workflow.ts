@@ -1840,12 +1840,91 @@ export function readStoredPlan(value: unknown): StoredWorkflowPlan {
   }
   return value as WorkflowPlan;
 }
+/** Explicit marker appended when a summary field is clipped to fit context bounds. */
+export const PLAN_SUMMARY_TRUNCATION_NOTICE =
+  "\n\n[Truncated summary — authoritative full specification is retained in Goal Contract spec]";
+/** Reserved headroom in `WORKFLOW_LIMITS.context` so sealing an authorized
+ * `imageModel` onto `plan` after input validation never overflows 32 KiB. */
+export const IMAGE_PERMISSION_HEADROOM = 640;
+
+/** Browser-safe UTF-8 byte clip on valid code-point boundaries. */
 function clipUtf8Bytes(value: string, maximum: number): string {
+  if (maximum <= 0 || !value) return "";
   if (utf8Bytes(value) <= maximum) return value;
-  return Buffer.from(value, "utf8")
-    .subarray(0, maximum)
-    .toString("utf8")
-    .replace(/\uFFFD+$/u, "");
+  let out = "";
+  let used = 0;
+  for (const ch of value) {
+    const size = utf8Bytes(ch);
+    if (used + size > maximum) break;
+    out += ch;
+    used += size;
+  }
+  return out;
+}
+
+/** UTF-8 byte clip on code-point boundaries (preferring a clean line break)
+ * that always appends an explicit truncation notice when clipping occurs. */
+export function clipUtf8WithNotice(
+  value: string,
+  maximum: number,
+  notice: string,
+): string {
+  if (maximum <= 0 || !value) return "";
+  if (utf8Bytes(value) <= maximum) return value;
+  const noticeBytes = utf8Bytes(notice);
+  if (maximum <= noticeBytes + 8)
+    return clipUtf8Bytes(value, maximum).trimEnd();
+  let prefix = clipUtf8Bytes(value, maximum - noticeBytes);
+  const lastNewline = prefix.lastIndexOf("\n");
+  if (lastNewline >= Math.floor(prefix.length * 0.75)) {
+    prefix = prefix.slice(0, lastNewline);
+  }
+  const trimmed = prefix.trimEnd();
+  const candidate = `${trimmed}${notice}`;
+  return utf8Bytes(candidate) <= maximum
+    ? candidate
+    : `${clipUtf8Bytes(trimmed, maximum - noticeBytes).trimEnd()}${notice}`;
+}
+
+/** Clip a string so its `JSON.stringify(candidate)` encoding fits within
+ * `maxJsonBytes` UTF-8 bytes without splitting code points or lines silently. */
+export function fitJsonStringWithNotice(
+  value: string,
+  maxJsonBytes: number,
+  notice: string,
+): string {
+  if (maxJsonBytes <= 2 || !value) return "";
+  const encodedBytes = (s: string) => utf8Bytes(JSON.stringify(s));
+  if (encodedBytes(value) <= maxJsonBytes) return value;
+  const noticeOnly = notice.trimStart();
+  if (encodedBytes(noticeOnly) >= maxJsonBytes) {
+    // Even the notice alone exceeds budget; return the largest valid prefix of noticeOnly.
+    const noticeChars = Array.from(noticeOnly);
+    let lo = 0;
+    let hi = noticeChars.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (encodedBytes(noticeChars.slice(0, mid).join("")) <= maxJsonBytes)
+        lo = mid;
+      else hi = mid - 1;
+    }
+    return noticeChars.slice(0, lo).join("");
+  }
+  const chars = Array.from(value);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const prefix = chars.slice(0, mid).join("");
+    if (encodedBytes(`${prefix}${notice}`) <= maxJsonBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  let prefix = chars.slice(0, lo).join("");
+  const lastNewline = prefix.lastIndexOf("\n");
+  if (lastNewline >= Math.floor(prefix.length * 0.75)) {
+    prefix = prefix.slice(0, lastNewline);
+  }
+  return `${prefix.trimEnd()}${notice}`;
 }
 function deriveCheckName(
   command: string,
@@ -2024,9 +2103,14 @@ export function workflowPlanInput(
   }
   let rawSpecForContract: string | undefined;
   let parsedSpec: ReturnType<typeof parseSpecMarkdown> | undefined;
+  let specGoalText = "";
+  let autoDecisions = false;
+  let autoAcceptance = false;
+  let autoDesign = false;
   if (hasSpec) {
     const specText = words("spec", plan.spec, EPIC_RAW_SPEC_BYTES, true);
     const goalText = words("goal", plan.goal, 8192, true);
+    specGoalText = goalText;
     rawSpecForContract = specText;
     try {
       parsedSpec = parseSpecMarkdown(specText, {
@@ -2037,18 +2121,11 @@ export function workflowPlanInput(
       if (error instanceof SpecParseError) issue(error.field, error.detail);
       throw error;
     }
-    const parsed = parsedSpec;
     if (plan.delivery === undefined) plan.delivery = "local-merge";
-    if (!Object.hasOwn(v, "decisions") && parsed.nonGoals.length) {
-      plan.decisions = clipUtf8Bytes(parsed.nonGoals.join("\n"), 4096);
-    }
-    if (plan.acceptance === undefined) {
-      plan.acceptance = clipUtf8Bytes(parsed.acceptance || goalText, 4096);
-    }
-    if (plan.design === undefined) {
-      const summaryBase = parsed.design || parsed.globalSpec || goalText;
-      plan.design = clipUtf8Bytes(summaryBase, 4096);
-    }
+    autoDecisions =
+      !Object.hasOwn(v, "decisions") && parsedSpec.nonGoals.length > 0;
+    autoAcceptance = plan.acceptance === undefined;
+    autoDesign = plan.design === undefined;
     // Single authoritative spec lives inside `plan.contract.spec` (stripped of
     // `## Milestones`); drop redundant `plan.spec` so 64-wave plans never copy
     // the full Markdown twice.
@@ -2147,6 +2224,101 @@ export function workflowPlanInput(
         issue(
           "outcomes",
           `associate each submitted answer with its result; missing: ${missing.join(", ")}`,
+        );
+    }
+  }
+  if (parsedSpec && (autoDecisions || autoAcceptance || autoDesign)) {
+    const rawDecisions = autoDecisions
+      ? parsedSpec.nonGoals.join("\n")
+      : typeof plan.decisions === "string"
+        ? plan.decisions
+        : "";
+    const rawAcceptance = autoAcceptance
+      ? parsedSpec.acceptance || specGoalText
+      : typeof plan.acceptance === "string"
+        ? plan.acceptance
+        : "";
+    const rawDesign = autoDesign
+      ? parsedSpec.design || parsedSpec.globalSpec || specGoalText
+      : typeof plan.design === "string"
+        ? plan.design
+        : "";
+    const skeletonOverhead =
+      utf8Bytes(
+        agreementText({
+          goal: specGoalText,
+          design: autoDesign ? "" : rawDesign,
+          decisions: autoDecisions ? "" : rawDecisions,
+          acceptance: autoAcceptance ? "" : rawAcceptance,
+          assumptions:
+            typeof plan.assumptions === "string" ? plan.assumptions : "",
+          ...(Array.isArray(plan.outcomes)
+            ? { outcomes: plan.outcomes as WorkflowPlan["outcomes"] }
+            : {}),
+          ...(plan.acceptanceKind === "behavior" ||
+          plan.acceptanceKind === "preserve" ||
+          plan.acceptanceKind === "command"
+            ? { acceptanceKind: plan.acceptanceKind }
+            : {}),
+          checks: [],
+          setup: [],
+          baselineChecks: [],
+          delivery: "local-merge",
+        }),
+      ) + IMAGE_PERMISSION_HEADROOM;
+    const avail = Math.max(0, WORKFLOW_LIMITS.context - skeletonOverhead);
+    const dBytes = autoDecisions ? utf8Bytes(rawDecisions) : 0;
+    const aBytes = autoAcceptance ? utf8Bytes(rawAcceptance) : 0;
+    const gBytes = autoDesign ? utf8Bytes(rawDesign) : 0;
+    if (
+      Math.min(dBytes, 16384) +
+        Math.min(aBytes, 16384) +
+        Math.min(gBytes, 32768) <=
+      avail
+    ) {
+      if (autoDecisions)
+        plan.decisions = clipUtf8WithNotice(
+          rawDecisions,
+          16384,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
+        );
+      if (autoAcceptance)
+        plan.acceptance = clipUtf8WithNotice(
+          rawAcceptance,
+          16384,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
+        );
+      if (autoDesign)
+        plan.design = clipUtf8WithNotice(
+          rawDesign,
+          32768,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
+        );
+    } else {
+      const dCap = autoDecisions ? Math.min(16384, dBytes, 4096, avail) : 0;
+      const aCap = autoAcceptance
+        ? Math.min(16384, aBytes, 8192, Math.max(0, avail - dCap))
+        : 0;
+      const gCap = autoDesign
+        ? Math.min(32768, Math.max(0, avail - dCap - aCap))
+        : 0;
+      if (autoDecisions)
+        plan.decisions = clipUtf8WithNotice(
+          rawDecisions,
+          dCap,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
+        );
+      if (autoAcceptance)
+        plan.acceptance = clipUtf8WithNotice(
+          rawAcceptance,
+          aCap,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
+        );
+      if (autoDesign)
+        plan.design = clipUtf8WithNotice(
+          rawDesign,
+          gCap,
+          PLAN_SUMMARY_TRUNCATION_NOTICE,
         );
     }
   }
@@ -2365,7 +2537,7 @@ export function readableOutcomes(p: WorkflowPlan): string {
 function imagePermission({ provider, model, api }: ImageModelSelector) {
   return `[cadence-image ${provider}/${model} ${api}]\nThe user authorized the Engineer to use only this image model and API for the agreed work in this run. No other paid services or purchases are authorized by this directive.`;
 }
-const agreementText = (p: WorkflowPlan) =>
+export const agreementText = (p: WorkflowPlan) =>
   `# ${p.goal}${readableOutcomes(p)}\n\nTechnical design: ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}${p.imageModel ? `\n\n${imagePermission(p.imageModel)}` : ""}`;
 export function workflowContext(p: WorkflowPlan): string {
   return text(agreementText(p), WORKFLOW_LIMITS.context, true);
@@ -3543,7 +3715,10 @@ export function readableWorkflowPlan(p: StoredWorkflowPlan): string {
         )
         .join("\n")}`,
     p.contract?.spec &&
-      p.contract.milestones.length > 1 &&
+      (p.contract.milestones.length > 1 ||
+        p.design.includes(PLAN_SUMMARY_TRUNCATION_NOTICE) ||
+        p.acceptance.includes(PLAN_SUMMARY_TRUNCATION_NOTICE) ||
+        p.decisions.includes(PLAN_SUMMARY_TRUNCATION_NOTICE)) &&
       `## Specification\n${p.contract.spec}`,
     p.contract?.limits &&
       p.contract.milestones.length > 1 &&
