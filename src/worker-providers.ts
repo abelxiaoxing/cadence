@@ -16,6 +16,72 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { OwnerAuthPayload } from "./worker-model.ts";
+import { sanitizeText } from "./worker-redaction.ts";
+
+export const IMAGE_REQUEST_TIMEOUT_MS = 600_000;
+export const IMAGE_TRANSIENT_MAX_RETRIES = 2;
+const IMAGE_RETRY_BACKOFF_MS = [2_000, 5_000] as const;
+const IMAGE_FAST_NETWORK_RETRY_WINDOW_MS = 30_000;
+
+export function sanitizeImageErrorMessage(
+  raw: string | undefined,
+  secrets: readonly string[] = [],
+): string {
+  if (!raw?.trim()) return "";
+  let text = sanitizeText(raw, secrets);
+  text = text.replace(
+    /\bhttps?:\/\/[^\s"'<>]+/gi,
+    (url) => url.split(/[?#]/, 1)[0] ?? "[redacted-url]",
+  );
+  return text.replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+export function isRetryableImageError(
+  raw: string | undefined,
+  elapsedMs: number,
+): boolean {
+  if (!raw) return false;
+  if (
+    /\b(?:429|502|503|504|529)\b/i.test(raw) ||
+    /\b(?:rate[- ]?limit|too many requests|service unavailable|bad gateway|gateway timeout|overloaded)\b/i.test(
+      raw,
+    )
+  )
+    return true;
+  if (
+    /\b(?:UND_ERR_CONNECT_TIMEOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i.test(
+      raw,
+    )
+  )
+    return true;
+  if (
+    elapsedMs < IMAGE_FAST_NETWORK_RETRY_WINDOW_MS &&
+    /\b(?:fetch failed|ECONNRESET|socket hang up|ETIMEDOUT|UND_ERR_SOCKET)\b/i.test(
+      raw,
+    )
+  )
+    return true;
+  return false;
+}
+
+function sleepWithSignal(
+  ms: number,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 type Image = ImageModel<ImageApi>;
 type ImageGrant = {
@@ -38,6 +104,10 @@ export function engineerProviders(
   create: typeof createProvider,
   grant: ImageGrant | undefined,
   fail: (category: string) => void,
+  options?: {
+    secrets?: () => readonly string[];
+    retryBackoffMs?: readonly number[];
+  },
 ): EngineerProviders {
   Object.freeze(chat);
   const image = grant && Object.freeze(grant.model);
@@ -88,9 +158,18 @@ export function engineerProviders(
     if (runtime.getRegisteredNativeProvider(id)) conflict();
   }
 
+  type ResolvedImageAuth = {
+    auth: {
+      apiKey?: OwnerAuthPayload["apiKey"];
+      headers?: OwnerAuthPayload["headers"];
+      baseUrl?: OwnerAuthPayload["baseUrl"];
+    };
+    env?: OwnerAuthPayload["env"];
+  };
   const scope = new AsyncLocalStorage<{
     ticket: string;
     phase: "reserved" | "auth" | "spent";
+    resolvedAuth?: Promise<ResolvedImageAuth>;
   }>();
   const denied = "auxiliary-model-not-authorized";
   const unavailable = "auxiliary-model-unavailable";
@@ -112,18 +191,24 @@ export function engineerProviders(
     model.baseUrl === image.baseUrl;
   // The provider-level resolver has no model argument. Route the *image*
   // request separately even when both operations share one provider ID.
+  // Cache within this single generate_once_ scope so bounded transient retries
+  // reuse the single owner ticket without re-consuming it.
   const resolveImage = async () => {
     const operation = scope.getStore();
     if (!grant || operation?.phase !== "auth") return;
-    const current = await grant.resolve(operation.ticket);
-    return {
-      auth: {
-        apiKey: current.apiKey,
-        headers: current.headers,
-        baseUrl: current.baseUrl,
-      },
-      env: current.env,
-    };
+    if (!operation.resolvedAuth) {
+      operation.resolvedAuth = grant
+        .resolve(operation.ticket)
+        .then((current) => ({
+          auth: {
+            apiKey: current.apiKey,
+            headers: current.headers,
+            baseUrl: current.baseUrl,
+          },
+          env: current.env,
+        }));
+    }
+    return operation.resolvedAuth;
   };
   const auth = runtime.getAuth.bind(runtime);
   runtime.getAuth = async (target, options) => {
@@ -208,25 +293,64 @@ export function engineerProviders(
     return available(type, image.provider, options);
   };
   const request = runtime.generateImages.bind(runtime);
-  runtime.generateImages = async (model, context, options) => {
+  const retryBackoff = options?.retryBackoffMs ?? IMAGE_RETRY_BACKOFF_MS;
+  runtime.generateImages = async (model, context, reqOptions) => {
     const permit = scope.getStore();
     if (permit?.phase !== "reserved" || !image || !exact(model))
       return error(model, denied);
-    permit.phase = "auth";
-    if (!generate) return error(image, unavailable);
-    // Never use a caller's endpoint, credentials, fetch or header transform.
-    const result = await request(image, context, {
-      signal: options?.signal,
-      size: options?.size,
-      aspectRatio: options?.aspectRatio,
-      sessionId: options?.sessionId,
-      metadata: options?.metadata,
-      maxRetries: 0,
-    });
-    permit.phase = "spent";
-    return result.stopReason === "stop"
-      ? result
-      : { ...error(image, unavailable), stopReason: result.stopReason };
+    if (!generate) {
+      permit.phase = "spent";
+      return error(image, unavailable);
+    }
+    const timeoutMs =
+      typeof reqOptions?.timeoutMs === "number" &&
+      Number.isFinite(reqOptions.timeoutMs) &&
+      reqOptions.timeoutMs > IMAGE_REQUEST_TIMEOUT_MS
+        ? reqOptions.timeoutMs
+        : IMAGE_REQUEST_TIMEOUT_MS;
+    let lastResult: AssistantImages | undefined;
+    try {
+      for (let attempt = 0; attempt <= IMAGE_TRANSIENT_MAX_RETRIES; attempt++) {
+        permit.phase = "auth";
+        const startedAt = Date.now();
+        // Never use a caller's endpoint, credentials, fetch or header transform.
+        const result = await request(image, context, {
+          signal: reqOptions?.signal,
+          size: reqOptions?.size,
+          aspectRatio: reqOptions?.aspectRatio,
+          sessionId: reqOptions?.sessionId,
+          metadata: reqOptions?.metadata,
+          timeoutMs,
+          maxRetries: 0,
+        });
+        lastResult = result;
+        if (result.stopReason === "stop") {
+          permit.phase = "spent";
+          return result;
+        }
+        const elapsedMs = Date.now() - startedAt;
+        if (
+          attempt >= IMAGE_TRANSIENT_MAX_RETRIES ||
+          result.stopReason !== "error" ||
+          reqOptions?.signal?.aborted ||
+          !isRetryableImageError(result.errorMessage, elapsedMs)
+        )
+          break;
+        const delayMs =
+          retryBackoff[attempt] ?? retryBackoff[retryBackoff.length - 1] ?? 0;
+        if (!(await sleepWithSignal(delayMs, reqOptions?.signal))) break;
+      }
+    } finally {
+      permit.phase = "spent";
+    }
+    const detail = sanitizeImageErrorMessage(
+      lastResult?.errorMessage,
+      options?.secrets?.() ?? [],
+    );
+    return {
+      ...error(image, detail ? `${unavailable}: ${detail}` : unavailable),
+      stopReason: lastResult?.stopReason ?? "error",
+    };
   };
   return {
     // Pi invokes execute only after GenerationClaims has obtained the owner's

@@ -59,7 +59,10 @@ import {
   resolveWorkerRuntime,
   WorkerModelState,
 } from "./worker-model.ts";
-import { engineerProviders } from "./worker-providers.ts";
+import {
+  engineerProviders,
+  IMAGE_REQUEST_TIMEOUT_MS,
+} from "./worker-providers.ts";
 import {
   closed,
   decodeModelApi,
@@ -539,9 +542,15 @@ try {
       typeof getGlobalDispatcher !== "function"
     )
       refuse("network", "unsupported-network");
+    const idleTimeoutMs = image
+      ? Math.max(
+          workerRuntime.settings.httpIdleTimeoutMs,
+          IMAGE_REQUEST_TIMEOUT_MS,
+        )
+      : workerRuntime.settings.httpIdleTimeoutMs;
     const timeouts = {
-      headersTimeout: workerRuntime.settings.httpIdleTimeoutMs,
-      bodyTimeout: workerRuntime.settings.httpIdleTimeoutMs,
+      headersTimeout: idleTimeoutMs,
+      bodyTimeout: idleTimeoutMs,
     };
     const dispatcher = createWorkerDispatcher(proxy, timeouts);
     ownedAgent = dispatcher;
@@ -709,6 +718,7 @@ try {
               }
             : undefined,
           (category) => fail("auth-model", category),
+          { secrets: () => secrets },
         )
       : undefined;
   if (!providers) runtime.registerNativeProvider(chatProvider);
