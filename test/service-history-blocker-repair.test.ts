@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { HistoryReadBudget } from "../src/history/files.ts";
 import { HistoryNavigation } from "../src/history/navigation.ts";
@@ -8,8 +8,9 @@ import {
   decodeJournalText,
   encodeJournalText,
   type JournalRow,
+  RECORD_BYTES,
 } from "../src/history/types.ts";
-import { canonicalJson } from "../src/service-contract.ts";
+import { ContractError, canonicalJson } from "../src/service-contract.ts";
 import {
   admitFixtureRun,
   historyFixture,
@@ -69,4 +70,154 @@ it("repair: fixed epoch decoding preserves the original closed canonical codec",
   first.seq = "999";
   expect(decodeJournalText(body)).toEqual(row);
   expect(`${canonicalJson(row)}\n`).toBe(body);
+});
+
+function expectContractError(
+  fn: () => unknown,
+  code: ContractError["code"],
+): void {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(ContractError);
+  expect((caught as ContractError).code).toBe(code);
+}
+
+it("HistoryNavigation.batch converts corrupt UTF-8 and malformed journal JSON to corrupt-selected without swallowing budget errors", async () => {
+  const f = historyFixture();
+  const row: JournalRow = {
+    kind: "record",
+    id: randomUUID(),
+    seq: "1",
+    value: { kind: "owner-epoch", epoch: f.link.epoch },
+  };
+  await f.files.append(f.lease, f.files.inspect(), [row]);
+  const seg1 = f.files.segmentPath(1);
+  const validBytes = readFileSync(seg1);
+  const validRecordLine = validBytes.subarray(0, validBytes.indexOf(10) + 1);
+
+  for (const payload of [
+    Buffer.from([0xff, 0xfe, 0x0a]),
+    Buffer.from('{not-json\n{"kind":"commit"}\n'),
+    Buffer.concat([validRecordLine, Buffer.from("{not-json\n")]),
+    Buffer.from('{"kind":"unknown"}\n{"kind":"commit"}\n'),
+  ]) {
+    writeFileSync(seg1, payload);
+    const nav = new HistoryNavigation(f.files);
+    expectContractError(
+      () =>
+        nav.batch(
+          { segment: 1, offset: 0, bytes: payload.length, seq: "1" },
+          new HistoryReadBudget(),
+        ),
+      "corrupt-selected",
+    );
+  }
+
+  writeFileSync(seg1, validBytes);
+  const nav = new HistoryNavigation(f.files);
+  const budget = new HistoryReadBudget();
+  let calls = 0;
+  const originalReserve = budget.reserve.bind(budget);
+  budget.reserve = (bytes) => {
+    if (++calls === 2) throw new ContractError("receipt-inconclusive");
+    originalReserve(bytes);
+  };
+  expectContractError(
+    () =>
+      nav.batch(
+        { segment: 1, offset: 0, bytes: validBytes.length, seq: "1" },
+        budget,
+      ),
+    "receipt-inconclusive",
+  );
+});
+
+it("HistoryNavigation.next converts corrupt UTF-8, malformed JSON and oversize lines to corrupt-selected without swallowing budget errors", async () => {
+  const f = historyFixture();
+  const row: JournalRow = {
+    kind: "record",
+    id: randomUUID(),
+    seq: "1",
+    value: { kind: "owner-epoch", epoch: f.link.epoch },
+  };
+  await f.files.append(f.lease, f.files.inspect(), [row]);
+  const seg1 = f.files.segmentPath(1);
+  const validBytes = readFileSync(seg1);
+  const validRecordLine = validBytes.subarray(0, validBytes.indexOf(10) + 1);
+
+  for (const payload of [
+    Buffer.from([0xff, 0xfe, 0x0a]),
+    Buffer.from("{not-json\n"),
+    Buffer.concat([validRecordLine, Buffer.from([0xff, 0xfe, 0x0a])]),
+    Buffer.concat([validRecordLine, Buffer.from("{bad-marker\n")]),
+    Buffer.from('{"kind":"unknown"}\n'),
+    Buffer.concat([Buffer.alloc(RECORD_BYTES, 0x20), Buffer.from("\n")]),
+  ]) {
+    writeFileSync(seg1, payload);
+    const nav = new HistoryNavigation(f.files);
+    expectContractError(
+      () => nav.next({ segment: 1, offset: 0 }, new HistoryReadBudget()),
+      "corrupt-selected",
+    );
+  }
+
+  writeFileSync(seg1, validBytes);
+  const nav = new HistoryNavigation(f.files);
+  const budget = new HistoryReadBudget();
+  let calls = 0;
+  const originalReserve = budget.reserve.bind(budget);
+  budget.reserve = (bytes) => {
+    if (++calls === 3) throw new ContractError("receipt-inconclusive");
+    originalReserve(bytes);
+  };
+  expectContractError(
+    () => nav.next({ segment: 1, offset: 0 }, budget),
+    "receipt-inconclusive",
+  );
+});
+
+it("HistoryFiles.recoveryAfterTail converts corrupt UTF-8 and malformed JSON in bridge segments to corrupt-selected", async () => {
+  const f = historyFixture();
+  const row: JournalRow = {
+    kind: "record",
+    id: randomUUID(),
+    seq: "1",
+    value: { kind: "owner-epoch", epoch: f.link.epoch },
+  };
+  const committed = await f.files.append(f.lease, f.files.inspect(), [row]);
+  const committedOffset = committed.bytes;
+  const seg1 = f.files.segmentPath(1);
+  const seg2 = f.files.segmentPath(2);
+  writeFileSync(
+    seg1,
+    Buffer.concat([readFileSync(seg1), Buffer.from('{"torn":')]),
+  );
+  const validFirstLine = Buffer.from(encodeJournalText(row));
+
+  for (const payload of [
+    Buffer.from([0xff, 0xfe, 0x0a, 0x7b, 0x7d, 0x0a]),
+    Buffer.from("{not-json\n{}\n"),
+    Buffer.concat([validFirstLine, Buffer.from([0xff, 0xfe, 0x0a])]),
+    Buffer.concat([validFirstLine, Buffer.from("{not-json\n")]),
+  ]) {
+    writeFileSync(seg2, payload);
+    expectContractError(
+      () =>
+        f.files.recoveryAfterTail(1, committedOffset, new HistoryReadBudget()),
+      "corrupt-selected",
+    );
+    const nav = new HistoryNavigation(f.files);
+    expectContractError(
+      () =>
+        nav.next(
+          { segment: 1, offset: committedOffset },
+          new HistoryReadBudget(),
+        ),
+      "corrupt-selected",
+    );
+  }
 });
