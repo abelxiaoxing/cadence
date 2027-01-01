@@ -12,8 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
+import { selectConfig } from "../scripts/test-file.mjs";
 
-function run(file, source, broken = false, batch) {
+function run(file, source, broken = false, batch, cliArg) {
   const cwd = mkdtempSync(join(tmpdir(), "single-file-"));
   const temp = join(cwd, "temp");
   mkdirSync(temp);
@@ -34,6 +35,8 @@ function run(file, source, broken = false, batch) {
   put(`test/deeper/${file}`, `throw Error("unrelated suite ran")`);
   const report = join(temp, "run.json");
   for (const [path, text] of Object.entries(batch ?? {})) put(path, text);
+  const targetArg =
+    typeof cliArg === "function" ? cliArg(cwd) : (cliArg ?? file);
   const result = spawnSync(
     process.execPath,
     batch
@@ -45,7 +48,7 @@ function run(file, source, broken = false, batch) {
           file,
           ...Object.keys(batch),
         ]
-      : [resolve("scripts/test-file.mjs"), file],
+      : [resolve("scripts/test-file.mjs"), targetArg],
     {
       cwd,
       env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp },
@@ -150,3 +153,97 @@ it.each([
   expect(code, output).toBe(1);
   expect(output).toContain(message);
 });
+
+it("selects the Vitest config from the normalized cwd-relative path", () => {
+  const cwd = process.cwd();
+  expect(selectConfig("", cwd)).toBe("vitest.config.ts");
+  expect(selectConfig("test/web/card.test.tsx", cwd)).toBe(
+    "web/vitest.config.ts",
+  );
+  expect(selectConfig(join(cwd, "test", "web", "card.test.tsx"), cwd)).toBe(
+    "web/vitest.config.ts",
+  );
+  expect(selectConfig("test/../test/web/card.test.tsx", cwd)).toBe(
+    "web/vitest.config.ts",
+  );
+  expect(selectConfig("test/web/./card.test.tsx", cwd)).toBe(
+    "web/vitest.config.ts",
+  );
+  expect(selectConfig("test/web/../a.test.ts", cwd)).toBe("vitest.config.ts");
+  expect(selectConfig("test/web-other/card.test.ts", cwd)).toBe(
+    "vitest.config.ts",
+  );
+  expect(selectConfig("../other/test/web/card.test.tsx", cwd)).toBe(
+    "vitest.config.ts",
+  );
+  if (process.platform === "win32") {
+    expect(selectConfig("test\\web\\card.test.tsx", cwd)).toBe(
+      "web/vitest.config.ts",
+    );
+    expect(selectConfig(".\\test\\web\\card.test.tsx", cwd)).toBe(
+      "web/vitest.config.ts",
+    );
+    const flippedDrive = join(cwd, "test", "web", "card.test.tsx").replace(
+      /^([A-Za-z]):/u,
+      (_, drive) =>
+        `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}:`,
+    );
+    expect(selectConfig(flippedDrive, cwd)).toBe("web/vitest.config.ts");
+  }
+});
+
+const pathNormalizationCases = [
+  [
+    "absolute web path",
+    "test/web/card.test.tsx",
+    (cwd) => join(cwd, "test/web/card.test.tsx"),
+  ],
+  [
+    "non-normalized web path",
+    "test/web/card.test.tsx",
+    "test/../test/web/card.test.tsx",
+  ],
+  [
+    "dot-segment web path",
+    "test/web/card.test.tsx",
+    "test/web/./card.test.tsx",
+  ],
+  [
+    "non-normalized root path via test/web/..",
+    "test/a.test.ts",
+    "test/web/../a.test.ts",
+  ],
+  ...(process.platform === "win32"
+    ? [
+        [
+          "Windows backslash web path",
+          "test/web/card.test.tsx",
+          "test\\web\\card.test.tsx",
+        ],
+        [
+          "Windows drive-case-flipped absolute web path",
+          "test/web/card.test.tsx",
+          (cwd) =>
+            join(cwd, "test", "web", "card.test.tsx").replace(
+              /^([A-Za-z]):/u,
+              (_, drive) =>
+                `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}:`,
+            ),
+        ],
+      ]
+    : []),
+];
+
+it.each(pathNormalizationCases)(
+  "runs exact module for %s",
+  (_label, file, cliArg) => {
+    const { code, output } = run(
+      file,
+      `test('target', () => expect(1).toBe(1))`,
+      false,
+      undefined,
+      cliArg,
+    );
+    expect(code, output).toBe(0);
+  },
+);
