@@ -3,8 +3,9 @@
  *
  * Uses strictly asynchronous I/O, FD-pinned streaming, abortable per-lane
  * concurrency gates, and end-to-end cancellation propagation. */
+import { randomUUID } from "node:crypto";
 import { constants, type WriteStream } from "node:fs";
-import { type FileHandle, open, unlink } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,7 +20,9 @@ import {
   type OpenedRawFile,
   openRawFile,
   prepareUploadTarget,
+  publishUploadFile,
   readUserFile,
+  removeTempUploadFile,
   renameUserEntry,
   searchUserFiles,
   type UserFileAccessPolicy,
@@ -398,6 +401,7 @@ async function streamUploadFile(
   guard: UploadRequestGuard,
   resetIdle?: () => void,
   signal?: AbortSignal,
+  assertCurrent?: () => void,
 ): Promise<number> {
   assertUploadContentLength(req);
   if (signal?.aborted) {
@@ -405,18 +409,15 @@ async function streamUploadFile(
   }
   guard.check();
 
+  const tempAbs = join(dirname(destAbs), `.cadence-upload-${randomUUID()}.tmp`);
   let handle: FileHandle;
   try {
     handle = await open(
-      destAbs,
+      tempAbs,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o666,
     );
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") {
-      throw new UserFileError("exists", "File already exists", 409);
-    }
     throw new UserFileError(
       "io",
       (err as Error).message || "Upload open failed",
@@ -431,7 +432,7 @@ async function streamUploadFile(
     guard.check();
   } catch (err) {
     await handle.close().catch(() => {});
-    await unlink(destAbs).catch(() => {});
+    await removeTempUploadFile(tempAbs);
     throw err;
   }
 
@@ -440,7 +441,7 @@ async function streamUploadFile(
     writer = handle.createWriteStream({ autoClose: true });
   } catch (err) {
     await handle.close().catch(() => {});
-    await unlink(destAbs).catch(() => {});
+    await removeTempUploadFile(tempAbs);
     throw new UserFileError(
       "io",
       (err as Error).message || "Upload stream failed",
@@ -456,9 +457,23 @@ async function streamUploadFile(
     let failed = false;
 
     const cleanupPartial = (err: unknown) => {
-      void unlink(destAbs)
-        .catch(() => {})
-        .finally(() => rejectUpload(err));
+      void removeTempUploadFile(tempAbs).finally(() => rejectUpload(err));
+    };
+
+    const publish = () => {
+      if (signal?.aborted) {
+        cleanupPartial(new UserFileError("aborted", "Upload aborted", 499));
+        return;
+      }
+      try {
+        assertCurrent?.();
+      } catch (err) {
+        cleanupPartial(err);
+        return;
+      }
+      void publishUploadFile(tempAbs, destAbs, signal)
+        .then(() => resolveUpload(total))
+        .catch((err) => cleanupPartial(err));
     };
 
     const done = (err?: unknown) => {
@@ -475,9 +490,9 @@ async function streamUploadFile(
           writer.destroy();
         }
       } else if (writer.closed) {
-        resolveUpload(total);
+        publish();
       } else {
-        writer.once("close", () => resolveUpload(total));
+        writer.once("close", publish);
       }
     };
 
@@ -729,6 +744,7 @@ export async function handleUserFilesHttp(
             guard,
             ctx.resetIdle,
             requestSignal,
+            ctx.assertCurrent,
           );
           return {
             path: target.wirePath,

@@ -2,20 +2,24 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { CheckFold } from "../src/history/checks.ts";
 import { HistoryReadBudget } from "../src/history/files.ts";
 import {
   entityPreparation,
   listPreparation,
 } from "../src/history/list-progress.ts";
+import type { LocatedBatch } from "../src/history/navigation.ts";
 import { HistoryReadProof } from "../src/history/read-proof.ts";
-import { COMPLETE } from "../src/history/types.ts";
+import { COMPLETE, type JournalRow } from "../src/history/types.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import {
+  type CheckSelection,
   decodeEntityReadRequest,
   decodeEntityReadResult,
   decodeHistoryReadResult,
   type EntityReadRequest,
   type ListRequest,
+  type OwnerFact,
 } from "../src/service-contract.ts";
 import { HttpServiceTransport } from "../src/service-http-client.ts";
 import { wireRequest } from "../src/service-wire.ts";
@@ -383,4 +387,114 @@ it("finite check lists retain native facts while current obligations stay stale/
   ]);
   expect(await p.checkObligations(f.link.taskId)).toEqual(expected);
   expect(storedTree(f.files.directory)).toEqual(before);
+});
+
+it("CheckFold rejects duplicate open check-start and mismatched check-settled before observations", () => {
+  const taskId = randomUUID();
+  const checkId = randomUUID();
+  const cwdId = randomUUID();
+  const selection1: CheckSelection = {
+    kind: "configured",
+    name: "Unit",
+    command: "true",
+    timeoutMs: 1000,
+  };
+  const selection2: CheckSelection = {
+    kind: "configured",
+    name: "Other",
+    command: "false",
+    timeoutMs: 1000,
+  };
+  const beforeA = {
+    identity: "a".repeat(64),
+    complete: true,
+    checkoutGeneration: 0,
+  };
+  const beforeB = {
+    identity: "b".repeat(64),
+    complete: true,
+    checkoutGeneration: 1,
+  };
+  const makeBatch = (fact: OwnerFact, epoch = randomUUID()): LocatedBatch => {
+    const row: JournalRow = {
+      kind: "record",
+      seq: "1",
+      id: randomUUID(),
+      value: {
+        kind: "owner",
+        link: {
+          epoch,
+          operationId: randomUUID(),
+          taskId,
+          runId: randomUUID(),
+        },
+        observedMs: 0,
+        events: [
+          {
+            kind: "owner",
+            id: randomUUID(),
+            value: { kind: "fact", fact },
+          },
+        ],
+      },
+    };
+    return {
+      pointer: { segment: 1, offset: 0, bytes: 1, seq: "1" },
+      rows: [row],
+      previous: "0",
+      next: { segment: 1, offset: 1 },
+    };
+  };
+  const makeStart = (
+    selection: CheckSelection,
+    before: typeof beforeA,
+  ): Extract<OwnerFact, { kind: "check-start" }> => ({
+    kind: "check-start",
+    checkId,
+    selection,
+    cwdId,
+    cwdLabel: "fixture",
+    checkEnvGeneration: 1,
+    before,
+  });
+  const makeSettled = (
+    before: typeof beforeA,
+  ): Extract<OwnerFact, { kind: "check-settled" }> => ({
+    kind: "check-settled",
+    checkId,
+    before,
+    after: before,
+    output: null,
+    coverage: COMPLETE,
+    status: "passed",
+    native: {
+      outcome: "completed",
+      closure: "direct-child-closed",
+      exitCode: 0,
+      signal: null,
+      durationMs: 1,
+      stdin: "not-required",
+    },
+  });
+
+  // Duplicate open check-start for the same checkId must throw.
+  const duplicateFold = new CheckFold();
+  duplicateFold.apply(makeBatch(makeStart(selection1, beforeA)), taskId);
+  expect(() =>
+    duplicateFold.apply(makeBatch(makeStart(selection2, beforeA)), taskId),
+  ).toThrowError("corrupt-selected");
+
+  // check-settled whose `before` does not match its open check-start must throw.
+  const mismatchFold = new CheckFold();
+  mismatchFold.apply(makeBatch(makeStart(selection1, beforeA)), taskId);
+  expect(() =>
+    mismatchFold.apply(makeBatch(makeSettled(beforeB)), taskId),
+  ).toThrowError("corrupt-selected");
+
+  // Matching `before` settles cleanly and closes the open checkId.
+  const validFold = new CheckFold();
+  validFold.apply(makeBatch(makeStart(selection1, beforeA)), taskId);
+  validFold.apply(makeBatch(makeSettled(beforeA)), taskId);
+  expect(validFold.state().starts).toEqual([]);
+  expect(validFold.state().settled).toHaveLength(1);
 });

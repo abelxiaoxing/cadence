@@ -645,7 +645,8 @@ export class Workflows {
           );
       } catch {
         this.o.owner.quarantine();
-        live.run.status = "unknown";
+        outcome = "unknown";
+        live.run.status = outcome;
       }
       if (this.o.owner.state === "idle") live.barrier?.release();
       if (this.o.owner.state === "idle" || this.o.owner.state === "stopping")

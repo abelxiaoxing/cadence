@@ -65,7 +65,13 @@ export async function requestJson({
       continue;
     }
     if (!response.ok) {
-      clearTimeout(timeout);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The error body is being discarded; cancellation failures are non-fatal.
+      } finally {
+        clearTimeout(timeout);
+      }
       if (
         !RETRYABLE_STATUS.has(response.status) ||
         attempt + 1 >= MAX_ATTEMPTS

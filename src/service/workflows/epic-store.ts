@@ -773,6 +773,24 @@ export function mutateEpic(
  * v2 `epic.json`; steady-state v2 updates MUST go through `mutateEpic`). */
 export function saveEpicLedger(
   store: WorkflowStore,
+  ledger: EpicLedgerV2,
+  live?: Live,
+  options?: { saveState?: boolean; contract?: GoalContract },
+): EpicLedgerV2;
+export function saveEpicLedger(
+  store: WorkflowStore,
+  ledger: EpicLedgerV1,
+  live?: Live,
+  options?: { saveState?: boolean; contract?: GoalContract },
+): EpicLedgerV1;
+export function saveEpicLedger(
+  store: WorkflowStore,
+  ledger: EpicLedger,
+  live?: Live,
+  options?: { saveState?: boolean; contract?: GoalContract },
+): EpicLedger;
+export function saveEpicLedger(
+  store: WorkflowStore,
   ledger: EpicLedger,
   live?: Live,
   options: { saveState?: boolean; contract?: GoalContract } = {},
@@ -946,6 +964,14 @@ export function validateRollbackTarget(
     throw new WorkflowRefusal(
       "unavailable",
       `No rolling-wave epic ledger exists for run ${id}.`,
+    );
+  }
+  // Never resurrect a canceled or failed Epic; active, paused, legacy blocked,
+  // and settled completed ledgers remain eligible for rollback/reopen.
+  if (ledger.status === "canceled" || ledger.status === "failed") {
+    throw new WorkflowRefusal(
+      "conflict",
+      `Run ${id} is terminal (${ledger.status}); rollback is not permitted.`,
     );
   }
   if (

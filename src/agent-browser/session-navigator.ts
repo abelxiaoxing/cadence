@@ -213,11 +213,19 @@ export class SessionNavigator implements Component {
 
     const mainCost = visibleWidth(main) + 1;
     const pill = (entry: NavigationEntry, active: boolean) => {
-      const name = truncateToWidth(
-        entry.card?.name ?? entry.heading.name,
-        18,
-        "…",
-      );
+      // truncateToWidth can return a result wider than its budget when a
+      // grapheme (e.g. a ZWJ emoji sequence with a trailing combining mark)
+      // straddles the cut, so shrink the budget until the result fits.
+      const fitWidth = (text: string, maxWidth: number, ellipsis: string) => {
+        let budget = Math.max(0, maxWidth);
+        let result = truncateToWidth(text, budget, ellipsis);
+        while (budget > 0 && visibleWidth(result) > maxWidth) {
+          budget--;
+          result = truncateToWidth(text, budget, ellipsis);
+        }
+        return visibleWidth(result) <= maxWidth ? result : "";
+      };
+      const name = fitWidth(entry.card?.name ?? entry.heading.name, 18, "…");
       const meta = entry.card?.elapsed
         ? ` ${entry.card.elapsed}${entry.card.toolCount !== undefined ? `/${entry.card.toolCount}⚙` : ""}`
         : "";
@@ -229,8 +237,8 @@ export class SessionNavigator implements Component {
       if (visibleWidth(marker + name) + mainCost <= width) return marker + name;
       if (visibleWidth(full) <= width) return full;
       const room = width - visibleWidth(marker);
-      if (room >= 3) return marker + truncateToWidth(name, room, "…");
-      const short = truncateToWidth(name, width, width < 3 ? "" : "…");
+      if (room >= 3) return marker + fitWidth(name, room, "…");
+      const short = fitWidth(name, width, width < 3 ? "" : "…");
       return visibleWidth(short) ? short : "…";
     };
 

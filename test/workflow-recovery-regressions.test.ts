@@ -721,3 +721,52 @@ it.each(["removed", "pending", "retained"] as const)(
       );
   },
 );
+
+it("final saveSettlement failure synchronizes local outcome to unknown before backup expiry and onSettled", async () => {
+  const { workflows, store, o, live } = fixture();
+  (live.proposal!.plan as { delivery: string }).delivery = "local-merge";
+  Object.assign(live, {
+    delivery: { finish: () => {} },
+    execution: { version: { conversation: { id: "conv-final-settle" } } },
+  });
+  o.owner.lease = { assert() {} };
+  o.owner.quarantine = () => {
+    o.owner.state = "quarantined";
+  };
+  o.coordination.stateHome = dirname(store.cwd);
+  workflows.implement = async () => {};
+
+  const persistedStatuses: string[] = [];
+  let saveSettlementCalls = 0;
+  store.saveSettlement = vi.fn((settled: Live) => {
+    saveSettlementCalls++;
+    if (saveSettlementCalls === 1) {
+      persistedStatuses.push(settled.run.status);
+      return;
+    }
+    throw new Error("final settlement CAS failure");
+  });
+  const settleBackup = vi.fn();
+  store.settleBackup = settleBackup;
+  store.releaseDeliveryLane = vi.fn();
+  const onSettled = vi.fn();
+  workflows.queries.onSettled = onSettled;
+
+  const result = await workflows.execute(live, { action: "execute" } as never);
+
+  expect(saveSettlementCalls).toBe(2);
+  expect(persistedStatuses).toEqual(["running"]);
+  expect(result.status).toBe("uncertain");
+  expect(live.run.status).toBe("unknown");
+  expect(settleBackup).not.toHaveBeenCalled();
+  expect(onSettled).toHaveBeenCalledWith(
+    expect.objectContaining({
+      runId: live.run.id,
+      conversationId: "conv-final-settle",
+      status: "unknown",
+    }),
+  );
+  expect(onSettled).not.toHaveBeenCalledWith(
+    expect.objectContaining({ status: "completed" }),
+  );
+});

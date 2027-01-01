@@ -24,6 +24,7 @@ interface CheckStart {
   epoch: string;
   cwdId: string;
   checkEnvGeneration: number;
+  before: { identity: string; complete: boolean; checkoutGeneration: number };
 }
 interface CheckSettled extends CheckStart {
   checkId: string;
@@ -51,16 +52,21 @@ export class CheckFold {
       for (const e of v.events) {
         if (e.kind !== "owner" || e.value.kind !== "fact") continue;
         const f = e.value.fact;
-        if (f.kind === "check-start")
+        if (f.kind === "check-start") {
+          if (this.starts.has(f.checkId))
+            throw new ContractError("corrupt-selected");
           this.starts.set(f.checkId, {
             selection: f.selection,
             epoch: v.link.epoch,
             cwdId: f.cwdId,
             checkEnvGeneration: f.checkEnvGeneration,
+            before: { ...f.before },
           });
+        }
         if (f.kind === "check-settled") {
           const s = this.starts.get(f.checkId);
-          if (!s) throw new ContractError("corrupt-selected");
+          if (!s || canonicalJson(f.before) !== canonicalJson(s.before))
+            throw new ContractError("corrupt-selected");
           // Latest wins; Map keeps each selection's first-settled position.
           this.settled.set(canonicalJson(s.selection), {
             ...s,

@@ -1991,6 +1991,60 @@ export async function prepareUploadTarget(
   }
 }
 
+/** Best-effort removal of a temporary upload file with Windows transient-lock retries. */
+export async function removeTempUploadFile(tempAbs: string): Promise<void> {
+  await retryWindowsAsync(() => unlink(tempAbs)).catch(() => {});
+}
+
+/** Publish a completed upload temp file to its final destination atomically
+ * and exclusively (409 on EEXIST), with Windows transient-lock retries and a
+ * safe `COPYFILE_EXCL` fallback on filesystems that do not support hard links. */
+export async function publishUploadFile(
+  tempAbs: string,
+  destAbs: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
+  let published = false;
+  try {
+    try {
+      await retryWindowsAsync(() => link(tempAbs, destAbs), signal);
+      published = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") {
+        throw new UserFileError("exists", "File already exists", 409);
+      }
+      if (
+        code !== "EPERM" &&
+        code !== "ENOTSUP" &&
+        code !== "ENOSYS" &&
+        code !== "EMLINK"
+      ) {
+        throw err;
+      }
+      // Fallback for filesystems without hard-link support (e.g. FAT32/exFAT/SMB).
+      throwIfAborted(signal);
+      await retryWindowsAsync(
+        () => copyFile(tempAbs, destAbs, constants.COPYFILE_EXCL),
+        signal,
+      );
+      published = true;
+    }
+  } catch (error) {
+    if (error instanceof UserFileError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      throw new UserFileError("exists", "File already exists", 409);
+    }
+    throw mapErrno(error, "Upload publish failed");
+  } finally {
+    if (published) {
+      await removeTempUploadFile(tempAbs);
+    }
+  }
+}
+
 /** Opens the target file once and derives `size` from `fstat` on that exact
  * descriptor, eliminating TOCTOU size/type mismatches before HTTP streaming. */
 export async function openRawFile(

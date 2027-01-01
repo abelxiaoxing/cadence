@@ -17,7 +17,10 @@ import { loadThemeFromPath } from "../node_modules/@earendil-works/pi-coding-age
 import { validateThemeJson } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme-schema.js";
 import { labeledRule } from "../src/agent-browser/labeled-rule.ts";
 import { SessionNavigator } from "../src/agent-browser/session-navigator.ts";
-import { cadenceBrowserSource } from "../src/agent-browser/source.ts";
+import {
+  type BrowserSource,
+  cadenceBrowserSource,
+} from "../src/agent-browser/source.ts";
 import {
   FEED_TIMING,
   registerCadenceAgentFeed,
@@ -446,6 +449,59 @@ describe("cadence-mode SessionNavigator", () => {
     nav.handleInput("\x1b");
     expect(done).toHaveBeenCalledTimes(2);
     nav.dispose();
+  });
+
+  it("keeps the active tab bar within width when a ZWJ/combining label straddles truncation", () => {
+    const label =
+      "\u{1F3F3}\uFE0F\u200D\u{1F308}\u001b[0m\u0301longagentnameextra";
+    const transcriptSource = {
+      getMessages: () => [],
+      inFlight: () => undefined,
+      subscribe: () => () => {},
+      streaming: () => undefined,
+      notice: () => undefined,
+      getToolDefinition: () => undefined,
+      sessionModel: () => ({ model: undefined, thinkingLevel: undefined }),
+    };
+    const source: BrowserSource = {
+      entries: () => [
+        {
+          id: "a",
+          label,
+          heading: { name: label, modeLabel: undefined, description: "" },
+          card: { name: label, status: "running", elapsed: "11s" },
+          source: transcriptSource,
+        },
+      ],
+      subscribe: () => () => {},
+      view: () => {},
+    };
+    const tui = {
+      terminal: { rows: 24, columns: 100 },
+      requestRender: vi.fn(),
+    } as unknown as TUI;
+    const nav = new SessionNavigator(
+      tui,
+      mockCadenceTheme as never,
+      new KeybindingsManager(TUI_KEYBINDINGS),
+      source,
+      "/work",
+      new Map(),
+      vi.fn(),
+    );
+    try {
+      for (const width of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+        const lines = nav.render(width);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const line of lines) {
+          expect(visibleWidth(line), `width=${width}`).toBeLessThanOrEqual(
+            width,
+          );
+        }
+      }
+    } finally {
+      nav.dispose();
+    }
   });
 });
 

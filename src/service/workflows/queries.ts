@@ -2202,6 +2202,20 @@ export class WorkflowQueries {
       parseWireJson(stateSnap.bytes.toString("utf8"), RECORD_BYTES),
     );
     if (savedRun.id !== runId) throw new ContractError("corrupt-selected");
+    // Terminal canceled/failed or uncertain unknown runs and epics must never
+    // be resurrected or have their status overwritten by a rollback.
+    if (
+      savedRun.status === "canceled" ||
+      savedRun.status === "failed" ||
+      savedRun.status === "unknown" ||
+      existingLedger?.status === "canceled" ||
+      existingLedger?.status === "failed"
+    ) {
+      throw new WorkflowRefusal(
+        "conflict",
+        `Run ${runId} is terminal or uncertain (run: ${savedRun.status}, epic: ${existingLedger?.status ?? "missing"}); rollback-wave is not allowed.`,
+      );
+    }
     // Enforce conversation main-line mutex BEFORE touching Git (T31).
     const rollbackConvId = savedRun.execution?.version.conversation?.id;
     this.assertDeliveryLaneAvailable(rollbackConvId, runId);

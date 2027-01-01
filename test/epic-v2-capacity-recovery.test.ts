@@ -59,6 +59,7 @@ import {
 } from "../src/service/workflow-delivery.ts";
 import {
   deliveryTarget,
+  WorkflowRefusal,
   workflowObservation,
 } from "../src/service/workflow-git.ts";
 import { wipBackupRef } from "../src/service/workflow-landing.ts";
@@ -76,6 +77,7 @@ import {
   rollbackWave,
   saveEpicLedger,
   saveWaveDetail,
+  validateRollbackTarget,
   waveDetailPath,
   writeSealedCandidate,
 } from "../src/service/workflows/epic-store.ts";
@@ -1503,6 +1505,138 @@ describe("Phase 1 cadence-epic/2 foundation & regression guards", () => {
       expect(readEpicLedger(f.workflows.store, runId)?.schema).toBe(
         EPIC_SCHEMA_V2,
       );
+    } finally {
+      f.close();
+    }
+  });
+
+  it("refuses rollback-wave for canceled, failed, and unknown runs/epics across both shared preflight and command admission", async () => {
+    const f = createRepoFixture();
+    try {
+      const baseHead = f.git("rev-parse", "HEAD");
+      writeFileSync(join(f.root, "w1.txt"), "wave1\n");
+      f.git("add", "w1.txt");
+      f.git("commit", "-m", "wave 1 commit");
+      const wave1Head = f.git("rev-parse", "HEAD");
+
+      const seedRunAndLedger = async (
+        runStatus: "canceled" | "failed" | "unknown" | "paused" | "completed",
+        ledgerStatus: "canceled" | "failed" | "paused" | "completed",
+      ) => {
+        const runId = randomUUID();
+        const contract = buildGoalContract({
+          goal: `Terminal rollback guard (${runStatus}/${ledgerStatus})`,
+          spec: "## Milestones\n- [m1] First — first\n- [m2] Second — second",
+          delivery: "local-merge",
+          targetBranch: "refs/heads/main",
+          strict: true,
+          stripMilestones: true,
+        });
+        const ledger = createInitialEpicLedgerV2({
+          runId,
+          contract,
+          agreementDigest: "a".repeat(64),
+          targetBranch: "refs/heads/main",
+          baseCommit: baseHead,
+          orchestrationMode: "rolling-epic",
+          activeExecutionId: randomUUID(),
+        });
+        const ref0 = epicCheckpointRef(ledger.epicId, 0);
+        ledger.waves[0].status = "done";
+        ledger.waves[0].checkpointCommit = baseHead;
+        ledger.waves[0].checkpointRef = ref0;
+        if (ledgerStatus === "completed") {
+          await pinWaveCheckpoint(f.root, ledger.epicId, 0, baseHead);
+          const ref1 = await pinWaveCheckpoint(
+            f.root,
+            ledger.epicId,
+            1,
+            wave1Head,
+          );
+          ledger.waves[1].status = "done";
+          ledger.waves[1].checkpointCommit = wave1Head;
+          ledger.waves[1].checkpointRef = ref1;
+          ledger.currentWave = 2;
+        } else {
+          ledger.currentWave = 1;
+        }
+        ledger.status = ledgerStatus;
+        ledger.activeExecutionId = null;
+        // Overloaded saveEpicLedger preserves EpicLedgerV2 return type without cast.
+        const saved = saveEpicLedger(f.workflows.store, ledger);
+        f.workflows.store.write(f.workflows.store.path(runId, "state.json"), {
+          id: runId,
+          epoch: f.epoch,
+          goal: contract.goal,
+          status: runStatus,
+          phase: "finished",
+          steps: [],
+          notice: "",
+          mergedCommit: ledgerStatus === "completed" ? wave1Head : baseHead,
+          humanReviewed: false,
+        });
+        return { runId, saved, baseHead };
+      };
+
+      // Shared pre-flight refuses canceled & failed ledgers while admitting paused & completed.
+      const canceled = await seedRunAndLedger("canceled", "canceled");
+      expect(() =>
+        validateRollbackTarget(f.workflows.store, canceled.runId, 0, {
+          expectedControlRevision: canceled.saved.controlRevision,
+        }),
+      ).toThrow(WorkflowRefusal);
+      expect(() =>
+        f.workflows.command(randomUUID(), f.epoch, {
+          action: "rollback-wave",
+          runId: canceled.runId,
+          waveIndex: 0,
+          controlRevision: canceled.saved.controlRevision,
+        }),
+      ).toThrow(WorkflowRefusal);
+      expect(readEpicLedger(f.workflows.store, canceled.runId)?.status).toBe(
+        "canceled",
+      );
+
+      const failed = await seedRunAndLedger("failed", "failed");
+      expect(() =>
+        validateRollbackTarget(f.workflows.store, failed.runId, 0, {
+          expectedControlRevision: failed.saved.controlRevision,
+        }),
+      ).toThrow(WorkflowRefusal);
+      expect(() =>
+        f.workflows.command(randomUUID(), f.epoch, {
+          action: "rollback-wave",
+          runId: failed.runId,
+          waveIndex: 0,
+          controlRevision: failed.saved.controlRevision,
+        }),
+      ).toThrow(WorkflowRefusal);
+
+      // Split-brain state.json (canceled/unknown) with paused epic.json is also refused.
+      for (const stateStatus of ["canceled", "unknown"] as const) {
+        const split = await seedRunAndLedger(stateStatus, "paused");
+        expect(() =>
+          f.workflows.command(randomUUID(), f.epoch, {
+            action: "rollback-wave",
+            runId: split.runId,
+            waveIndex: 0,
+            controlRevision: split.saved.controlRevision,
+          }),
+        ).toThrow(WorkflowRefusal);
+      }
+
+      // Paused & completed ledgers remain eligible for rollback preflight.
+      for (const okStatus of ["paused", "completed"] as const) {
+        const eligible = await seedRunAndLedger(okStatus, okStatus);
+        const validation = validateRollbackTarget(
+          f.workflows.store,
+          eligible.runId,
+          0,
+          { expectedControlRevision: eligible.saved.controlRevision },
+        );
+        expect(validation.checkpointCommit).toBe(eligible.baseHead);
+        expect(validation.ledger.status).toBe(okStatus);
+      }
     } finally {
       f.close();
     }

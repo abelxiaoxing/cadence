@@ -1016,3 +1016,202 @@ it("searchUserFiles supports BFS + fuzzy Top-K without polluting substring mode"
     "src/components/workspace/ChatComposer.tsx",
   );
 });
+
+it("uploads atomically via temp file without exposing partial bytes, enforces 409 on races, supports non-hardlink fallback, and cleans temp files on abort/revocation", async () => {
+  const project = makeRoot("cadence-upload-atomic-");
+  const limiter = new UserFilesLimiter();
+  let rejectAuth = false;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    void handleUserFilesHttp(req, res, url, {
+      csrf: "csrf",
+      assertCurrent: () => {
+        if (rejectAuth) throw new ContractError("unauthenticated");
+      },
+      limiter,
+    }).catch((error) => {
+      if (error instanceof ContractError && !res.headersSent) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ kind: "error", error: { code: error.code } }));
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const listUploadTemps = (dir: string) =>
+    existsSync(dir)
+      ? readdirSync(dir).filter((n) => n.startsWith(".cadence-upload-"))
+      : [];
+
+  try {
+    // 1. In-flight upload is hidden from concurrent raw GET (which keeps JSON 404 contract).
+    const docsDir = join(project, "docs");
+    const dest = join(docsDir, "atomic.bin");
+    const uploadStatus = new Promise<number>((resolveStatus, rejectStatus) => {
+      const req = httpRequest(
+        `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=atomic.bin`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "4096",
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on("error", rejectStatus);
+      req.write(Buffer.alloc(64, 7));
+      void (async () => {
+        try {
+          const deadline = Date.now() + 1000;
+          while (
+            listUploadTemps(docsDir).length === 0 &&
+            Date.now() < deadline
+          ) {
+            await sleep(10);
+          }
+          expect(existsSync(dest)).toBe(false);
+          const rawRes = await fetch(
+            `${base}/workbench/v1/files/raw?cwd=${encodeURIComponent(project)}&path=${encodeURIComponent("docs/atomic.bin")}`,
+          );
+          expect(rawRes.status).toBe(404);
+          expect(await rawRes.json()).toMatchObject({
+            kind: "error",
+            error: { code: "not-found" },
+          });
+          req.write(Buffer.alloc(4096 - 64, 8));
+          req.end();
+        } catch (err) {
+          req.destroy();
+          rejectStatus(err);
+        }
+      })();
+    });
+    expect(await uploadStatus).toBe(200);
+    const stored = readFileSync(dest);
+    expect(stored.length).toBe(4096);
+    expect(stored.subarray(0, 64).every((b) => b === 7)).toBe(true);
+    expect(stored.subarray(64).every((b) => b === 8)).toBe(true);
+    expect(listUploadTemps(docsDir)).toEqual([]);
+
+    // 2. Concurrent uploads for the same name produce one 200 winner and one 409 loser with no temp leaks.
+    const startUpload = (fill: number) => {
+      let req!: ReturnType<typeof httpRequest>;
+      const status = new Promise<number>((resolveStatus, rejectStatus) => {
+        req = httpRequest(
+          `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=race.bin`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": "128",
+            },
+          },
+          (res) => {
+            res.resume();
+            res.on("end", () => resolveStatus(res.statusCode ?? 0));
+          },
+        );
+        req.on("error", rejectStatus);
+        req.write(Buffer.alloc(32, fill));
+      });
+      return { req, status };
+    };
+    const u1 = startUpload(1);
+    const u2 = startUpload(2);
+    const raceDeadline = Date.now() + 1000;
+    while (listUploadTemps(docsDir).length < 2 && Date.now() < raceDeadline) {
+      await sleep(10);
+    }
+    u1.req.write(Buffer.alloc(96, 1));
+    u1.req.end();
+    u2.req.write(Buffer.alloc(96, 2));
+    u2.req.end();
+    const statuses = (await Promise.all([u1.status, u2.status])).sort();
+    expect(statuses).toEqual([200, 409]);
+    const winnerBytes = readFileSync(join(docsDir, "race.bin"));
+    expect(winnerBytes.length).toBe(128);
+    expect(
+      winnerBytes.every((b) => b === 1) || winnerBytes.every((b) => b === 2),
+    ).toBe(true);
+    expect(listUploadTemps(docsDir)).toEqual([]);
+
+    // 3. Filesystem without hard-link support (ENOTSUP) falls back to exclusive copyFile and preserves 409.
+    vi.mocked(link).mockRejectedValueOnce(
+      Object.assign(new Error("hard links unsupported"), { code: "ENOTSUP" }),
+    );
+    const fallbackRes = await fetch(
+      `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=exfat.bin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: Buffer.from("exfat-payload"),
+      },
+    );
+    expect(fallbackRes.status).toBe(200);
+    expect(readFileSync(join(docsDir, "exfat.bin"), "utf8")).toBe(
+      "exfat-payload",
+    );
+    expect(listUploadTemps(docsDir)).toEqual([]);
+
+    vi.mocked(link).mockImplementationOnce(async (_src, target) => {
+      await realFs.writeFile(target, "external-winner", { flag: "wx" });
+      throw Object.assign(new Error("hard links unsupported"), {
+        code: "ENOTSUP",
+      });
+    });
+    const fallbackConflict = await fetch(
+      `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=exfat-race.bin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: Buffer.from("loser"),
+      },
+    );
+    expect(fallbackConflict.status).toBe(409);
+    expect(readFileSync(join(docsDir, "exfat-race.bin"), "utf8")).toBe(
+      "external-winner",
+    );
+    expect(listUploadTemps(docsDir)).toEqual([]);
+
+    // 4. Auth revocation mid-upload refuses publication and cleans up the temp file.
+    const revokedStatus = new Promise<number>((resolveStatus, rejectStatus) => {
+      const req = httpRequest(
+        `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=revoked.bin`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "128",
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolveStatus(res.statusCode ?? 0));
+        },
+      );
+      req.on("error", rejectStatus);
+      req.write(Buffer.alloc(32, 3));
+      void (async () => {
+        const deadline = Date.now() + 1000;
+        while (listUploadTemps(docsDir).length === 0 && Date.now() < deadline) {
+          await sleep(10);
+        }
+        rejectAuth = true;
+        req.write(Buffer.alloc(96, 3));
+        req.end();
+      })();
+    });
+    expect(await revokedStatus).toBe(401);
+    rejectAuth = false;
+    expect(existsSync(join(docsDir, "revoked.bin"))).toBe(false);
+    expect(listUploadTemps(docsDir)).toEqual([]);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
