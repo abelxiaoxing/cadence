@@ -7,7 +7,6 @@
 import {
   closeSync,
   constants,
-  type FSWatcher,
   fstatSync,
   openSync,
   readSync,
@@ -21,20 +20,42 @@ import type {
 export const CONTINUED_ELSEWHERE =
   "This session was continued in the Cadence WebUI. Run /resume and choose it again to see those messages; a message sent here first starts a new branch from where this terminal is.";
 
-export function registerSessionSharing(pi: ExtensionAPI): void {
+type SessionWatcher = {
+  close(): void;
+  on(event: "error", listener: () => void): unknown;
+};
+
+type WatchSessionFile = (
+  path: string,
+  options: { persistent: false },
+  listener: () => void,
+) => SessionWatcher;
+
+export function registerSessionSharing(
+  pi: ExtensionAPI,
+  watchFile: WatchSessionFile = watch,
+): void {
   let current: ExtensionContext | undefined;
-  let watcher: FSWatcher | undefined;
+  let watcher: SessionWatcher | undefined;
   let file: string | undefined;
   let offset = 0,
     foreign = 0,
     told = 0;
+  const closeWatcher = (target: SessionWatcher | undefined) => {
+    try {
+      target?.close();
+    } catch {
+      // Closing an already-closed or errored watcher must never fail Pi's event.
+    }
+  };
   const reset = () => {
-    watcher?.close();
+    const previous = watcher;
     watcher = undefined;
     file = undefined;
     offset = 0;
     foreign = 0;
     told = 0;
+    closeWatcher(previous);
   };
   const check = () => {
     try {
@@ -54,10 +75,13 @@ export function registerSessionSharing(pi: ExtensionAPI): void {
       reset();
       file = path;
       try {
-        watcher = watch(path, { persistent: false }, () => check());
-        watcher.on("error", () => {
-          watcher?.close();
-          watcher = undefined;
+        const active = watchFile(path, { persistent: false }, () => {
+          if (watcher === active) check();
+        });
+        watcher = active;
+        active.on("error", () => {
+          if (watcher === active) watcher = undefined;
+          closeWatcher(active);
         });
       } catch {
         // Pi writes a new session only after its first reply; checked again then.
