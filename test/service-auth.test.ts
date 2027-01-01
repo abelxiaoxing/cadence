@@ -21,7 +21,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { AccessMaterial } from "../src/service/auth.ts";
+import {
+  AccessMaterial,
+  HttpAuthentication,
+  type RequestBoundary,
+} from "../src/service/auth.ts";
 import { decodeHttpPolicy } from "../src/service/config.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
@@ -2434,4 +2438,64 @@ it("partial login bodies reserve the existing ingress slots and release them on 
     body: `password=${encodeURIComponent(f.token)}`,
   });
   expect(login.status).toBe(303);
+});
+
+it("passwordless server-config AccessMaterial allows direct loopback without cookie while refusing proxied HTTPS and token-rotate", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cadence-passwordless-access-"));
+  const serverConfig = join(dir, "server.env");
+  writeFileSync(serverConfig, "CADENCE_PORT=17423\n", { mode: 0o600 });
+  const { material } = accessFixture({ serverConfig, token: null });
+  expect(material.passwordRequired).toBe(false);
+  expect(material.redactionLiterals()).toEqual([]);
+  expect(material.matches("")).toBe(false);
+  expect(material.tokenLink("http://127.0.0.1:17423")).toBe(
+    "http://127.0.0.1:17423",
+  );
+  expect(() => material.rotate()).toThrow("unsupported-context");
+
+  const auth = new HttpAuthentication(
+    material,
+    randomUUID(),
+    randomUUID(),
+    "A".repeat(43),
+  );
+  const directBoundary: RequestBoundary = {
+    origin: "http://127.0.0.1:17423",
+    secure: false,
+    local: true,
+    headers: new Map([["host", "127.0.0.1:17423"]]),
+  };
+  expect(auth.authenticate(directBoundary, randomUUID(), false)).toMatchObject({
+    authority: "browser",
+  });
+  // POST still requires exact Origin and CSRF token even in passwordless mode.
+  expect(() => auth.authenticate(directBoundary, randomUUID(), true)).toThrow(
+    "forbidden",
+  );
+  const directPost: RequestBoundary = {
+    origin: "http://127.0.0.1:17423",
+    secure: false,
+    local: false,
+    headers: new Map([
+      ["host", "127.0.0.1:17423"],
+      ["origin", "http://127.0.0.1:17423"],
+      ["x-cadence-csrf", auth.csrf],
+    ]),
+  };
+  expect(auth.authenticate(directPost, randomUUID(), true)).toMatchObject({
+    authority: "browser",
+  });
+  // Proxied HTTPS requests MUST NEVER bypass authentication even if token is null.
+  const proxiedBoundary: RequestBoundary = {
+    origin: "https://cadence.example.net",
+    secure: true,
+    local: false,
+    headers: new Map([
+      ["host", "cadence.example.net"],
+      ["x-forwarded-proto", "https"],
+    ]),
+  };
+  expect(() => auth.authenticate(proxiedBoundary, randomUUID(), false)).toThrow(
+    "unauthenticated",
+  );
 });

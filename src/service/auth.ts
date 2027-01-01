@@ -50,7 +50,7 @@ export type TokenSource =
     }
   | {
       serverConfig: string;
-      token: string;
+      token: string | null;
       environment?: never;
       tokenFile?: never;
     }
@@ -153,7 +153,8 @@ function sourceConfig(source: TokenSource): AccessConfig {
   if (given.filter((v) => v !== undefined).length > 1)
     throw new ContractError("invalid");
   if (source.environment !== undefined) token(source.environment);
-  if (source.serverConfig !== undefined) token(source.token);
+  if (source.serverConfig !== undefined && source.token !== null)
+    token(source.token);
   const path = source.tokenFile ?? source.serverConfig;
   if (path !== undefined && (!isAbsolute(path) || path.includes("\0")))
     throw new ContractError("invalid");
@@ -213,7 +214,7 @@ export class AccessMaterial {
   private externalFile: FileSnapshot | undefined;
   private external: PrivateFiles | undefined;
   private record: AccessRecord;
-  private secret: string;
+  private secret: string | null;
   private fenced = false;
   private listeners = new Set<() => void>();
   readonly config: AccessConfig;
@@ -309,10 +310,10 @@ export class AccessMaterial {
     }
     // A server configuration is not bound for the run: editing it while the
     // owner runs must not fence access (and with it the orderly Stop).
-    else
-      this.secret = token(
-        this.record.token ?? source.environment ?? source.token,
-      );
+    // A `null` token from `.env` enables passwordless direct loopback access.
+    else if (source.serverConfig !== undefined)
+      this.secret = source.token === null ? null : token(source.token);
+    else this.secret = token(this.record.token ?? source.environment);
     this.configFile = configFile;
     this.accessFile = accessFile;
   }
@@ -322,9 +323,13 @@ export class AccessMaterial {
   get available(): boolean {
     return !this.fenced;
   }
+  get passwordRequired(): boolean {
+    return this.secret !== null;
+  }
   matches(candidate: string): boolean {
     return (
       !this.fenced &&
+      this.secret !== null &&
       utf8Bytes(candidate) <= TOKEN_BYTES &&
       sameSecret(candidate, this.secret)
     );
@@ -374,14 +379,16 @@ export class AccessMaterial {
   /** Owner-only redaction material. Never a client DTO or child environment. */
   redactionLiterals(): readonly string[] {
     this.assertCurrent();
-    return [this.secret];
+    return this.secret !== null ? [this.secret] : [];
   }
   /** Management-only explicit reveal. The HTTP API never returns this value. */
   tokenLink(origin: string): string {
     this.assert();
     const url = new URL(origin);
     if (url.origin !== origin) throw new ContractError("invalid");
-    return `${origin}/?token=${encodeURIComponent(this.secret)}`;
+    return this.secret !== null
+      ? `${origin}/?token=${encodeURIComponent(this.secret)}`
+      : origin;
   }
   private assertRotation(): void {
     this.assertOwner?.();
@@ -390,14 +397,17 @@ export class AccessMaterial {
   /** Durable replacement before generation revocation. Any uncertain effect fences
    * all access, invalidates grants/sockets, and preserves selected/temporary files. */
   rotate(): void {
-    if (this.config.source === "environment")
+    if (this.config.source === "environment" || this.secret === null)
       throw new ContractError("unsupported-context");
     // The server configuration is the user's file: one whose token no longer
     // matches the running one holds a pending edit, refused before any effect.
     let configured: ReturnType<typeof readServerConfig> | undefined;
     if (this.config.source === "config" && this.config.path) {
       configured = readServerConfig(this.config.path);
-      if (!sameSecret(configured.config.token, this.secret))
+      if (
+        configured.config.token === null ||
+        !sameSecret(configured.config.token, this.secret)
+      )
         throw new ContractError("conflict");
     }
     try {
@@ -646,7 +656,10 @@ export class HttpAuthentication {
     } else {
       if (h.has("authorization") || h.has("x-cadence-token"))
         throw new ContractError("forbidden");
+      // Direct loopback without a configured token skips the password cookie;
+      // proxied HTTPS requests and token-configured instances always require it.
       if (
+        (this.material.passwordRequired || boundary.secure) &&
         !cookieTokens(h.get("cookie"), this.cookieName).some((v) =>
           this.material.matches(v),
         )

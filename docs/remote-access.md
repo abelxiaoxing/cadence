@@ -23,7 +23,7 @@ Use a private0600 JSON file with actual absolute paths:
 }
 ```
 
-`tokenSource` is `generated`, `environment` (`CADENCE_WEB_TOKEN`), `file` (the whole `tokenFile` is the token) or `config` (`tokenFile` names an `.env` whose [`CADENCE_PORT` and `CADENCE_TOKEN`](service-management.md#port-and-token) apply; its port must equal `http.port`).
+`tokenSource` is `generated`, `environment` (`CADENCE_WEB_TOKEN`), `file` (the whole `tokenFile` is the token) or `config` (`tokenFile` names an `.env` whose [`CADENCE_PORT` and `CADENCE_TOKEN`](service-management.md#port-and-token) apply; its port must equal `http.port`, and a non-empty `CADENCE_TOKEN` is mandatory whenever `http.proxy` is configured).
 Explicitly start with `cadence-service start --workspace /absolute/project --config /absolute/private-config.json`.
 The host refuses arbitrary forwarding chains, alternate authorities and non-loopback binding.
 Native/management capability traffic remains direct loopback, separate from browser credentials.

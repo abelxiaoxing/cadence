@@ -292,3 +292,118 @@ it("gateway entry points use the script-free 401 password page and one-year cook
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ["omitted CADENCE_TOKEN", (port: number) => `CADENCE_PORT=${port}\n`],
+  [
+    "empty CADENCE_TOKEN=",
+    (port: number) => `CADENCE_PORT=${port}\nCADENCE_TOKEN=\n`,
+  ],
+])(
+  "direct loopback gateway with %s allows passwordless local access, keeps Origin/CSRF defenses, and refuses remote http.proxy",
+  async (_label, envContent) => {
+    const dir = mkdtempSync(join(tmpdir(), "gateway-passwordless-"));
+    const stateHome = join(dir, "state"),
+      agentDir = join(dir, "agent");
+    for (const path of [stateHome, agentDir]) mkdirSync(path, { mode: 0o700 });
+    const reserve = createServer();
+    reserve.listen(0, "127.0.0.1");
+    await once(reserve, "listening");
+    const gatewayAddress = reserve.address();
+    if (!gatewayAddress || typeof gatewayAddress === "string")
+      throw Error("fixture address");
+    const port = gatewayAddress.port;
+    await new Promise<void>((resolve) => reserve.close(() => resolve()));
+    const serverConfig = join(dir, "server.env");
+    writeFileSync(serverConfig, envContent(port), { mode: 0o600 });
+
+    // Configuring a remote HTTPS proxy without CADENCE_TOKEN MUST refuse!
+    await expect(
+      createGateway(
+        {
+          kind: "workbench",
+          serverConfig,
+          stateHome,
+          agentDir,
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port,
+            proxy: {
+              origin: "https://cadence.example.net",
+              trustedAddresses: ["127.0.0.1"],
+            },
+          },
+        },
+        new URL("../src/service-host.mjs", import.meta.url),
+        { contractHash: sourceBuild.contractHash },
+      ),
+    ).rejects.toMatchObject({ code: "invalid" });
+
+    let gateway: Awaited<ReturnType<typeof createGateway>> | undefined;
+    try {
+      gateway = await createGateway(
+        {
+          kind: "workbench",
+          serverConfig,
+          stateHome,
+          agentDir,
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port,
+            proxy: null,
+          },
+        },
+        new URL("../src/service-host.mjs", import.meta.url),
+        { contractHash: sourceBuild.contractHash },
+      );
+      const origin = gateway.endpoint;
+      // Direct loopback GET / -> 303 /app without any password/cookie!
+      const home = await request(origin, "/", {
+        headers: { accept: "text/html" },
+      });
+      expect(home.status).toBe(303);
+      expect(home.headers.location).toBe("/app");
+      // Direct loopback GET /app -> 200 without any cookie!
+      const app = await request(origin, "/app", {
+        headers: { accept: "text/html" },
+      });
+      expect(app.status).toBe(200);
+      // Direct loopback API GET -> 200 without cookie!
+      const workbench = await request(origin, "/workbench/v1");
+      expect(workbench.status).toBe(200);
+      const service = await request(origin, "/workbench/v1/service");
+      expect(service.status).toBe(200);
+      // Cross-site fetch metadata is STILL refused!
+      const crossSite = await request(origin, "/workbench/v1", {
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      expect(crossSite.status).toBe(403);
+      // POST without Origin or CSRF is STILL refused!
+      const crossOriginPost = await request(origin, "/workbench/v1/service", {
+        method: "POST",
+        headers: {
+          origin: "http://evil.example",
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+      expect(crossOriginPost.status).toBe(403);
+      const missingCsrfPost = await request(origin, "/workbench/v1/service", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(missingCsrfPost.status).toBe(403);
+    } finally {
+      if (gateway) {
+        gateway.stop();
+        await vi.waitFor(() =>
+          expect(gateway!.store.inspect().status).toBe("stopped"),
+        );
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

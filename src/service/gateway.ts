@@ -191,6 +191,9 @@ export async function createGateway(
   const configured = readServerConfig(input.serverConfig).config;
   if (configured.port !== input.policy.port)
     throw new ContractError("conflict");
+  // Remote HTTPS proxy exposure always requires an explicit non-empty token.
+  if (input.policy.proxy && configured.token === null)
+    throw new ContractError("invalid");
   // Reclaim what a dead predecessor left behind, before binding the port.
   const registryHeal = await new RegistryHealer(
     new ServiceCoordination(null, input.stateHome),
@@ -942,23 +945,27 @@ export async function createGateway(
       // The local capability authenticates only this server-side bootstrap. It
       // is NEVER used to forward browser traffic or returned to the browser.
       const secret = link.searchParams.get("token");
-      if (!secret) throw new ContractError("unavailable");
-      const cookie = await new Promise<string>((resolve, reject) => {
-        const req = request(
-          `${local.endpoint}/?token=${encodeURIComponent(secret)}`,
-          { agent: false },
-          (res) => {
-            const cookie = res.headers["set-cookie"];
-            res.resume();
-            if (res.statusCode !== 303 || cookie?.length !== 1)
-              reject(new ContractError("unavailable"));
-            else resolve(cookie[0].split(";")[0]);
-          },
-        );
-        req.setTimeout(2000, () => req.destroy(new Error()));
-        req.on("error", () => reject(new ContractError("unavailable")));
-        req.end();
-      });
+      let cookie = "";
+      if (secret) {
+        cookie = await new Promise<string>((resolve, reject) => {
+          const req = request(
+            `${local.endpoint}/?token=${encodeURIComponent(secret)}`,
+            { agent: false },
+            (res) => {
+              const header = res.headers["set-cookie"];
+              res.resume();
+              if (res.statusCode !== 303 || header?.length !== 1)
+                reject(new ContractError("unavailable"));
+              else resolve(header[0].split(";")[0]);
+            },
+          );
+          req.setTimeout(2000, () => req.destroy(new Error()));
+          req.on("error", () => reject(new ContractError("unavailable")));
+          req.end();
+        });
+      } else if (link.origin !== local.endpoint) {
+        throw new ContractError("unavailable");
+      }
       if (
         (await waitForRegistry(c, () => c.localAccess())).epoch !==
         project.epoch
@@ -1587,7 +1594,7 @@ export async function createGateway(
           return;
         }
         const headers: Record<string, string> = {
-          Cookie: b.cookie,
+          ...(b.cookie ? { Cookie: b.cookie } : {}),
           Origin: b.endpoint,
         };
         if (historyCsrf !== undefined) {
@@ -1617,8 +1624,9 @@ export async function createGateway(
                 auth.current(caller);
                 if (incoming.statusCode === 401) {
                   // The owner explicitly expired the cookie used for this request.
-                  const cookieName = b.cookie.split("=", 1)[0];
+                  const cookieName = b.cookie ? b.cookie.split("=", 1)[0] : "";
                   if (
+                    cookieName &&
                     incoming.headers["set-cookie"]?.some((line) => {
                       const [cookie, ...attributes] = line.split(/;\s*/);
                       return (
@@ -2195,7 +2203,10 @@ export async function createGateway(
         const upstream = new WebSocket(
           `${b.endpoint.replace("http:", "ws:")}${t.tail}`,
           {
-            headers: { Cookie: b.cookie, Origin: b.endpoint },
+            headers: {
+              ...(b.cookie ? { Cookie: b.cookie } : {}),
+              Origin: b.endpoint,
+            },
             agent: false,
             maxPayload: LIMITS.controlBytes,
             handshakeTimeout: 5000,

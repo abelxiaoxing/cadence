@@ -123,6 +123,8 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
           ),
         policy: { ...policy, port: server.port },
       });
+      if (input.policy.proxy && server.token === null)
+        throw new ContractError("invalid");
       const status = await serviceStatus(store);
       if (
         status &&

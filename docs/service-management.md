@@ -100,7 +100,7 @@ Linux server commands accept `--system` or `--user` after the action; root defau
 Linux also accepts `--name <name>` on every server command to select `cadence-<name>.service`, and `install` accepts `--port <1-65535>` for a missing port setting.
 Names must start with a letter or digit and contain only letters, digits, `_` and `-` (at most48characters).
 
-`install` also creates the research template `~/.pi/agent/cadence/.env` when it is missing, never overwriting it, whatever the service result, and adds its [port and token](#port-and-token) lines when they are missing.
+`install` also creates the research template `~/.pi/agent/cadence/.env` when it is missing, never overwriting it, whatever the service result, and adds `CADENCE_PORT` when missing (direct local loopback is passwordless by default; set `CADENCE_TOKEN` in `.env` whenever you want password protection, which is mandatory with a remote `http.proxy`).
 `install` without `--workspace` runs `workbench start --foreground --server-config <file>` (Linux, macOS), or without `--foreground` on Windows.
 The service process may use its package directory as a technical launch cwd; it is never an agent workspace and no project scan or model runtime is initialized there.
 An explicit `--workspace` retains single-project service compatibility and must name an existing suitable directory.
@@ -209,19 +209,21 @@ Opening the private link once leaves an HttpOnly `SameSite=Strict` cookie in tha
 
 ### Port and token
 
-The background service reads two lines of the research configuration `~/.pi/agent/cadence/.env`:
+The background service reads `~/.pi/agent/cadence/.env`:
 
 ```sh
 CADENCE_PORT=17423
-CADENCE_TOKEN=<any non-empty token up to 1024 bytes, no control or format characters>
+# Optional: set a non-empty token to require password/cookie login (mandatory when http.proxy is configured)
+# CADENCE_TOKEN=<any non-empty token up to 1024 bytes, no control or format characters>
 ```
 
 The file keeps the research skills' syntax (`KEY=value` lines, `#` comments, one optional pair of quotes), and each of these keys may appear only once.
 `install` and `restart` create the file from the research template when it is missing, as your own 0600 file.
-They append a missing `CADENCE_PORT` (17423) or `CADENCE_TOKEN` (random, 43 characters) under a comment, in the file's own line endings, and never change an existing line.
+They append a missing `CADENCE_PORT` (17423) under a comment, in the file's own line endings, and never change an existing line.
+Omitting `CADENCE_TOKEN` or leaving `CADENCE_TOKEN=` empty enables passwordless access on direct local loopback (`127.0.0.1` / `::1`) while keeping Host, Origin and CSRF validation intact; configuring a remote `http.proxy` always requires a non-empty `CADENCE_TOKEN`.
 It is your own file, made by hand, by older docs (`mkdir -p ~/.pi/agent/cadence`) or by a dotfiles manager, so it is read like Pi's sources: its mode bits are not checked (0644, or 0664 under umask 002, work), links in its path and the file itself are followed, and a rewrite goes to the real file, written 0600, leaving the links in place.
-When other users can read it, `install` and `restart` add a note naming `chmod 600`, without refusing.
-Only a file that cannot be the user's own configuration makes them change nothing: missing or a link to nothing, not a regular file, not owned by you or in a directory you do not own, hard-linked, over 64 KiB or not UTF-8, a line the research skills would also refuse, a duplicate key, a port outside 1-65535 or an empty token.
+When other users can read a file that sets `CADENCE_TOKEN`, `install` and `restart` add a note naming `chmod 600`, without refusing.
+Only a file that cannot be the user's own configuration makes them change nothing: missing or a link to nothing, not a regular file, not owned by you or in a directory you do not own, hard-linked, over 64 KiB or not UTF-8, a line the research skills would also refuse, a duplicate key, a port outside 1-65535 or a token over 1024 bytes or with control characters.
 Each refusal names its reason and line number, never a byte of the file.
 A project's `.pi/cadence/.env`, which the research skills prefer, is never read for the service.
 `start --server-config <.env>` makes these lines authoritative.

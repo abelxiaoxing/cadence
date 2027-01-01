@@ -564,7 +564,7 @@ export class GatewayStore {
   }
   acquire(
     endpoint: string,
-    token: string,
+    token: string | null,
     input: GatewayInput,
   ): { registration: GatewayRegistration; access: AccessMaterial } {
     return this.withControlLock(() => {

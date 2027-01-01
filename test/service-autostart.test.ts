@@ -4430,8 +4430,8 @@ describe("startup guidance", () => {
         "has CADENCE_PORT on line 1 that is not a whole number from 1 to 65535",
       ],
       [
-        "CADENCE_PORT=17423\nCADENCE_TOKEN=\n",
-        "has CADENCE_TOKEN on line 2 that is empty, over 1024 bytes or with control characters",
+        `CADENCE_PORT=17423\nCADENCE_TOKEN=${"a".repeat(1025)}\n`,
+        "has CADENCE_TOKEN on line 2 that is over 1024 bytes or has control characters",
       ],
       [
         `CADENCE_PORT=17423\n${token}\n\n${token}\n`,
@@ -4492,7 +4492,7 @@ describe("startup guidance", () => {
       chmodSync(handFile, 0o644);
       const appended = server(hand, ...missing(hand));
       expect(appended.stderr).toContain(
-        `Cadence added CADENCE_PORT=17423 and a random private CADENCE_TOKEN to ${handFile}\n`,
+        `Cadence added CADENCE_PORT=17423 to ${handFile}\n`,
       );
       expect(appended.stderr).not.toContain("changed nothing");
       expect(appended.stderr).not.toContain("Note:");
@@ -4811,7 +4811,10 @@ describe.skipIf(process.platform !== "linux")(
       f.s.unit = serviceUnit("api");
       const a = ensureServerConfig(f.home, { name: "api", port: 17424 });
       const b = ensureServerConfig(f.home, { name: "worker", port: 17425 });
-      expect(a.config.token).not.toBe(b.config.token);
+      expect(a.config.token).toBeNull();
+      expect(b.config.token).toBeNull();
+      expect(a.config.port).toBe(17424);
+      expect(b.config.port).toBe(17425);
       expect(a.path).not.toBe(b.path);
       expect(existsSync(serverConfigPath(f.home))).toBe(false);
       expect((await configureSystemService(f.s, "install")).status).toBe(

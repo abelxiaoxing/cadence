@@ -284,6 +284,8 @@ export async function createServiceHost(
       : undefined;
   if (configured && configured.port !== input.config.http.port)
     throw new ContractError("conflict");
+  if (input.config.http.proxy && configured && configured.token === null)
+    throw new ContractError("invalid");
   const source: TokenSource =
     input.environmentToken !== null
       ? { environment: input.environmentToken }

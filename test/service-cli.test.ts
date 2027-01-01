@@ -480,8 +480,11 @@ it("an unusable server configuration refuses before registering, naming only its
   const before = tree(f.state);
   const token = "CADENCE_TOKEN=fabricated-server-config-token-1111111111";
   for (const [bad, reason] of [
-    ["CADENCE_PORT=17423\n", "has no CADENCE_TOKEN line"],
     [`${token}\n`, "has no CADENCE_PORT line"],
+    [
+      `CADENCE_PORT=17423\nCADENCE_TOKEN=${"x".repeat(1025)}\n`,
+      "has CADENCE_TOKEN on line 2 that is over 1024 bytes or has control characters",
+    ],
     [
       `CADENCE_PORT=70000\n${token}\n`,
       "has CADENCE_PORT on line 1 that is not a whole number from 1 to 65535",

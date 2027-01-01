@@ -15,7 +15,6 @@
  * the file itself are followed, its mode bits are not a premise (0644, or
  * 0664 under umask 002), and only ownership is. A file Cadence rewrites is
  * written 0600. Every refusal names its reason, never a byte of the file. */
-import { randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -43,7 +42,7 @@ export const TOKEN_KEY = "CADENCE_TOKEN";
 export const CONFIG_BYTES = 64 * 1024;
 const HEADER = [
   "# Cadence WebUI for `cadence server install`: edit, then run `cadence server restart`.",
-  "# The token admits anyone who has it to your workspace; keep it private.",
+  "# Local loopback is passwordless by default; set CADENCE_TOKEN=<secret> to require a password (required with http.proxy).",
 ];
 /** The browser cookie holds the token itself, percent-encoded, within its
  * 4 KiB budget. */
@@ -57,7 +56,9 @@ export function accessToken(value: unknown): string {
 }
 export interface ServerConfig {
   port: number;
-  token: string;
+  /** Optional access token; `null` enables passwordless direct loopback access
+   * (refused whenever a remote `http.proxy` is configured). */
+  token: string | null;
 }
 export function serverConfigPath(home: string, name?: string): string {
   if (name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(name))
@@ -141,19 +142,18 @@ function settings(
 function decode(source: string): ServerConfig {
   const { port, token } = settings(source);
   if (!port) unusable(`has no ${PORT_KEY} line`);
-  if (!token) unusable(`has no ${TOKEN_KEY} line`);
-  const p = port as Setting,
-    t = token as Setting;
+  const p = port as Setting;
   const number = Number(p.value);
   if (!/^[1-9][0-9]{0,4}$/.test(p.value) || number > 65535)
     unusable(
       `has ${PORT_KEY} on line ${p.line} that is not a whole number from 1 to 65535`,
     );
+  if (!token || token.value === "") return { port: number, token: null };
   try {
-    return { port: number, token: accessToken(t.value) };
+    return { port: number, token: accessToken(token.value) };
   } catch {
     return unusable(
-      `has ${TOKEN_KEY} on line ${t.line} that is empty, over ${TOKEN_BYTES} bytes or with control characters`,
+      `has ${TOKEN_KEY} on line ${token.line} that is over ${TOKEN_BYTES} bytes or has control characters`,
     );
   }
 }
@@ -383,8 +383,6 @@ export function ensureServerConfig(
         `already selects another ${PORT_KEY}; edit that line explicitly, then restart`,
       );
     if (!found.port) lines.push(`${PORT_KEY}=${options.port ?? DEFAULT_PORT}`);
-    if (!found.token)
-      lines.push(`${TOKEN_KEY}=${randomBytes(32).toString("base64url")}`);
     if (lines.length) {
       // The file's own line ending, after a blank line.
       const { source } = file;
@@ -406,6 +404,8 @@ export function ensureServerConfig(
   });
   const file = readServerConfig(path);
   const exposed =
-    process.platform !== "win32" && (statSync(file.real).mode & 0o077) !== 0;
+    file.config.token !== null &&
+    process.platform !== "win32" &&
+    (statSync(file.real).mode & 0o077) !== 0;
   return { ...file, added, exposed };
 }

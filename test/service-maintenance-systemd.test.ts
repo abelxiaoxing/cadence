@@ -143,13 +143,13 @@ describe.skipIf(!enabled)("real systemd user manager", () => {
       expect(property(unit, "InvocationID")).toBe(first);
       expect(readFileSync(config)).toEqual(configBytes);
 
-      const entered = await fetch(`${endpoint}/?token=${token}`, {
-        redirect: "manual",
-      });
-      const headers = {
-        Cookie: entered.headers.get("set-cookie")?.split(";")[0] ?? "",
-        Origin: endpoint,
-      };
+      const headers: Record<string, string> = { Origin: endpoint };
+      if (token) {
+        const entered = await fetch(`${endpoint}/?token=${token}`, {
+          redirect: "manual",
+        });
+        headers.Cookie = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+      }
       const workbench = (await (
         await fetch(`${endpoint}/workbench/v1`, { headers })
       ).json()) as { epoch: string; csrf: string };

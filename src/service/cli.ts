@@ -165,7 +165,7 @@ export function observedServerResult<T extends AutostartResult>(
 }
 /** The specific reason, naming only the path, keys and line numbers. */
 function serverConfigHint(error: ServerConfigRefusal): string {
-  return `Cadence changed nothing: ${error.path} ${error.reason}.\nFix it and run the command again; the file holds the WebUI port and token as ${PORT_KEY}=<1-65535> and ${TOKEN_KEY}=<a non-empty token>, one line each.\n`;
+  return `Cadence changed nothing: ${error.path} ${error.reason}.\nFix it and run the command again; the file holds the WebUI port as ${PORT_KEY}=<1-65535> and optional ${TOKEN_KEY}=<token> (omit or leave empty for passwordless local loopback; required when http.proxy is configured).\n`;
 }
 /** One fixed hint per refused startup stage, naming only the selected sources. */
 export function startupGuidance(result: unknown, input: HostInput): string {
@@ -691,6 +691,8 @@ function serverStatusGuidance(
         return `Cadence started for ${result.workspace}, but the owner reports ${result.service}.\nInspect: ${cli} status --verbose --workspace ${workspace}\n${manage}\n${linger}`;
       if (!link)
         return `Cadence WebUI: ${result.endpoint} (workspace ${result.workspace}; starts ${when})\nEnter with your private link: ${cli} token-link --workspace ${workspace} --reveal\n${config}\n${manage}\n${linger}`;
+      if (!link.includes("?token="))
+        return `Cadence WebUI: ${link} (workspace ${result.workspace}; starts ${when}; passwordless local loopback)\n${config}\n${manage}\n${linger}`;
       return `Cadence WebUI: ${link}\nOpen this private link (workspace ${result.workspace}; starts ${when}); its token admits anyone who has it.\n${config}\n${manage}\n${linger}`;
     }
     case "waiting-for-pi-login":
