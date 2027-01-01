@@ -1,7 +1,15 @@
 /** Bind the visible draft to this render's branch, send and model controls. */
+import { useMemo } from "react";
+import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import { useWorkspaceGit } from "../../../client/use-workspace-git";
-import { useT } from "../../../i18n/locale";
+import { describeError, useT } from "../../../i18n/locale";
 import type { ChatComposerProps } from "../ChatComposer";
+import {
+  useWorkflowStop,
+  workflowLive,
+  workflowPaused,
+  workflowStartedAt,
+} from "../workflow/workflow-helpers";
 import { useChatDecisionViews } from "./ChatDecisionPanel";
 import {
   deriveComposerState,
@@ -34,6 +42,7 @@ export function useChatInteraction(
     prepareForSend,
     available = enabled,
     canInterrupt = enabled,
+    canCancelWorkflow,
     previewModels,
     fallbackModel = null,
     conversationCache,
@@ -387,6 +396,35 @@ export function useChatInteraction(
     designFailed: sendCtrl.designFailed,
     retryDesign: sendCtrl.retryDesign,
   });
+  const activeStoppableWorkflow = useMemo(() => {
+    let picked: WorkflowRun | null = null;
+    let pickedAt = -1;
+    for (const run of wf.flows.runs.values()) {
+      if (!workflowLive(run) || workflowPaused(run)) continue;
+      const at = workflowStartedAt(run) ?? 0;
+      if (!picked || at >= pickedAt) {
+        picked = run;
+        pickedAt = at;
+      }
+    }
+    return picked;
+  }, [wf.flows.runs]);
+  const workflowCancel = useWorkflowStop(
+    client,
+    activeStoppableWorkflow,
+    canCancelWorkflow,
+    () => {
+      workflow.refresh();
+      onChanged();
+    },
+  );
+  const hasDraft = shownDraft.trim() !== "" || shownImages.length > 0;
+  const workflowStopStatus = workflowCancel.busy
+    ? t("Stopping…")
+    : workflowCancel.error
+      ? describeError(t, workflowCancel.error)
+      : undefined;
+
   const composerProps: Omit<ChatComposerProps, "anchor" | "workspace"> = {
     reading:
       scrollState.away && !presence.centerEntry && canCompact
@@ -407,7 +445,7 @@ export function useChatInteraction(
     imageLockReason,
     onAddImages: editing.addImages,
     onRemoveImage: (file) => draftState.imageDraft.remove([file]),
-    status: composerState.composerStatus,
+    status: workflowStopStatus ?? composerState.composerStatus,
     announcement: routine ? waitingReason : undefined,
     cadence: {
       active: composerState.displayModeFacts.active,
@@ -448,6 +486,14 @@ export function useChatInteraction(
     canStop: !sendState.busy && sendCtrl.turnCurrent(),
     stopBlocked: waitingReason ?? t("Unavailable; refresh."),
     onStop: () => void sendCtrl.interrupt(),
+    workflowStop:
+      !running && activeStoppableWorkflow && !hasDraft
+        ? {
+            busy: workflowCancel.busy,
+            canStop: Boolean(canCancelWorkflow?.(activeStoppableWorkflow)),
+            onStop: () => void workflowCancel.stop(),
+          }
+        : undefined,
     canSend: composerState.canSendButton,
     onSend: () => void sendCtrl.send(),
     input: liveRun

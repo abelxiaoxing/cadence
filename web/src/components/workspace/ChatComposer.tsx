@@ -115,6 +115,13 @@ export interface ChatComposerProps {
   canStop: boolean;
   stopBlocked?: string;
   onStop(): void;
+  /** Active background workflow cancellation shown in place of Send when the
+   * draft is empty and no chat turn is streaming. Typing restores Send. */
+  workflowStop?: {
+    busy: boolean;
+    canStop: boolean;
+    onStop(): void;
+  };
   canSend: boolean;
   onSend(): void;
   /** While a reply runs: whether the text typed can be sent into it, and how.
@@ -171,6 +178,7 @@ export function ChatComposer({
   canStop,
   stopBlocked,
   onStop,
+  workflowStop,
   canSend,
   onSend,
   input,
@@ -738,6 +746,23 @@ export function ChatComposer({
               aria-description={!canStop ? stopBlocked : undefined}
               disabled={!canStop}
               onClick={onStop}
+            >
+              <FiSquare aria-hidden="true" />
+            </button>
+          ) : workflowStop ? (
+            <button
+              type="button"
+              className="danger composer-workflow-stop"
+              aria-label={t("Cancel workflow — request stop")}
+              title={
+                workflowStop.busy
+                  ? t("Stopping…")
+                  : (!workflowStop.canStop && stopBlocked) ||
+                    t("Cancel workflow — request stop")
+              }
+              aria-description={!workflowStop.canStop ? stopBlocked : undefined}
+              disabled={workflowStop.busy || !workflowStop.canStop}
+              onClick={workflowStop.onStop}
             >
               <FiSquare aria-hidden="true" />
             </button>

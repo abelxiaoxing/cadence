@@ -235,7 +235,7 @@ it("workflow-cancel rechecks the supplied attachment gate at dispatch, not just 
 /** The phase and age stay readable independently of the animated glyph. */
 function pill(html: string): [string, string] {
   const found =
-    /<span class="workflow-line-meta ep-state [\w-]+" title="([^"]*)">([\s\S]*?)<\/span>(?=<svg)/.exec(
+    /<span class="workflow-line-meta ep-state [\w-]+" title="([^"]*)">([\s\S]*?)<\/span>(?:<code class="workflow-branch-pill">[^<]*<\/code>)?<\/span>(?=<svg)/.exec(
       html,
     );
   if (!found) throw Error("the line's state pill is missing");
@@ -245,7 +245,7 @@ it("a live workflow pairs the pulse with its phase and age, never its step list"
   const live = run();
   const html = line(live);
   expect(html).toContain("Two independent outputs");
-  expect(html).toContain('aria-label="Cancel workflow — request stop"');
+  expect(html).not.toContain('class="ghost workflow-line-stop"');
   expect(html).toContain('class="cadence-pulse working" aria-hidden="true"');
   expect(line(run({ phase: "planning" }))).toContain("cadence-pulse thinking");
   expect(line(run({ status: "queued" }))).toContain("cadence-pulse queued");
@@ -259,7 +259,19 @@ it("a live workflow pairs the pulse with its phase and age, never its step list"
   const [zhTip, zhShown] = pill(line(live, "zh"));
   expect(zhTip).toMatch(/^实施中 · \d+ 小时 \d+ 分$/u);
   expect(zhShown).toBe(zhTip);
-  expect(line(live, "zh")).toContain("停止");
+  const v2Single = run({
+    epic: {
+      ...epicFixture(),
+      schema: "cadence-epic/2",
+      totalWaves: 1,
+      currentWave: 0,
+      milestones: [epicFixture().milestones[0]],
+      waves: [epicFixture().waves[0]],
+      activeBreaker: null,
+    },
+  });
+  expect(line(v2Single, "zh")).toContain("暂停");
+  expect(line(v2Single, "en")).toContain('data-epic-pause="now"');
   const research = run({
     phase: "research",
     steps: [step("research-1", "research", "running")],
@@ -723,9 +735,7 @@ it("keeps the delivery milestone through recovery and a failed settlement", () =
     phase: "recovering",
   });
   const html = progress(live, 1120000, "en", () => {});
-  expect(html).toMatch(
-    />Prepare environment<.*>Implement code<.*>Final checks<.*>Local merge</s,
-  );
+  expect(html).toMatch(/>Environment<.*>Implement<.*>Verify<.*>Merge</s);
   expect(html.match(/workflow-stage done/g)).toHaveLength(2);
   const failed = progress(
     { ...live, phase: "finished", status: "failed" },
@@ -776,9 +786,7 @@ it("does not invent delivery milestones from retained steps without a stage", ()
         },
       }),
     ),
-  ).toMatch(
-    />Check environment<.*>Implement code<.*>Final checks<.*>Complete delivery</s,
-  );
+  ).toMatch(/>Environment<.*>Implement<.*>Verify<.*>Complete</s);
 });
 it("an expanded live workflow shows its stages, current work and recent activity", () => {
   const started = 1_060_000,
@@ -802,8 +810,8 @@ it("an expanded live workflow shows its stages, current work and recent activity
   expect(html.match(/workflow-stage done/g)).toHaveLength(1);
   expect(html.match(/workflow-stage current/g)).toHaveLength(1);
   expect(html.match(/workflow-stage pending/g)).toHaveLength(2);
-  expect(html).toContain(">Implement code<");
-  expect(html).toContain(">Local merge<");
+  expect(html).toContain(">Implement<");
+  expect(html).toContain(">Merge<");
   // The running subagent row lives directly in the unified timeline with live elapsed time (now - started = 60s).
   expect(html).not.toContain("Current activity");
   expect(html).toContain("Execution timeline");
@@ -818,7 +826,7 @@ it("an expanded live workflow shows its stages, current work and recent activity
   expect(zh).not.toContain("当前进行");
   expect(zh).toContain("执行时间线");
   expect(zh).not.toContain("最近动态");
-  expect(zh).toContain("本地合并");
+  expect(zh).toContain("合入");
 });
 it("a queued or idle run renders pending stages cleanly without an empty timeline", () => {
   const queued = run({
@@ -833,7 +841,7 @@ it("a queued or idle run renders pending stages cleanly without an empty timelin
   expect(html.match(/workflow-stage pending/g)).toHaveLength(4);
   expect(html).not.toContain("run-timeline");
   expect(html).not.toContain("Recent activity");
-  expect(progress(queued, 1_120_000, "zh")).toContain("准备环境");
+  expect(progress(queued, 1_120_000, "zh")).toContain("环境");
 });
 it("a completed delivery's progress shows its merge evidence and elapsed time", () => {
   const delivery = observed();
@@ -862,7 +870,7 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
   );
   const html = progress(done);
   expect(html.match(/workflow-stage done/g)).toHaveLength(4);
-  expect(html).toContain(">Local merge<");
+  expect(html).toContain(">Merge<");
   expect(html).toContain(
     "<code>9a94027ea14a0351c29deb872349614ad9bc7513</code>",
   );
@@ -1376,7 +1384,7 @@ it("automatic recovery and knowledge progress remain live and do not request ano
     });
     const html = line(current, "zh");
     expect(html).toContain(label);
-    expect(html).toContain("停止");
+    expect(html).toContain("cadence-pulse");
     expect(html).not.toContain("Start implementation");
   }
 });
@@ -2756,10 +2764,9 @@ it("renders Epic milestones, Phase 0/1/2 Wave DAG, acceptance/verifier verdicts,
   expect(en).toContain("1 / 2 completed");
   expect(en).toContain("Foundation contracts");
   expect(en).toContain("Wave execution");
-  // Phase 0 / Phase 1 / Phase 2 grouping + checkpoint + writeScope
-  expect(en).toContain("Phase 0 · Contract / Skeleton");
-  expect(en).toContain("Phase 1 · Parallel Worktrees");
-  expect(en).toContain("Phase 2 · Serial Integration");
+  // Unified Subagent rows (stage-ordered) + checkpoint + writeScope
+  expect(en).toContain('class="wf-agent-list"');
+  expect(en).toContain('class="wf-agent-role role-engineer">Engineer</span>');
   expect(en).toContain("refs/cadence/epics/epic-ui/wave-0");
   expect(en).toContain("src/scheduler.ts");
   expect(en).toContain("package.json");
@@ -2785,9 +2792,7 @@ it("renders Epic milestones, Phase 0/1/2 Wave DAG, acceptance/verifier verdicts,
     </LocaleProvider>,
   );
   expect(zh).toContain("Epic 里程碑");
-  expect(zh).toContain("阶段 0 · 契约与骨架");
-  expect(zh).toContain("阶段 1 · 并行工作树");
-  expect(zh).toContain("阶段 2 · 串行集成");
+  expect(zh).toContain('class="wf-agent-role role-engineer">实施</span>');
   expect(zh).toContain("独立验证者");
   expect(zh).toContain("需修改");
   expect(zh).toContain("波次 2 已触发熔断暂停");
@@ -3154,14 +3159,12 @@ it("allows post-restart Epic resume and per-wave rollback while keeping Stop epo
       rosters.canCancelWorkflow({ ...pausedOldRun, epoch: restartedEpoch }),
     ).toBe(false);
 
-    // 2b. WorkflowLine & WorkflowCard render Stop/Cancel disabled while ALL 4
-    //     Circuit Breaker buttons and Wave Rollback button stay enabled.
+    // 2b. WorkflowLine omits inline Stop while ALL 4 Circuit Breaker buttons
+    //     and Wave Rollback button stay enabled; WorkflowCard keeps Stop disabled.
     const onlineLineHtml = renderToStaticMarkup(
       <LocaleProvider initial="en">{lineTree}</LocaleProvider>,
     );
-    expect(onlineLineHtml).toMatch(
-      /<button[^>]*class="ghost workflow-line-stop"[^>]*disabled=""/,
-    );
+    expect(onlineLineHtml).not.toContain('class="ghost workflow-line-stop"');
     for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
       const btnMatch = onlineLineHtml.match(
         new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
@@ -3272,9 +3275,7 @@ it("allows post-restart Epic resume and per-wave rollback while keeping Stop epo
     const offlineLineHtml = renderToStaticMarkup(
       <LocaleProvider initial="en">{lineTree}</LocaleProvider>,
     );
-    expect(offlineLineHtml).toMatch(
-      /<button[^>]*class="ghost workflow-line-stop"[^>]*disabled=""/,
-    );
+    expect(offlineLineHtml).not.toContain('class="ghost workflow-line-stop"');
     for (const decision of ["resume", "retry-wave", "rollback-wave", "abort"]) {
       const btnMatch = offlineLineHtml.match(
         new RegExp(`<button[^>]*data-breaker-decision="${decision}"[^>]*>`),
@@ -3663,9 +3664,26 @@ it("scopes multi-wave Epic header focus, wave-local subagent chips, retry foldin
     </LocaleProvider>,
   );
 
-  // Header shows current-wave W2 focus (30%), NOT Wave 0's 1..4 or false red ▲ 5!
-  expect(html).toContain("<span>W2</span>");
+  // Collapsed header shows current-wave W2 focus (30%), NOT Wave 0's 1..4 or false red ▲ 5!
+  const collapsedHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <WorkflowLine
+        client={new ServiceClient(transport())}
+        run={liveRun}
+        onOpenStep={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(collapsedHtml).toContain("<span>W2</span>");
+  expect(collapsedHtml).toContain("30%");
+  expect(collapsedHtml).not.toContain('class="deck-issues"');
+  expect(collapsedHtml).not.toContain("+13");
+  expect(collapsedHtml).toContain('class="workflow-progress-bar"');
+
+  // Expanded header hides duplicate shortcuts/progress bar and shows Wave 2 unified rows.
+  expect(html).not.toContain('class="deck-shortcuts"');
   expect(html).toContain("30%");
+  expect(html).toContain("wf-ctx-ring");
   expect(html).not.toContain('class="deck-issues"');
   expect(html).not.toContain("+13");
   // Header reflects active wave status ("集成中") instead of stale run.phase ("验证中").
@@ -3860,6 +3878,279 @@ it("scopes multi-wave Epic header focus, wave-local subagent chips, retry foldin
     expect(viewHtml).toContain("main-visual");
     // Wave 0's yard should NOT clutter Wave 2's active sibling bar!
     expect(viewHtml).not.toContain(`data-sibling-step="${w0YardId}"`);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders Option B unified Subagent rows and dispatches single-wave v2 Pause and Resume from WorkflowLine header", async () => {
+  const { api, commands } = client(state());
+  const planId = `route-plan-${randomUUID()}`;
+  const engAId = `yard-day-${randomUUID()}`;
+  const engBId = `yard-fx-${randomUUID()}`;
+  const singleV2Epic: EpicProjection = {
+    ...epicFixture(),
+    schema: "cadence-epic/2",
+    epicId: "epic-opt-b",
+    status: "active",
+    currentWave: 0,
+    totalWaves: 1,
+    activeBreaker: null,
+    controlRevision: 2,
+    activeExecutionId: randomUUID(),
+    milestones: [
+      {
+        id: "m1",
+        title: "Daytime courtyard vertical slice",
+        acceptance: "Pass courtyard regression",
+        status: "active",
+      },
+    ],
+    waves: [
+      {
+        index: 0,
+        milestoneIds: ["m1"],
+        status: "executing",
+        baseCommit: "a".repeat(40),
+        checkpointCommit: null,
+        checkpointRef: null,
+        retries: 0,
+        startedAt: 1_000_000,
+        tasks: [
+          {
+            id: "yard-day",
+            title: "Courtyard architecture and lighting",
+            stage: 1,
+            after: [],
+            writeScope: { allow: ["src/scenes/CourtyardDay.ts"] },
+            state: "running",
+            stepId: engAId,
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+          {
+            id: "yard-fx",
+            title: "Octagonal courtyard stone and shader",
+            stage: 1,
+            after: [],
+            writeScope: { allow: ["src/shaders/courtyardGround.glsl"] },
+            state: "running",
+            stepId: engBId,
+            retries: 0,
+            scopeViolations: 0,
+            evidence: [],
+          },
+        ],
+      },
+    ],
+  };
+  const liveRun = run({
+    goal: "Deliver V2 daytime courtyard",
+    status: "running",
+    phase: "implementing",
+    stage: "Implement",
+    delivery: observed(),
+    epic: singleV2Epic,
+    steps: [
+      {
+        ...step("worktree-integration", "git", "completed"),
+        waveIndex: 0,
+      },
+      {
+        id: planId,
+        childRunId: randomUUID(),
+        waveIndex: 0,
+        kind: "planning",
+        status: "completed",
+        text: "",
+        exitCode: 0,
+        truncated: false,
+        timing: timing(1_000_000, 1_243_000),
+      },
+      {
+        id: engAId,
+        childRunId: randomUUID(),
+        waveIndex: 0,
+        kind: "implementation",
+        status: "running",
+        text: "",
+        exitCode: null,
+        truncated: false,
+        live: {
+          toolCount: 338,
+          currentTool: "exec",
+          currentTarget: "bun test tests/courtyard-regression.test.ts",
+          contextTokens: 260_000,
+          contextWindow: 1_000_000,
+        },
+      },
+      {
+        id: engBId,
+        childRunId: randomUUID(),
+        waveIndex: 0,
+        kind: "implementation",
+        status: "running",
+        text: "",
+        exitCode: null,
+        truncated: false,
+        live: {
+          toolCount: 142,
+          currentTool: "edit",
+          currentTarget: "src/shaders/courtyardGround.glsl",
+          contextTokens: 410_000,
+          contextWindow: 1_000_000,
+        },
+      },
+    ],
+  });
+
+  const expandedHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <WorkflowLine
+        client={api}
+        run={liveRun}
+        defaultExpanded
+        onOpenStep={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  // Flat Option B single-wave: no outer milestone accordion or phase boxes,
+  // unified Subagent list with Planner + 2 parallel Engineers + live strips + rings.
+  expect(expandedHtml).toContain('class="epic-panel single-wave"');
+  expect(expandedHtml).not.toContain('class="epic-phase');
+  expect(expandedHtml).toContain('class="wf-agent-list"');
+  expect(expandedHtml).toContain(
+    'class="wf-agent-role role-planner">规划</span>',
+  );
+  expect(
+    expandedHtml.match(/class="wf-agent-role role-engineer">实施<\/span>/g),
+  ).toHaveLength(2);
+  expect(expandedHtml).toContain("wf-ctx-ring");
+  expect(expandedHtml).toContain("26%");
+  expect(expandedHtml).toContain("41%");
+  expect(expandedHtml).toContain("bun test tests/courtyard-regression.test.ts");
+  expect(expandedHtml).toContain("src/shaders/courtyardGround.glsl");
+  expect(expandedHtml).toContain("run-timeline-collapsed");
+  expect(expandedHtml).toContain('data-epic-pause="now"');
+  expect(expandedHtml).not.toContain('class="ghost workflow-line-stop"');
+  expect(expandedHtml).not.toContain("workflow-record-toggle");
+
+  // Single-wave Pause dispatches workflow-pause mode:"now" and Paused Resume dispatches workflow-resume.
+  const pausedRun: WorkflowRun = {
+    ...liveRun,
+    status: "paused",
+    steps: liveRun.steps.map((s) =>
+      s.status === "running" ? { ...s, status: "canceled" } : s,
+    ),
+    epic: {
+      ...singleV2Epic,
+      status: "paused",
+      waves: singleV2Epic.waves.map((w) => ({
+        ...w,
+        status: "paused",
+        tasks: w.tasks.map((task) =>
+          task.state === "running" ? { ...task, state: "canceled" } : task,
+        ),
+        agents: (w.agents ?? []).map((agent) =>
+          agent.status === "running" ? { ...agent, status: "canceled" } : agent,
+        ),
+      })),
+      activePause: {
+        id: "pause-single-1",
+        kind: "user-pause",
+        waveIndex: 0,
+        waveMilestoneId: "m1",
+        reason: "pause-now",
+        summary: "Paused by user",
+        evidence: [],
+        completedWaves: [],
+        options: ["resume", "abort"],
+        createdAt: 1_500_000,
+      },
+    },
+  };
+  const pausedHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <WorkflowLine client={api} run={pausedRun} defaultExpanded />
+    </LocaleProvider>,
+  );
+  // Interrupted/canceled subagent rows stay compact on a paused card instead of
+  // elevating into .live boxes.
+  expect(pausedHtml).toContain('class="wf-agent-row compact canceled"');
+  expect(pausedHtml).not.toContain('class="wf-agent-row live canceled"');
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  const unwrapPause = (node: ReactNode): ReactElement | undefined => {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement(child)) continue;
+      if (
+        typeof child.type === "function" &&
+        child.type.name === "WorkflowPauseControl"
+      )
+        return (child.type as (p: unknown) => ReactElement)(child.props);
+      const nested = unwrapPause(
+        (child.props as { children?: ReactNode }).children,
+      );
+      if (nested) return nested;
+    }
+    return undefined;
+  };
+  let livePauseTree: ReactElement | undefined;
+  let pausedResumeTree: ReactElement | undefined;
+  function Probe() {
+    livePauseTree = unwrapPause(
+      WorkflowLine({
+        client: api,
+        run: liveRun,
+        canRecoverWorkflow: () => true,
+      }),
+    );
+    pausedResumeTree = unwrapPause(
+      WorkflowLine({
+        client: api,
+        run: pausedRun,
+        canRecoverWorkflow: () => true,
+      }),
+    );
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    const pauseBtn = hostButtons(livePauseTree).find(
+      (b) =>
+        (b.props as { "data-epic-pause"?: string })["data-epic-pause"] ===
+        "now",
+    );
+    if (!pauseBtn) throw new Error("Single-wave Pause button missing");
+    await act(async () =>
+      (pauseBtn.props as { onClick(): Promise<void> }).onClick(),
+    );
+    const resumeBtn = hostButtons(pausedResumeTree).find(
+      (b) =>
+        (b.props as { className?: string }).className ===
+        "ghost workflow-line-resume",
+    );
+    if (!resumeBtn) throw new Error("Paused Resume button missing");
+    await act(async () =>
+      (resumeBtn.props as { onClick(): Promise<void> }).onClick(),
+    );
+    expect(commands).toMatchObject([
+      { kind: "workflow-pause", runId: liveRun.id, mode: "now" },
+      {
+        kind: "workflow-resume",
+        runId: pausedRun.id,
+        breakerId: "pause-single-1",
+        decision: "resume",
+      },
+    ]);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

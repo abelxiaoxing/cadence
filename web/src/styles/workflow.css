@@ -279,15 +279,28 @@
   gap: 3px 10px;
   min-height: 46px;
 }
-.workflow-line:not(.design-line, [data-research]) .workflow-line-meta {
+.workflow-line:not(.design-line, [data-research]) .workflow-line-sub {
   grid-row: 2;
   grid-column: 2 / -1;
-  justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+}
+.workflow-line:not(.design-line, [data-research]) .workflow-line-meta {
   white-space: normal;
 }
-.workflow-line[data-unmerged]:not(.design-line) .workflow-line-meta {
+.workflow-line:not(.design-line, [data-research]) .workflow-line-chevron {
+  grid-row: 1;
+  grid-column: 3;
+  align-self: center;
+}
+.workflow-line[data-unmerged]:not(.design-line) .workflow-line-sub {
   grid-row: 1;
   grid-column: 2;
+}
+.workflow-line[data-unmerged]:not(.design-line) .workflow-line-meta {
   color: var(--amber-text);
   font-weight: 600;
 }
@@ -300,9 +313,9 @@
   flex: 1 1 12em;
   align-items: center;
   justify-content: flex-start;
-  gap: 10px;
+  gap: 8px 10px;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border: 0;
   border-radius: 12px;
   background: transparent;
@@ -310,11 +323,34 @@
 }
 .workflow-line-goal {
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
   font-size: var(--workspace-item-size);
   font-weight: 600;
   color: var(--text);
+}
+.workflow-line.expanded .workflow-line-goal {
+  -webkit-line-clamp: 2;
+}
+.workflow-line-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.workflow-branch-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-elev2);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: var(--workspace-meta-size);
+  line-height: 1.4;
 }
 .workflow-line-meta.ep-state {
   --text-faint: var(--accent);
@@ -502,23 +538,6 @@
   --wash: 8%;
   --edge: 30%;
 }
-.workflow-line [data-tone]::before,
-.workflow-card [data-tone]::before,
-.workflow-agent-siblings [data-tone]::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background-image: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--tone) 9%, transparent),
-    color-mix(in srgb, var(--tone) 16%, transparent)
-  );
-  background-size: var(--deck-fill, 0%) 100%;
-  background-repeat: no-repeat;
-}
 .deck-shortcut[data-tone],
 .deck-row-open > svg,
 .deck-row-info > :first-child,
@@ -580,12 +599,6 @@
       background-color 150ms ease,
       border-color 150ms ease,
       box-shadow 150ms ease;
-  }
-  .workflow-line :is([data-tone="active"], [data-tone="warning"])::before,
-  .workflow-card :is([data-tone="active"], [data-tone="warning"])::before,
-  .workflow-agent-siblings
-    :is([data-tone="active"], [data-tone="warning"])::before {
-    transition: background-size 450ms ease-out;
   }
   .workflow-step-expand > svg {
     transition: transform 0.15s ease;
@@ -714,10 +727,11 @@
   }
 }
 @container (max-width: 540px) {
-  .workflow-stop-label {
+  .workflow-action-label {
     display: none;
   }
-  .workflow-line-stop {
+  .workflow-line-pause,
+  .workflow-line-resume {
     min-width: 34px;
     padding-inline: 6px;
   }
@@ -760,10 +774,10 @@
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  margin: 2px 14px 12px;
-  padding: 12px 0 0;
-  border-top: 1px solid var(--glass-card-border);
+  gap: 10px;
+  margin: 0 14px 12px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border-soft);
 }
 .workflow-stages {
   display: flex;
@@ -1040,13 +1054,60 @@
 .workflow-record-toggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
-.workflow-line-stop {
-  min-height: 44px;
+.workflow-line-pause-wrap {
+  position: relative;
   flex: none;
-  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: 8px;
+}
+.workflow-line-pause,
+.workflow-line-resume {
+  min-height: 30px;
+  flex: none;
+  gap: 5px;
   padding: 4px 10px;
-  color: var(--red-text);
+  border-radius: 8px;
   font-size: var(--workspace-meta-size);
+  font-weight: 500;
+}
+.workflow-line-pause {
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+.workflow-line-pause.active {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.workflow-line-resume {
+  margin-inline-end: 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-warning) 44%, transparent);
+  background: color-mix(in srgb, var(--agent-warning) 14%, transparent);
+  color: var(--amber-text);
+  font-weight: 600;
+}
+.workflow-pause-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 6;
+  min-width: 152px;
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--menu-solid-bg);
+  box-shadow: 0 8px 24px var(--shadow-2);
+}
+.workflow-pause-menu > button {
+  min-height: 32px;
+  justify-content: flex-start;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: var(--workspace-meta-size);
+  color: var(--text);
 }
 .workflow-line-reason {
   flex-basis: 100%;
@@ -1263,10 +1324,49 @@
 .workflow-line .deck-shortcut,
 .workflow-line .deck-peek-toggle,
 .workflow-line .workflow-step-expand,
+.workflow-line .workflow-line-pause,
+.workflow-line .workflow-line-resume,
+.workflow-line .workflow-pause-menu > button,
+.workflow-line .wf-agent-main,
+.workflow-line .epic-wave-toggle,
+.workflow-line .epic-fold-toggle,
+.workflow-line .epic-rev-pill,
+.workflow-line .epic-pause-btn,
+.workflow-line .epic-breakpoint-btn,
+.workflow-line .epic-rollback-btn,
+.workflow-line .run-timeline-toggle,
 .workflow-card .deck-peek-toggle,
 .workflow-card .workflow-step-expand,
+.workflow-card .wf-agent-main,
+.workflow-card .epic-wave-toggle,
+.workflow-card .epic-fold-toggle,
+.workflow-card .epic-rev-pill,
+.workflow-card .epic-pause-btn,
+.workflow-card .epic-breakpoint-btn,
+.workflow-card .epic-rollback-btn,
 .run-timeline header button {
-  min-height: 32px;
+  min-height: 30px;
+}
+.workflow-line .wf-agent-row.compact .wf-agent-main,
+.workflow-card .wf-agent-row.compact .wf-agent-main {
+  min-height: 28px;
+}
+.workflow-line .epic-attempt-pill,
+.workflow-card .epic-attempt-pill {
+  min-height: 22px;
+}
+.workflow-line .epic-wave-segment,
+.workflow-card .epic-wave-segment {
+  min-height: 6px;
+  height: 6px;
+}
+@media (pointer: coarse) {
+  .workflow-line-pause,
+  .workflow-line-resume,
+  .workflow-line .workflow-line-pause,
+  .workflow-line .workflow-line-resume {
+    min-height: 44px;
+  }
 }
 .workflow-card summary {
   cursor: pointer;
@@ -1936,10 +2036,18 @@
 }
 .epic-panel {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
-.epic-milestones,
-.epic-wave,
+.epic-milestones {
+  display: grid;
+  gap: 10px;
+}
+.epic-wave {
+  display: grid;
+  gap: 8px;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--border-soft);
+}
 .epic-breaker {
   display: grid;
   gap: 10px;
@@ -1949,17 +2057,17 @@
   background: var(--bg-elev);
 }
 .epic-wave.current {
-  border-color: color-mix(
+  border-top-color: color-mix(
     in srgb,
-    var(--agent-active) 32%,
-    var(--glass-card-border)
+    var(--agent-active) 36%,
+    var(--border-soft)
   );
 }
 .epic-wave.blocked {
-  border-color: color-mix(
+  border-top-color: color-mix(
     in srgb,
-    var(--agent-warning) 38%,
-    var(--glass-card-border)
+    var(--agent-warning) 44%,
+    var(--border-soft)
   );
 }
 .epic-breaker {
@@ -2156,9 +2264,9 @@
   background: var(--agent-warning);
 }
 .epic-wave.collapsed {
-  padding: 5px 8px;
+  padding: 4px 0;
   gap: 0;
-  background: var(--bg);
+  background: transparent;
 }
 .epic-wave-row-head {
   display: flex;
@@ -2239,9 +2347,255 @@
 }
 .epic-wave-body {
   display: grid;
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-soft);
+  gap: 8px;
+  padding-top: 6px;
+}
+.epic-panel.single-wave .epic-wave-body {
+  padding-top: 0;
+}
+
+/* Option B unified Subagent rows: compact settled/pending lines and elevated
+ * active rows with left status accent bar, micro ContextRing and live strip. */
+.wf-agent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.wf-agent-row {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 9px;
+}
+.workflow-line .wf-agent-row.compact,
+.workflow-card .wf-agent-row.compact {
+  border: 0;
+  background: transparent;
+  padding: 1px 10px 1px 12px;
+}
+.workflow-line .wf-agent-row.compact:is(:hover, :focus-within),
+.workflow-card .wf-agent-row.compact:is(:hover, :focus-within) {
+  border: 0;
+  box-shadow: none;
+  background: var(--bg-elev);
+}
+.workflow-line .wf-agent-row.live,
+.workflow-card .wf-agent-row.live {
+  padding: 7px 10px 8px 12px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.workflow-line .wf-agent-row.live::after,
+.workflow-card .wf-agent-row.live::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--tone, var(--agent-active));
+  pointer-events: none;
+}
+.wf-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.wf-agent-main {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--workspace-meta-size);
+  text-align: left;
+}
+.wf-agent-main:hover {
+  background: transparent;
+}
+.wf-agent-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--tone, var(--text-faint));
+}
+.wf-agent-state.completed {
+  color: var(--agent-success);
+}
+.wf-agent-state.running {
+  color: var(--agent-active);
+}
+.wf-agent-state.failed {
+  color: var(--agent-error);
+}
+.wf-agent-state.blocked {
+  color: var(--agent-warning);
+}
+.wf-agent-role {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+  line-height: 1.35;
+}
+.wf-agent-role.role-planner {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.wf-agent-role.role-engineer {
+  background: color-mix(in srgb, var(--agent-active) 14%, transparent);
+  color: var(--agent-active);
+}
+.wf-agent-role.role-verifier {
+  background: color-mix(in srgb, var(--agent-success) 14%, transparent);
+  color: var(--agent-success);
+}
+.wf-agent-role.role-repair {
+  background: color-mix(in srgb, var(--agent-warning) 15%, transparent);
+  color: var(--amber-text);
+}
+.wf-agent-role.role-research {
+  background: var(--bg-elev2);
+  color: var(--text-secondary);
+}
+.wf-agent-slug {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--workspace-meta-size);
+  color: var(--text-secondary);
+  background: transparent;
+  padding: 0;
+}
+.wf-agent-row.live .wf-agent-slug {
+  color: var(--text);
+  font-weight: 600;
+}
+.wf-agent-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--workspace-item-size);
+  color: var(--text-secondary);
+}
+.wf-agent-row.live .wf-agent-title {
+  color: var(--text-body);
+}
+.wf-agent-stats {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+.wf-agent-stats time {
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+}
+.wf-agent-pending {
+  color: var(--text-faint);
+  font-size: var(--workspace-meta-size);
+}
+.wf-agent-open-icon {
+  flex: none;
+  color: var(--text-faint);
+  opacity: 0.78;
+}
+.wf-agent-row:hover .wf-agent-open-icon {
+  color: var(--tone, var(--accent-text));
+  opacity: 1;
+}
+.wf-ctx-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: var(--workspace-meta-size);
+  font-variant-numeric: tabular-nums;
+}
+.wf-ctx-ring-svg {
+  flex: none;
+  display: block;
+}
+.wf-ctx-ring-track {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.8;
+}
+.wf-ctx-ring-fill {
+  fill: none;
+  stroke: var(--tone, var(--agent-active));
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.wf-ctx-ring[data-high-usage] .wf-ctx-ring-fill {
+  stroke: var(--agent-warning);
+}
+.wf-ctx-ring .deck-usage {
+  font-size: var(--workspace-meta-size);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.wf-ctx-ring[data-high-usage] .deck-usage {
+  color: var(--agent-warning);
+}
+.wf-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: var(--workspace-meta-size);
+}
+.wf-live-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--agent-active);
+}
+.wf-live-tool {
+  flex: none;
+  color: var(--agent-active);
+  font-weight: 600;
+}
+.wf-live-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+}
+.wf-live-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
 }
 .epic-wave-stages {
   padding-inline: 2px;
@@ -2314,79 +2668,6 @@
   gap: 4px;
   font-size: var(--workspace-meta-size);
 }
-.epic-phases {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 8px;
-}
-.epic-phase {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 10px;
-  border: 1px solid var(--border-soft);
-  background: var(--bg);
-}
-.epic-phase-head {
-  margin: 0;
-  font-size: var(--workspace-meta-size);
-  font-weight: 700;
-  color: var(--text-secondary);
-}
-.epic-task {
-  display: grid;
-  gap: 5px;
-  padding: 6px 7px;
-  border-radius: 9px;
-  border: 1px solid var(--border-soft);
-  background: var(--bg-elev);
-  font-size: var(--workspace-meta-size);
-}
-.epic-task-deck {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  border-radius: 8px;
-  padding-inline-end: 2px;
-}
-.epic-task-main {
-  flex: 1 1 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-  padding: 5px 6px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  color: var(--text);
-}
-.epic-task-main:hover {
-  background: transparent;
-}
-.epic-task-info {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.epic-task-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-}
-.epic-task-live-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: var(--workspace-meta-size);
-}
 .epic-task-spec {
   border-top: 1px dashed var(--border-soft);
   padding-top: 4px;
@@ -2401,41 +2682,14 @@
   gap: 5px;
   padding-top: 5px;
 }
-.epic-aux-agents {
-  padding: 6px 8px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--bg);
-}
-.epic-aux-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-size: var(--workspace-meta-size);
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-.epic-aux-list {
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
-}
-.epic-aux-item {
-  display: grid;
-  gap: 4px;
-}
 .epic-aux-attempts {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding-inline-start: 8px;
+  padding: 0 0 2px 22px;
 }
 .epic-attempt-pill {
-  min-height: 24px;
+  min-height: 22px;
   padding: 1px 6px;
   border-radius: 6px;
   font-size: var(--workspace-meta-size);
@@ -2446,12 +2700,14 @@
     flex-basis: 100%;
     padding-inline-start: 4px;
   }
-  .epic-task-main {
-    grid-template-columns: auto minmax(0, 1fr);
+  .wf-agent-main {
+    flex-wrap: wrap;
+    gap: 4px 6px;
   }
-  .epic-task-main > .deck-row-stats {
-    grid-column: 2;
-    justify-content: flex-start;
+  .wf-agent-title {
+    flex-basis: 100%;
+    order: 2;
+    white-space: normal;
   }
 }
 .epic-task-head,

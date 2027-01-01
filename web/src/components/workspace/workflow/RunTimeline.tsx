@@ -27,7 +27,7 @@ import { Markdown } from "../../rich/Markdown";
 import { RetainedStepResult } from "../RetainedStepResult";
 import { WorkflowStepSummary } from "../WorkflowEvidence";
 import { assignStepsToWaves } from "./epic-projections";
-import { MemberIcon, PeekTranscript } from "./SubagentTelemetry";
+import { ContextRing, MemberIcon, PeekTranscript } from "./SubagentTelemetry";
 import { WorkerFailure } from "./WorkerFailure";
 import { formatElapsed, workflowLive } from "./workflow-helpers";
 import {
@@ -709,9 +709,10 @@ export const RunTimeline = memo(function RunTimeline({
                     </span>
                     <span className="deck-row-stats">
                       {member.context && member.percent !== undefined && (
-                        <span className="deck-usage" title={member.context}>
-                          {member.percent}%
-                        </span>
+                        <ContextRing
+                          percent={member.percent}
+                          context={member.context}
+                        />
                       )}
                       <StepElapsed step={step} now={now} />
                     </span>

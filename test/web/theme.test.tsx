@@ -397,19 +397,16 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
       canvas,
     );
     const standalone = ruleColor(".workflow-card", "background", scheme);
-    const gradient = declaration(`${base}::before`, "background-image");
-    const stops = Array.from(
-      gradient.matchAll(
-        /color-mix\(in srgb, var\(--tone\) ([\d.]+)%, transparent\)/g,
+    // Context usage is shown via the circular ContextRing gauge, never a
+    // full-row background-image fill cutting across text.
+    expect(
+      declarations.has(
+        `${selectorKey(`${base}::before`)} { background-image }`,
       ),
-      (m) => Number(m[1]) / 100,
-    );
-    expect(stops.length).toBeGreaterThanOrEqual(2);
-    expect(stops).toHaveLength(gradient.split("color-mix(").length - 1);
+    ).toBe(false);
     expect(declaration(base, "background-color")).toBe(
       "color-mix(in srgb, var(--tone) var(--wash), transparent)",
     );
-    // Keep the outer border legible without covering the fill or the model.
     expect(declaration(".deck-row-open:hover", "background")).toBe(
       "transparent",
     );
@@ -444,21 +441,36 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
         [card, ".deck-row-open"],
         [standalone, ".deck-row-open"],
       ] as const) {
-        const unfilled = over(
-          [r, g, b, Number.parseFloat(wash) / 100],
-          surface,
-        );
+        const backing = over([r, g, b, Number.parseFloat(wash) / 100], surface);
         const meta = ruleColor(label, "color", scheme);
-        for (const alpha of [0, ...stops]) {
-          const backing = over([r, g, b, alpha], unfilled);
-          for (const ink of [tone, high, meta, name])
-            expect(
-              contrast(ink, backing),
-              `${state} ${label} at ${alpha}`,
-            ).toBeGreaterThanOrEqual(AA);
-        }
+        for (const ink of [tone, high, meta, name])
+          expect(
+            contrast(ink, backing),
+            `${state} ${label}`,
+          ).toBeGreaterThanOrEqual(AA);
       }
     }
+    const liveRow = ruleColor(
+      ".workflow-line .wf-agent-row.live",
+      "background",
+      scheme,
+    );
+    const liveStrip = ruleColor(".wf-live-strip", "background", scheme);
+    expect(
+      contrast(ruleColor(".wf-live-target", "color", scheme), liveStrip),
+    ).toBeGreaterThanOrEqual(AA);
+    expect(
+      contrast(ruleColor(".wf-live-tool", "color", scheme), liveStrip),
+    ).toBeGreaterThanOrEqual(AA);
+    expect(
+      contrast(
+        ruleColor(".wf-agent-row.live .wf-agent-slug", "color", scheme),
+        liveRow,
+      ),
+    ).toBeGreaterThanOrEqual(AA);
+    expect(
+      contrast(ruleColor(".wf-ctx-ring .deck-usage", "color", scheme), liveRow),
+    ).toBeGreaterThanOrEqual(AA);
   });
   it("keeps sidebar agent states distinct and names stronger than metadata on selected rows", () => {
     const dock = ruleColor(".agent-dock", "background", scheme);
@@ -1448,7 +1460,8 @@ it("keeps decision cards scrollable and sizes workflow controls for touch", () =
   for (const key of [
     ".design-card button",
     ".workflow-step-toggle",
-    ".workflow-line-stop",
+    "@media (pointer: coarse) / .workflow-line-pause",
+    "@media (pointer: coarse) / .workflow-line-resume",
   ])
     expect(declaration(key, "min-height")).toBe("44px");
 });

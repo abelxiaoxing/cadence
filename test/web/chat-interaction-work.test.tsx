@@ -1142,16 +1142,18 @@ function verifyUpdates(f: ReturnType<typeof workspace>, size: number) {
   expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
   const children = f.pane().children;
   expect(children[children.indexOf(f.row(0)) + 1] === line).toBe(true);
-  expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(true);
+  // Card header omits Stop and inline Runtime/agreement; composer owns empty-draft Stop.
+  expect(line.all(".workflow-line-stop")).toHaveLength(0);
+  expect(line.all(".workflow-record-toggle")).toHaveLength(0);
+  f.edit("");
+  expect(container.one(".composer-workflow-stop").attrs.has("disabled")).toBe(
+    true,
+  );
   props.canCancelWorkflow = (current) => current === run;
   f.draw();
-  expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(false);
-  expect(line.one(".workflow-line-body").textContent).toContain(
-    "Runtime, models and agreement",
+  expect(container.one(".composer-workflow-stop").attrs.has("disabled")).toBe(
+    false,
   );
-  expect(
-    line.one(".workflow-record-toggle").getAttribute("aria-expanded"),
-  ).toBe("false");
   f.fire(line.one(".workflow-line-open"), "click");
   expect(line.all(".workflow-line-body")).toHaveLength(0);
   expect(props.onOpenAgent).not.toHaveBeenCalled();
@@ -1189,13 +1191,9 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
     const line = f.pane().one(".workflow-line");
     expect(line.one(".workflow-line-goal").textContent).toBe(run.goal);
     expect(line.textContent).not.toContain("Waiting for parallel steps");
-    expect(line.all(".deck-shortcut").map((el) => el.textContent)).toEqual([
-      "1",
-      "2",
-      "3",
-      "4",
-    ]);
-    // Live runs default expanded directly inside the message stream.
+    // Live runs default expanded directly inside the message stream without
+    // duplicating collapsed header shortcut chips.
+    expect(line.all(".deck-shortcut")).toHaveLength(0);
     expect(line.all(".workflow-line-body")).toHaveLength(1);
     expect(line.all(".deck-row-open")).toHaveLength(4);
     expect(line.one(".workflow-line-open").getAttribute("aria-expanded")).toBe(
@@ -1204,9 +1202,17 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
     const originalPane = f.pane();
     f.edit("Keep this draft");
     f.scroll(120);
-    // Collapsing keeps shortcuts and scroll position intact without clearing draft.
+    // Typing a draft restores Send instead of workflow Stop.
+    expect(f.container.all(".composer-workflow-stop")).toHaveLength(0);
+    // Collapsing reveals header shortcuts and keeps scroll position & draft intact.
     f.fire(line.one(".workflow-line-open"), "click");
     expect(line.all(".workflow-line-body")).toHaveLength(0);
+    expect(line.all(".deck-shortcut").map((el) => el.textContent)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
     expect(f.pane()).toBe(originalPane);
     expect(f.pane().scrollTop).toBe(120);
     expect(f.textarea().value).toBe("Keep this draft");
@@ -1217,7 +1223,10 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
       stepId: "research-2",
       label: "research-2",
     });
-    expect(line.one(".workflow-line-stop").attrs.has("disabled")).toBe(true);
+    f.edit("");
+    expect(
+      f.container.one(".composer-workflow-stop").attrs.has("disabled"),
+    ).toBe(true);
 
     const failed = {
       ...run.steps[0],
@@ -1249,7 +1258,7 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
         .all(".workflow-line-goal")
         .map((el) => el.textContent),
     ).toEqual([run.goal, other.goal]);
-    expect(f.pane().all(".workflow-line-stop")).toHaveLength(2);
+    expect(f.container.all(".composer-workflow-stop")).toHaveLength(1);
 
     const last: WorkflowRun = {
       ...run,
@@ -1260,15 +1269,17 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
     f.props.canCancelWorkflow = (target) => target === last;
     show(last);
     const activeLine = f.pane().one(".workflow-line");
+    f.fire(activeLine.one(".workflow-line-open"), "click");
     expect(activeLine.all(".deck-shortcut")[1].getAttribute("title")).toContain(
       "Research 02 · completed",
     );
+    f.fire(activeLine.one(".workflow-line-open"), "click");
     const command = vi.spyOn(f.client, "workbenchCommand").mockResolvedValue({
       kind: "error",
       error: publicError("conflict"),
     });
-    f.fire(activeLine.one(".workflow-line-stop"), "click");
-    expect(activeLine.textContent).toContain("Stopping…");
+    f.fire(f.container.one(".composer-workflow-stop"), "click");
+    expect(f.container.textContent).toContain("Stopping…");
     await act(async () => {
       await command.mock.results[0].value;
     });
@@ -1278,12 +1289,12 @@ it("keeps running research inline once, with context-filled shortcuts, exact-run
       epoch: run.epoch,
       commandId: expect.any(String),
     });
-    expect(activeLine.one(".workflow-line-reason").textContent).toBe(
+    expect(f.container.textContent).toContain(
       "Another operation is in progress.",
     );
-    expect(activeLine.one(".workflow-line-stop").attrs.has("disabled")).toBe(
-      false,
-    );
+    expect(
+      f.container.one(".composer-workflow-stop").attrs.has("disabled"),
+    ).toBe(false);
 
     const settled: WorkflowRun = {
       ...last,
@@ -1331,9 +1342,10 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
     expect(f.container.all(".execution-deck")).toHaveLength(0);
     const desktopLine = f.pane().one(".workflow-line");
     expect(desktopLine.all(".workflow-line-body")).toHaveLength(1);
-    expect(
-      desktopLine.all(".deck-percent").map((el) => el.textContent),
-    ).toEqual(["32%", "32%"]);
+    expect(desktopLine.all(".deck-usage").map((el) => el.textContent)).toEqual([
+      "32%",
+      "32%",
+    ]);
     f.props.mobile = true;
     f.draw();
     expect(f.container.all(".execution-deck")).toHaveLength(0);
@@ -1344,10 +1356,16 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
     expect(f.props.onOpenAgent).not.toHaveBeenCalled();
     f.fire(line.one(".workflow-line-open"), "click");
     expect(line.all(".workflow-line-body")).toHaveLength(0);
+    expect(line.all(".deck-percent").map((el) => el.textContent)).toEqual([
+      "32%",
+      "32%",
+    ]);
+    // Clearing draft exposes empty-draft composer Stop across layout switches.
+    f.edit("");
     const command = vi
       .spyOn(f.client, "workbenchCommand")
       .mockResolvedValue({ kind: "error", error: publicError("conflict") });
-    f.fire(line.one(".workflow-line-stop"), "click");
+    f.fire(f.container.one(".composer-workflow-stop"), "click");
     await act(async () => {
       await command.mock.results[0].value;
     });
@@ -1357,9 +1375,10 @@ it("keeps the phone's workflow and Stop in the conversation across layout switch
       epoch: run.epoch,
       commandId: expect.any(String),
     });
-    expect(line.one(".workflow-line-reason").textContent).toBe(
+    expect(f.container.textContent).toContain(
       "Another operation is in progress.",
     );
+    f.edit("Keep my draft");
     f.props.mobile = false;
     f.draw();
     expect(

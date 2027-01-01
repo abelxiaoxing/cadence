@@ -1,11 +1,19 @@
 /** Inline conversation workflow summary card, live elapsed timer, stages,
  * subagent telemetry shortcuts, hairline progress bar, and settled outcome. */
-import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   FiAlertTriangle,
   FiCheck,
   FiChevronDown,
-  FiSquare,
+  FiPause,
+  FiPlay,
   FiX,
 } from "react-icons/fi";
 import {
@@ -49,8 +57,9 @@ import {
   type CanRecoverWorkflow,
   formatElapsed,
   merged,
+  pauseWorkflow,
   research,
-  useWorkflowStop,
+  resumeWorkflow,
   workflowActivity,
   workflowDuration,
   workflowLive,
@@ -127,13 +136,8 @@ function workflowStages(
   );
   if (!run.stage || (!run.delivery && !run.execution)) return [];
   const stages: MessageKey[] = run.delivery
-    ? ["Prepare environment", "Implement code", "Final checks", "Local merge"]
-    : [
-        "Check environment",
-        "Implement code",
-        "Final checks",
-        "Complete delivery",
-      ];
+    ? ["Environment", "Implement", "Verify", "Merge"]
+    : ["Environment", "Implement", "Verify", "Complete"];
   const current = deliveryStages.slice(-4).indexOf(run.stage);
   const runMerged = run.epic
     ? run.status === "completed" && Boolean(merged(run))
@@ -485,40 +489,222 @@ export function WorkflowOutcome({
   );
 }
 
-interface WorkflowStopProps {
+interface WorkflowControlProps {
   client: ServiceClient;
   run: WorkflowRun;
   canCancelWorkflow?: CanCancelWorkflow;
   onChanged?(): void;
 }
 
-export function WorkflowStop({
+/** Header Pause / Resume control for `cadence-epic/2` runs (single-wave and
+ * multi-wave). Terminal cancellation lives on the composer stop control. */
+function WorkflowPauseControl({
   client,
   run,
-  canCancelWorkflow,
+  expanded,
+  canRecoverWorkflow,
+  onExpand,
   onChanged,
-}: WorkflowStopProps) {
+}: {
+  client: ServiceClient;
+  run: WorkflowRun;
+  expanded: boolean;
+  canRecoverWorkflow?: CanRecoverWorkflow;
+  onExpand(): void;
+  onChanged?(): void;
+}) {
   const { t } = useT();
-  const { busy, error, stop } = useWorkflowStop(
-    client,
-    run,
-    canCancelWorkflow,
-    onChanged,
-  );
+  const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [error, setError] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const epic = run.epic;
+  const isV2 = epic?.schema === "cadence-epic/2";
+  const canControl = canRecoverWorkflow ? canRecoverWorkflow(run) : true;
+  const paused = workflowPaused(run);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    if (run.status !== "running") {
+      setMenuOpen(false);
+      return;
+    }
+    const doc = globalThis.document;
+    if (!doc?.addEventListener) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    const onPointerDown = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && wrapRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    doc.addEventListener("keydown", onKeyDown);
+    doc.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      doc.removeEventListener("keydown", onKeyDown);
+      doc.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [menuOpen, run.status]);
+
+  if (paused && epic) {
+    const active = epic.activePause ?? epic.activeBreaker;
+    const canQuickResume = Boolean(
+      active &&
+        active.options.includes("resume") &&
+        !epic.pendingDraft &&
+        (epic.activePause?.kind === "user-pause" ||
+          epic.activePause?.kind === "breakpoint"),
+    );
+    // Avoid rendering a decoy Resume button when an already-expanded card is
+    // showing a circuit breaker or pending amendment that requires confirmation.
+    if (!active || (!canQuickResume && expanded)) return null;
+    const handleResume = async () => {
+      if (!canQuickResume) {
+        onExpand();
+        return;
+      }
+      if (busy || !canControl) return;
+      setBusy(true);
+      setError("");
+      const code = await resumeWorkflow(
+        client,
+        run,
+        { breakerId: active.id, decision: "resume" },
+        canRecoverWorkflow,
+      );
+      setBusy(false);
+      if (code) {
+        setError(code);
+        return;
+      }
+      onChanged?.();
+    };
+    return (
+      <>
+        <button
+          type="button"
+          className="ghost workflow-line-resume"
+          aria-label={t("Resume")}
+          title={t("Resume")}
+          disabled={busy || (canQuickResume && !canControl)}
+          onClick={() => void handleResume()}
+        >
+          <FiPlay aria-hidden="true" />
+          <span className="workflow-action-label">
+            {busy ? t("Applying decision…") : t("Resume")}
+          </span>
+        </button>
+        {error && (
+          <p className="workflow-line-reason" role="alert">
+            {describeError(t, error)}
+          </p>
+        )}
+      </>
+    );
+  }
+
+  if (!isV2 || run.status !== "running") return null;
+  const isMultiWave = epic.totalWaves > 1;
+  const pauseMode = epic.pauseRequest?.mode;
+
+  const dispatchPause = async (
+    mode: "after-wave" | "now" | "cancel-pending",
+  ) => {
+    if (busy || !canControl) return;
+    setBusy(true);
+    setMenuOpen(false);
+    setError("");
+    const code = await pauseWorkflow(client, run, mode, canRecoverWorkflow);
+    setBusy(false);
+    if (code) {
+      setError(code);
+      return;
+    }
+    onChanged?.();
+  };
+
   return (
     <>
-      <button
-        type="button"
-        className="ghost workflow-line-stop"
-        aria-label={t("Cancel workflow — request stop")}
-        title={t("Cancel workflow — request stop")}
-        disabled={workflowPaused(run) || busy || !canCancelWorkflow?.(run)}
-        onClick={stop}
-      >
-        <FiSquare aria-hidden="true" />
-        <span className="workflow-stop-label">{t("Stop")}</span>
-      </button>
-      {busy && <p role="status">{t("Stopping…")}</p>}
+      <div className="workflow-line-pause-wrap" ref={wrapRef}>
+        {pauseMode === "now" ? (
+          <button
+            type="button"
+            className="ghost workflow-line-pause active"
+            disabled
+            data-epic-pause="settling"
+          >
+            <FiPause aria-hidden="true" />
+            <span className="workflow-action-label">{t("Pausing…")}</span>
+          </button>
+        ) : pauseMode === "after-wave" ? (
+          <button
+            type="button"
+            className="ghost workflow-line-pause active"
+            disabled={busy || !canControl}
+            data-epic-pause="cancel-pending"
+            title={t("Cancel pending pause")}
+            onClick={() => void dispatchPause("cancel-pending")}
+          >
+            <FiX aria-hidden="true" />
+            <span className="workflow-action-label">
+              {t("Cancel pending pause")}
+            </span>
+          </button>
+        ) : !isMultiWave ? (
+          <button
+            type="button"
+            className="ghost workflow-line-pause"
+            aria-label={t("Pause")}
+            title={t("Pause now")}
+            disabled={busy || !canControl}
+            data-epic-pause="now"
+            onClick={() => void dispatchPause("now")}
+          >
+            <FiPause aria-hidden="true" />
+            <span className="workflow-action-label">{t("Pause")}</span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="ghost workflow-line-pause"
+              aria-expanded={menuOpen}
+              aria-label={t("Pause")}
+              title={t("Pause")}
+              disabled={busy || !canControl}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <FiPause aria-hidden="true" />
+              <span className="workflow-action-label">{t("Pause")}</span>
+            </button>
+            {menuOpen && (
+              <div className="workflow-pause-menu" role="menu">
+                <button
+                  type="button"
+                  className="ghost"
+                  role="menuitem"
+                  data-epic-pause="after-wave"
+                  disabled={busy || !canControl}
+                  onClick={() => void dispatchPause("after-wave")}
+                >
+                  {t("Pause after wave")}
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  role="menuitem"
+                  data-epic-pause="now"
+                  disabled={busy || !canControl}
+                  onClick={() => void dispatchPause("now")}
+                >
+                  {t("Pause now")}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
       {error && (
         <p className="workflow-line-reason" role="alert">
           {describeError(t, error)}
@@ -534,13 +720,12 @@ export function WorkflowLine({
   workbenchStream,
   run,
   defaultExpanded = false,
-  canCancelWorkflow,
   canRecoverWorkflow,
   record,
   onOpenStep,
   onDiscuss,
   onChanged,
-}: WorkflowStopProps & {
+}: WorkflowControlProps & {
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
   defaultExpanded?: boolean;
@@ -563,21 +748,34 @@ export function WorkflowLine({
   const initialExpanded = defaultExpanded || paused;
   const expanded = userToggled ?? initialExpanded;
   const isMultiWaveEpic = Boolean(run.epic && run.epic.totalWaves > 1);
+  const activeWaveStartedAt = isMultiWaveEpic
+    ? run.epic?.waves[
+        Math.max(
+          0,
+          Math.min(
+            run.epic.currentWave,
+            Math.max(0, run.epic.waves.length - 1),
+          ),
+        )
+      ]?.startedAt
+    : undefined;
   const epicFocus = useMemo(
     () =>
-      running && isMultiWaveEpic
+      !expanded && running && isMultiWaveEpic
         ? epicHeaderFocusMembers(run, run.steps, translator)
         : null,
-    [running, isMultiWaveEpic, run, translator],
+    [expanded, running, isMultiWaveEpic, run, translator],
   );
   const members = useMemo(
     () =>
-      running && !isMultiWaveEpic ? subagentMembers([run], translator) : [],
-    [running, isMultiWaveEpic, run, translator],
+      !expanded && running && !isMultiWaveEpic
+        ? subagentMembers([run], translator)
+        : [],
+    [expanded, running, isMultiWaveEpic, run, translator],
   );
   const progress = useMemo(
-    () => (live ? workflowProgress(run) : null),
-    [live, run],
+    () => (!expanded && live ? workflowProgress(run) : null),
+    [expanded, live, run],
   );
   // A completed delivery that departed from its agreement says so here.
   const deviations =
@@ -591,6 +789,7 @@ export function WorkflowLine({
   const d = run.delivery;
   const unmerged = d?.integration.status === "branch" ? d : undefined;
   const commit = merged(run);
+  const targetBranch = d ? branchName(d.binding.target.branch) : "";
   const epic = run.epic;
   const pause = epic?.activePause ?? epic?.activeBreaker;
   const epicTag =
@@ -630,8 +829,8 @@ export function WorkflowLine({
       data-unmerged={!!unmerged || undefined}
       aria-labelledby={goal}
     >
-      {/* display:contents keeps open, subagent shortcuts and Stop on the line's
-          flex row; the progress bar and body take full rows below them. */}
+      {/* display:contents keeps open, collapsed shortcuts and Pause/Resume on
+          the card's header flex row; progress bar and body take full rows below. */}
       <div className="workflow-line-head">
         <button
           type="button"
@@ -644,37 +843,43 @@ export function WorkflowLine({
           onClick={() => setUserToggled((shown) => !(shown ?? initialExpanded))}
         >
           <CadencePulse run={run} />
-          <span className="workflow-line-goal" id={goal}>
+          <span className="workflow-line-goal" id={goal} title={run.goal}>
             {run.goal}
           </span>
-          {running ? (
-            <ElapsedClock
-              at={run.diagnostics?.acceptedAt}
-              waveAt={epicFocus?.waveStartedAt}
-              run={run}
-            />
-          ) : (
-            <span
-              className={`workflow-line-meta ep-state ${run.status}`}
-              title={state}
-            >
-              {deviated ? (
-                <>
-                  {`${lead} · `}
-                  <span className="workflow-line-deviation">
-                    <FiAlertTriangle aria-hidden="true" />
-                    {deviated}
-                  </span>
-                  {tail && ` · ${tail}`}
-                </>
-              ) : (
-                state
-              )}
-            </span>
-          )}
+          <span className="workflow-line-sub">
+            {running ? (
+              <ElapsedClock
+                at={run.diagnostics?.acceptedAt}
+                waveAt={activeWaveStartedAt}
+                run={run}
+              />
+            ) : (
+              <span
+                className={`workflow-line-meta ep-state ${run.status}`}
+                title={state}
+              >
+                {deviated ? (
+                  <>
+                    {`${lead} · `}
+                    <span className="workflow-line-deviation">
+                      <FiAlertTriangle aria-hidden="true" />
+                      {deviated}
+                    </span>
+                    {tail && ` · ${tail}`}
+                  </>
+                ) : (
+                  state
+                )}
+              </span>
+            )}
+            {targetBranch && (
+              <code className="workflow-branch-pill">{targetBranch}</code>
+            )}
+          </span>
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
-        {running &&
+        {!expanded &&
+          running &&
           (epicFocus
             ? (epicFocus.members.length > 0 || epicFocus.currentIssues > 0) && (
                 <SubagentShortcuts
@@ -689,15 +894,20 @@ export function WorkflowLine({
                 <SubagentShortcuts members={members} onOpenStep={onOpenStep} />
               ))}
         {live && (
-          <WorkflowStop
+          <WorkflowPauseControl
             client={client}
             run={run}
-            canCancelWorkflow={canCancelWorkflow}
-            onChanged={onChanged}
+            expanded={expanded}
+            canRecoverWorkflow={canRecoverWorkflow}
+            onExpand={() => setUserToggled(true)}
+            onChanged={() => {
+              refreshWatchedRun(reader ?? client, run.id);
+              onChanged?.();
+            }}
           />
         )}
       </div>
-      {live && progress && !(expanded && isMultiWaveEpic) && (
+      {!expanded && live && progress && (
         <div
           className="workflow-progress-bar"
           data-tone={progress.tone}
@@ -789,7 +999,7 @@ export function WorkflowLineProgress({
       ) : (
         !isMultiWaveEpic && <WorkflowStages run={run} />
       )}
-      {live && run.notice && !run.epic?.activeBreaker && !isMultiWaveEpic && (
+      {live && run.notice && !run.epic?.activeBreaker && !hasEpicWaves && (
         <p className="workflow-outcome-notice">{tx(run.notice)}</p>
       )}
       <AmendmentCard
@@ -813,6 +1023,7 @@ export function WorkflowLineProgress({
         now={now}
         client={client}
         canAct={canRecoverWorkflow}
+        hidePauseControls
         onChanged={refreshAfterDecision}
         onOpenStep={onOpenStep}
       />
@@ -838,7 +1049,7 @@ export function WorkflowLineProgress({
         workbenchStream={workbenchStream}
         now={now}
         onOpenStep={onOpenStep}
-        defaultCollapsed={isMultiWaveEpic}
+        defaultCollapsed={hasEpicWaves}
         waveFilterIndex={currentWaveIndex}
       />
       {record}

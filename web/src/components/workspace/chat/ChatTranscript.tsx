@@ -42,10 +42,7 @@ import type { placeDesign } from "../DesignCard";
 import { QuestionRail, type RailQuestion } from "../QuestionRail";
 import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
 import { WorkflowLine } from "../workflow/WorkflowLine";
-import {
-  WorkflowRecord,
-  type WorkflowRecordAccess,
-} from "../workflow/WorkflowRecord";
+import type { WorkflowRecordAccess } from "../workflow/WorkflowRecord";
 import { placeWorkflows, workflowLive } from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { Target } from "./types";
@@ -219,9 +216,6 @@ function useTranscriptRows({
           }
           canCancelWorkflow={record.canCancelWorkflow}
           canRecoverWorkflow={record.canRecoverWorkflow}
-          record={
-            <WorkflowRecord {...record} id={run.id} onOpenAgent={onOpenAgent} />
-          }
           onOpenStep={(step) =>
             onOpenAgent?.({
               runId: run.id,

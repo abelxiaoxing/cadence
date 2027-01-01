@@ -229,6 +229,18 @@ describe("Inline workflow telemetry", () => {
         makeStep(`research-2-${randomUUID()}`, { kind: "research" }),
       ],
     });
+    const collapsed = renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <WorkflowLine client={dummyClient} run={run} onOpenStep={() => {}} />
+      </LocaleProvider>,
+    );
+    const shortcutTones = [
+      ...collapsed.matchAll(
+        /class="deck-shortcut [^"]*"[^>]*data-tone="(\w+)"/g,
+      ),
+    ].map((m) => m[1]);
+    expect(shortcutTones).toEqual(["error", "warning", "active"]);
+
     const html = renderToStaticMarkup(
       <LocaleProvider initial="zh">
         <WorkflowLine
@@ -239,10 +251,10 @@ describe("Inline workflow telemetry", () => {
         />
       </LocaleProvider>,
     );
-    const shortcutTones = [
-      ...html.matchAll(/class="deck-shortcut [^"]*"[^>]*data-tone="(\w+)"/g),
+    const rowTones = [
+      ...html.matchAll(/class="deck-row"[^>]*data-tone="(\w+)"/g),
     ].map((m) => m[1]);
-    expect(shortcutTones).toEqual(["error", "warning", "active"]);
+    expect(rowTones).toEqual(["error", "warning", "active"]);
     expect(html).toContain("重试中");
   });
 

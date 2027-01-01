@@ -36,6 +36,79 @@ export function MemberIcon({ member }: { member: SubagentMember }) {
   );
 }
 
+/** Compact circular SVG context-usage gauge that replaces full-row background
+ * fills without cutting across row text or confusing context with completion. */
+export function ContextRing({
+  percent,
+  context,
+}: {
+  percent: number;
+  context?: string;
+}) {
+  const clamped = Math.max(0, Math.min(percent, 100));
+  const r = 5;
+  const circ = 2 * Math.PI * r;
+  const filled = (clamped / 100) * circ;
+  const high = percent >= 90;
+  return (
+    <span
+      className="wf-ctx-ring"
+      data-high-usage={high || undefined}
+      title={context ? `${context} · ${percent}%` : `${percent}%`}
+    >
+      <svg
+        className="wf-ctx-ring-svg"
+        width="14"
+        height="14"
+        viewBox="0 0 14 14"
+        aria-hidden="true"
+      >
+        <circle className="wf-ctx-ring-track" cx="7" cy="7" r={r} />
+        <circle
+          className="wf-ctx-ring-fill"
+          cx="7"
+          cy="7"
+          r={r}
+          strokeDasharray={`${filled.toFixed(2)} ${(circ - filled).toFixed(2)}`}
+          transform="rotate(-90 7 7)"
+        />
+      </svg>
+      <span className="deck-usage">{percent}%</span>
+    </span>
+  );
+}
+
+/** Compact 1-line live activity strip embedded inside an active Subagent row. */
+export function InlineLiveStrip({
+  step,
+  activity,
+}: {
+  step: WorkflowStep;
+  activity: string;
+}) {
+  const { t } = useT();
+  const tool = step.live?.currentTool;
+  const target = step.live?.currentTarget;
+  const count = step.live?.toolCount;
+  const label =
+    tool || (step.kind === "research" ? t("Research") : t("Thinking"));
+  const detail = target || (!tool && activity !== label ? activity : "");
+  return (
+    <div className="wf-live-strip">
+      <span className="wf-live-dot" aria-hidden="true" />
+      <span className="wf-live-tool">{label}</span>
+      {detail && (
+        <span className="wf-live-target" title={detail}>
+          {detail}
+        </span>
+      )}
+      {count !== undefined && (
+        <span className="wf-live-count">{`${t("Tools")} ${count}`}</span>
+      )}
+    </div>
+  );
+}
+
 /** Lazy inline preview of a subagent's 5 most recent tool or thinking items. */
 export function PeekTranscript({
   client,

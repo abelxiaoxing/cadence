@@ -1,11 +1,11 @@
-/** Unified rolling-wave Epic workspace: interactive segmented wave rail,
- * windowed milestone/wave accordion, wave-local subagent shortcut chips with
- * retry folding, live context-filled Phase 0/1/2 DAG rows with inline peek,
- * auxiliary planning/verification lane, independent verifier verdicts, and
- * confirmed per-wave checkpoint rollback. */
+/** Unified rolling-wave Epic workspace (Option B): flat single-wave and
+ * multi-wave layout with unified Subagent list rows (role badges, circular
+ * context rings, embedded 1-line live activity strip, inline PeekTranscript),
+ * segmented wave rail, breakpoints, verifier verdicts, and confirmed rollback. */
 import { useMemo, useRef, useState } from "react";
 import {
   FiAlertTriangle,
+  FiArrowUpRight,
   FiBookmark,
   FiCheck,
   FiCheckCircle,
@@ -49,7 +49,12 @@ import {
   waveSubagentEntries,
 } from "./epic-projections";
 import { StepElapsed } from "./RunTimeline";
-import { MemberIcon, PeekTranscript } from "./SubagentTelemetry";
+import {
+  ContextRing,
+  InlineLiveStrip,
+  MemberIcon,
+  PeekTranscript,
+} from "./SubagentTelemetry";
 import {
   type CanRecoverWorkflow,
   formatElapsed,
@@ -74,17 +79,34 @@ export interface EpicWavePanelProps {
   now?: number;
   client?: Pick<ServiceClient, "workbenchCommand">;
   canAct?: CanRecoverWorkflow;
+  /** True when the enclosing WorkflowLine header already owns Pause controls. */
+  hidePauseControls?: boolean;
   onChanged?(): void;
   onOpenStep?(step: WorkflowStep): void;
 }
 
-const STAGE_TITLES: readonly (readonly [0 | 1 | 2, MessageKey])[] = [
-  [0, "Phase 0 · Contract / Skeleton"],
-  [1, "Phase 1 · Parallel Worktrees"],
-  [2, "Phase 2 · Serial Integration"],
-];
-
 const RECENT_DONE_WINDOW = 3;
+
+type SubagentRole = "planner" | "engineer" | "repair" | "verifier" | "research";
+
+const ROLE_LABELS: Readonly<Record<SubagentRole, MessageKey>> = {
+  planner: "Planner",
+  engineer: "Engineer",
+  repair: "Repair",
+  verifier: "Verifier",
+  research: "Research",
+};
+
+function resolveSubagentRole(
+  kind: WorkflowStep["kind"],
+  label: string,
+): SubagentRole {
+  if (kind === "planning") return "planner";
+  if (kind === "review") return "verifier";
+  if (kind === "research") return "research";
+  if (/^repair(?:-\d+)?$/iu.test(label)) return "repair";
+  return "engineer";
+}
 
 function MilestoneIcon({
   status,
@@ -107,7 +129,7 @@ function MilestoneIcon({
 
 function WaveTaskIcon({ state }: { state: WaveTaskLedger["state"] }) {
   if (state === "running") return <HalfRingSpinner />;
-  if (state === "completed") return <FiCheckCircle aria-hidden="true" />;
+  if (state === "completed") return <FiCheck aria-hidden="true" />;
   if (state === "failed") return <FiXCircle aria-hidden="true" />;
   if (state === "blocked") return <FiAlertTriangle aria-hidden="true" />;
   if (state === "canceled") return <FiSlash aria-hidden="true" />;
@@ -224,8 +246,7 @@ function VerifierVerdictBlock({ verdict }: { verdict: VerifierVerdict }) {
   );
 }
 
-/** Wave-local subagent shortcut chips rendered on collapsed milestone rows
- * (retry-folded, tail/active-prioritized, and archive-proof). */
+/** Wave-local subagent shortcut chips rendered on collapsed multi-wave rows. */
 function WaveShortcutStrip({
   slots,
   verdict,
@@ -344,7 +365,7 @@ function WaveShortcutStrip({
   );
 }
 
-/** Per-wave 4-stage lifecycle strip (Plan -> Implement/Integrate -> Verify -> Merge). */
+/** Per-wave 4-stage lifecycle strip shown inside expanded multi-wave items. */
 function WaveStageStrip({
   wave,
   slots,
@@ -388,14 +409,88 @@ function WaveStageStrip({
   );
 }
 
-/** Live context-filled Wave DAG task card combining `.deck-row` live telemetry
- * (context %, tool count, elapsed, inline PeekTranscript) with collapsible
- * WriteScope / AcceptanceSpec and prominent SpecDispute alerts. */
-function WaveTaskCard({
+interface UnifiedAgentItem {
+  key: string;
+  role: SubagentRole;
+  slug: string;
+  title: string;
+  task?: WaveTaskLedger;
+  slot?: WaveSubagentSlot;
+  entry?: WaveSubagentEntry;
+}
+
+/** Merge wave subagent slots and wave DAG tasks into one unified, ordered list
+ * (Planner -> Engineers / DAG tasks -> Repair -> Verifier). */
+function buildUnifiedAgents(
+  wave: WaveRecord,
+  slots: readonly WaveSubagentSlot[],
+): UnifiedAgentItem[] {
+  const slotByTaskId = new Map<string, WaveSubagentSlot>();
+  const plannerSlots: WaveSubagentSlot[] = [];
+  const otherAuxSlots: WaveSubagentSlot[] = [];
+  const verifierSlots: WaveSubagentSlot[] = [];
+
+  for (const slot of slots) {
+    if (slot.isDagTask && slot.latest.taskId) {
+      slotByTaskId.set(slot.latest.taskId, slot);
+      continue;
+    }
+    const role = resolveSubagentRole(slot.latest.kind, slot.latest.label);
+    if (role === "planner") plannerSlots.push(slot);
+    else if (role === "verifier") verifierSlots.push(slot);
+    else otherAuxSlots.push(slot);
+  }
+
+  const items: UnifiedAgentItem[] = [];
+  const pushSlot = (slot: WaveSubagentSlot) => {
+    const entry = slot.latest;
+    const role = resolveSubagentRole(entry.kind, entry.label);
+    items.push({
+      key: slot.slotKey,
+      role,
+      slug: entry.label,
+      title: entry.title !== entry.label ? entry.title : "",
+      slot,
+      entry,
+    });
+  };
+
+  for (const slot of plannerSlots) pushSlot(slot);
+
+  const orderedTasks = [...wave.tasks].sort((a, b) => a.stage - b.stage);
+  const usedTaskSlots = new Set<string>();
+  for (const task of orderedTasks) {
+    const slot = slotByTaskId.get(task.id);
+    if (slot) usedTaskSlots.add(task.id);
+    items.push({
+      key: `task:${task.id}`,
+      role: slot
+        ? resolveSubagentRole(slot.latest.kind, slot.latest.label)
+        : "engineer",
+      slug: task.id,
+      title: task.title !== task.id ? task.title : "",
+      task,
+      slot,
+      entry: slot?.latest,
+    });
+  }
+
+  for (const [taskId, slot] of slotByTaskId) {
+    if (!usedTaskSlots.has(taskId)) pushSlot(slot);
+  }
+  for (const slot of otherAuxSlots) pushSlot(slot);
+  for (const slot of verifierSlots) pushSlot(slot);
+
+  return items;
+}
+
+/** Option B unified Subagent row: settled/pending subagents stay ultra-compact
+ * on one line; active/issue subagents elevate with a left status bar, micro
+ * ContextRing, and an embedded 1-line live activity strip. */
+function UnifiedSubagentRow({
   run,
   wave,
-  task,
-  entry,
+  item,
   reader,
   workbenchStream,
   now,
@@ -405,8 +500,7 @@ function WaveTaskCard({
 }: {
   run: WorkflowRun;
   wave: WaveRecord;
-  task: WaveTaskLedger;
-  entry?: WaveSubagentEntry;
+  item: UnifiedAgentItem;
   reader?: RunReader;
   workbenchStream?: WorkbenchStreamClient;
   now?: number;
@@ -415,82 +509,112 @@ function WaveTaskCard({
   onOpenStep?(step: WorkflowStep): void;
 }) {
   const { t, tx } = useT();
+  const { role, slug, title, task, slot, entry } = item;
   const member = entry?.member;
   const step = entry?.step;
+  const status = entry?.status ?? task?.state ?? "pending";
+  const isRunning = step?.status === "running" || task?.state === "running";
+  const hasIssue = Boolean(
+    (entry?.isCurrentIssue && entry.status !== "canceled") ||
+      task?.specDispute ||
+      (task && (task.state === "failed" || task.state === "blocked")),
+  );
+  const isLiveRow = isRunning || hasIssue;
   const canOpen = Boolean(step?.childRunId && onOpenStep);
   const canPeek = Boolean(step?.childRunId && reader && onTogglePeek);
-  const surface = entry ? entrySurface(entry) : undefined;
+  const surface = entry
+    ? entrySurface(entry)
+    : {
+        "data-tone": (isRunning
+          ? "active"
+          : task?.state === "completed"
+            ? "success"
+            : hasIssue
+              ? "error"
+              : "idle") as SurfaceTone,
+      };
   const showSpecOpen = Boolean(
-    task.specDispute ||
-      task.scopeViolations > 0 ||
-      wave.status === "blocked" ||
-      task.state === "failed" ||
-      task.state === "blocked",
+    task &&
+      (task.specDispute ||
+        task.scopeViolations > 0 ||
+        wave.status === "blocked" ||
+        task.state === "failed" ||
+        task.state === "blocked"),
   );
   const hasSpecDetails = Boolean(
-    task.writeScope.allow.length ||
-      task.writeScope.denyHotspots?.length ||
-      task.acceptance,
+    task &&
+      (task.writeScope.allow.length ||
+        task.writeScope.denyHotspots?.length ||
+        task.acceptance),
   );
   const liveActivity =
-    step?.status === "running" && member ? member.activity : tx(task.state);
+    step?.status === "running" && member ? member.activity : tx(status);
+  const priorFailures = slot?.priorFailures ?? 0;
+
+  const mainContent = (
+    <>
+      <span className={`wf-agent-state ${status}`} aria-hidden="true">
+        {entry ? (
+          <EntryIcon entry={entry} />
+        ) : task ? (
+          <WaveTaskIcon state={task.state} />
+        ) : (
+          <FiClock />
+        )}
+      </span>
+      <span className={`wf-agent-role role-${role}`}>
+        {t(ROLE_LABELS[role])}
+      </span>
+      <code className="wf-agent-slug">{slug}</code>
+      {title && (
+        <span className="wf-agent-title" title={title}>
+          {title}
+        </span>
+      )}
+      {priorFailures > 0 && (
+        <span
+          className="epic-chip-retry"
+          title={t("Earlier unsuccessful steps: {count}", {
+            count: priorFailures,
+          })}
+        >
+          ↺{priorFailures}
+        </span>
+      )}
+      <span className="wf-agent-stats">
+        {member?.context && member.percent !== undefined && (
+          <ContextRing percent={member.percent} context={member.context} />
+        )}
+        {step && <StepElapsed step={step} now={now} />}
+        {!step && !isRunning && (
+          <span className="wf-agent-pending">{tx(status)}</span>
+        )}
+        {canOpen && (
+          <FiArrowUpRight className="wf-agent-open-icon" aria-hidden="true" />
+        )}
+      </span>
+    </>
+  );
 
   return (
-    <li className={`epic-task ${task.state}`}>
-      <div className="epic-task-deck" {...(surface ?? {})}>
+    <li
+      className={`wf-agent-row ${isLiveRow ? "live" : "compact"} ${status}`}
+      {...surface}
+    >
+      <div className="wf-agent-head">
         {canOpen ? (
           <button
             type="button"
-            className="ghost epic-task-main"
+            className="ghost wf-agent-main"
             title={[t("Open subagent context"), member?.model]
               .filter(Boolean)
               .join(" · ")}
             onClick={() => step && onOpenStep?.(step)}
           >
-            <span className={`epic-task-state ${task.state}`}>
-              {entry ? (
-                <EntryIcon entry={entry} />
-              ) : (
-                <WaveTaskIcon state={task.state} />
-              )}
-              {tx(task.state)}
-            </span>
-            <span className="epic-task-info">
-              <span className="epic-task-title-row">
-                <span className="epic-task-title">{task.title}</span>
-                <code>{task.id}</code>
-              </span>
-              <span className="epic-task-live-line">
-                <span>{liveActivity}</span>
-                {step?.status === "running" && step.live && (
-                  <span className="deck-row-tools">
-                    {`${t("Tools")} ${step.live.toolCount}`}
-                  </span>
-                )}
-              </span>
-            </span>
-            <span className="deck-row-stats">
-              {member?.context && member.percent !== undefined && (
-                <span className="deck-usage" title={member.context}>
-                  {member.percent}%
-                </span>
-              )}
-              {step && <StepElapsed step={step} now={now} />}
-            </span>
+            {mainContent}
           </button>
         ) : (
-          <div className="epic-task-main static">
-            <span className={`epic-task-state ${task.state}`}>
-              <WaveTaskIcon state={task.state} />
-              {tx(task.state)}
-            </span>
-            <span className="epic-task-info">
-              <span className="epic-task-title-row">
-                <span className="epic-task-title">{task.title}</span>
-                <code>{task.id}</code>
-              </span>
-            </span>
-          </div>
+          <div className="wf-agent-main static">{mainContent}</div>
         )}
         {canPeek && step && (
           <button
@@ -498,48 +622,72 @@ function WaveTaskCard({
             className="ghost deck-peek-toggle"
             aria-expanded={peeking}
             title={t("Peek subagent activity")}
-            aria-label={`${t("Peek subagent activity")} · ${task.title}`}
+            aria-label={`${t("Peek subagent activity")} · ${title || slug}`}
             onClick={() => onTogglePeek?.(step.id)}
           >
             <FiEye aria-hidden="true" />
           </button>
         )}
-        {peeking && step?.childRunId && reader && (
-          <div className="deck-peek">
-            <PeekTranscript
-              client={reader}
-              workbenchStream={workbenchStream}
-              runId={run.id}
-              stepId={step.id}
-              live={step.status === "running"}
-            />
-          </div>
-        )}
       </div>
 
-      {(task.after.length > 0 ||
-        task.retries > 0 ||
-        task.scopeViolations > 0) && (
-        <div className="epic-task-meta">
-          {task.after.length > 0 && (
-            <span>{t("after {ids}", { ids: task.after.join(", ") })}</span>
-          )}
-          {task.retries > 0 && (
-            <span>
-              {t("Assignment retry counter: {count}", { count: task.retries })}
-            </span>
-          )}
-          {task.scopeViolations > 0 && (
-            <span className="epic-task-warn">
-              {t("Scope violations: {count}", {
-                count: task.scopeViolations,
-              })}
-            </span>
-          )}
+      {isRunning && step && (
+        <InlineLiveStrip step={step} activity={liveActivity} />
+      )}
+
+      {peeking && step?.childRunId && reader && (
+        <div className="deck-peek">
+          <PeekTranscript
+            client={reader}
+            workbenchStream={workbenchStream}
+            runId={run.id}
+            stepId={step.id}
+            live={step.status === "running"}
+          />
         </div>
       )}
 
-      {hasSpecDetails && (
+      {task &&
+        (task.after.length > 0 ||
+          task.retries > 0 ||
+          task.scopeViolations > 0) && (
+          <div className="epic-task-meta">
+            {task.after.length > 0 && (
+              <span>{t("after {ids}", { ids: task.after.join(", ") })}</span>
+            )}
+            {task.retries > 0 && (
+              <span>
+                {t("Assignment retry counter: {count}", {
+                  count: task.retries,
+                })}
+              </span>
+            )}
+            {task.scopeViolations > 0 && (
+              <span className="epic-task-warn">
+                {t("Scope violations: {count}", {
+                  count: task.scopeViolations,
+                })}
+              </span>
+            )}
+          </div>
+        )}
+
+      {slot && slot.attempts.length > 1 && onOpenStep && (
+        <div className="epic-aux-attempts">
+          {slot.attempts.map((attempt, idx) => (
+            <button
+              key={attempt.stepId}
+              type="button"
+              className={`ghost epic-attempt-pill ${attempt.status}`}
+              title={`${attempt.label} · ${tx(attempt.status)}`}
+              onClick={() => onOpenStep(attempt.step)}
+            >
+              #{idx + 1} · {tx(attempt.status)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {hasSpecDetails && task && (isLiveRow || showSpecOpen) && (
         <details className="epic-task-spec" open={showSpecOpen}>
           <summary>{t("Scope & acceptance")}</summary>
           <div className="epic-task-spec-body">
@@ -606,7 +754,7 @@ function WaveTaskCard({
         </details>
       )}
 
-      {task.specDispute && (
+      {task?.specDispute && (
         <div className="epic-dispute">
           <div className="epic-dispute-head">
             <FiAlertTriangle aria-hidden="true" />
@@ -639,152 +787,9 @@ function WaveTaskCard({
   );
 }
 
-/** Non-DAG wave subagents (route-plan, repairs, independent verifier, or single
- * Engineer workers) with live telemetry, peek, and full clickable attempt history. */
-function WaveAuxAgentsLane({
-  run,
-  slots,
-  reader,
-  workbenchStream,
-  now,
-  peekStepId,
-  onTogglePeek,
-  onOpenStep,
-}: {
-  run: WorkflowRun;
-  slots: readonly WaveSubagentSlot[];
-  reader?: RunReader;
-  workbenchStream?: WorkbenchStreamClient;
-  now?: number;
-  peekStepId: string | null;
-  onTogglePeek(stepId: string): void;
-  onOpenStep?(step: WorkflowStep): void;
-}) {
-  const { t, tx } = useT();
-  const auxSlots = slots.filter((slot) => !slot.isDagTask);
-  if (!auxSlots.length) return null;
-  const hasAttention = auxSlots.some(
-    (slot) => slot.latest.isActive || slot.latest.isCurrentIssue,
-  );
-  const totalAttempts = auxSlots.reduce(
-    (sum, slot) => sum + slot.attempts.length,
-    0,
-  );
-  const totalRetries = auxSlots.reduce(
-    (sum, slot) => sum + slot.priorFailures,
-    0,
-  );
-  return (
-    <details className="epic-aux-agents" open={hasAttention}>
-      <summary className="epic-aux-summary">
-        <span>
-          {t("Planning & verification ({count})", { count: totalAttempts })}
-        </span>
-        {totalRetries > 0 && (
-          <span className="epic-meta">
-            {t("Recovered ({count})", { count: totalRetries })}
-          </span>
-        )}
-      </summary>
-      <ul className="epic-aux-list">
-        {auxSlots.map((slot) => {
-          const entry = slot.latest;
-          const member = entry.member;
-          const surface = entrySurface(entry);
-          const peeking = peekStepId === entry.stepId;
-          const canOpen = Boolean(entry.childRunId && onOpenStep);
-          const canPeek = Boolean(entry.childRunId && reader);
-          return (
-            <li key={slot.slotKey} className="epic-aux-item">
-              <div className="deck-row" {...surface}>
-                <button
-                  type="button"
-                  className="ghost deck-row-open"
-                  disabled={!canOpen}
-                  title={[
-                    canOpen ? t("Open subagent context") : undefined,
-                    member?.model,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  onClick={() => canOpen && onOpenStep?.(entry.step)}
-                >
-                  <EntryIcon entry={entry} />
-                  <span className="deck-row-name">
-                    <strong>{entry.title}</strong>
-                    <span className="deck-row-kind">
-                      {tx(entry.kind)}
-                      {slot.priorFailures > 0 && ` · ↺${slot.priorFailures}`}
-                    </span>
-                  </span>
-                  <span className="deck-row-info">
-                    <span>{member ? member.activity : tx(entry.status)}</span>
-                    {entry.step.status === "running" && entry.step.live && (
-                      <span className="deck-row-tools">
-                        {`${t("Tools")} ${entry.step.live.toolCount}`}
-                      </span>
-                    )}
-                  </span>
-                  <span className="deck-row-stats">
-                    {member?.context && member.percent !== undefined && (
-                      <span className="deck-usage" title={member.context}>
-                        {member.percent}%
-                      </span>
-                    )}
-                    <StepElapsed step={entry.step} now={now} />
-                  </span>
-                </button>
-                {canPeek && (
-                  <button
-                    type="button"
-                    className="ghost deck-peek-toggle"
-                    aria-expanded={peeking}
-                    title={t("Peek subagent activity")}
-                    aria-label={`${t("Peek subagent activity")} · ${entry.title}`}
-                    onClick={() => onTogglePeek(entry.stepId)}
-                  >
-                    <FiEye aria-hidden="true" />
-                  </button>
-                )}
-                {peeking && reader && (
-                  <div className="deck-peek">
-                    <PeekTranscript
-                      client={reader}
-                      workbenchStream={workbenchStream}
-                      runId={run.id}
-                      stepId={entry.stepId}
-                      live={entry.isActive}
-                    />
-                  </div>
-                )}
-              </div>
-              {slot.attempts.length > 1 && onOpenStep && (
-                <div className="epic-aux-attempts">
-                  {slot.attempts.map((attempt, idx) => (
-                    <button
-                      key={attempt.stepId}
-                      type="button"
-                      className={`ghost epic-attempt-pill ${attempt.status}`}
-                      title={`${attempt.label} · ${tx(attempt.status)}`}
-                      onClick={() => onOpenStep(attempt.step)}
-                    >
-                      #{idx + 1} · {tx(attempt.status)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </details>
-  );
-}
-
 /** Graceful no-op for legacy non-epic runs; displays unified rolling-wave
- * Epic progress, segmented wave rail, windowed milestone/wave accordion with
- * wave-local subagent shortcuts, live DAG telemetry, verifier verdicts, and
- * confirmed per-wave checkpoint rollbacks. */
+ * Epic progress, segmented wave rail, flat single-wave or windowed multi-wave
+ * views with unified Option-B Subagent rows, verifier verdicts, and rollback. */
 export function EpicWavePanel({
   run,
   steps: suppliedSteps,
@@ -793,6 +798,7 @@ export function EpicWavePanel({
   now,
   client,
   canAct,
+  hidePauseControls = false,
   onChanged,
   onOpenStep,
 }: EpicWavePanelProps) {
@@ -916,7 +922,6 @@ export function EpicWavePanel({
   const togglePeek = (stepId: string) =>
     setPeekStepId((current) => (current === stepId ? null : stepId));
 
-  // Partition waves for windowed rendering on multi-wave Epics.
   const earlierDoneWaves: WaveRecord[] = [];
   const mainWaves: WaveRecord[] = [];
   const pendingWaves: WaveRecord[] = [];
@@ -982,6 +987,174 @@ export function EpicWavePanel({
     onChanged?.();
   };
 
+  const computeWaveElapsed = (wave: WaveRecord) => {
+    const end =
+      wave.settledAt ??
+      (run.status === "paused"
+        ? (epic.activePause?.createdAt ??
+          epic.activeBreaker?.createdAt ??
+          run.diagnostics?.settledAt)
+        : (now ?? Date.now()));
+    return wave.startedAt != null && end != null
+      ? formatElapsed(Math.max(0, Math.round((end - wave.startedAt) / 1000)), t)
+      : "";
+  };
+
+  const renderWaveBody = (
+    wave: WaveRecord,
+    slots: readonly WaveSubagentSlot[],
+    copyDetail: string,
+    waveElapsed: string,
+  ) => {
+    const unifiedAgents = buildUnifiedAgents(wave, slots);
+    const canRollback = Boolean(
+      client && wave.checkpointRef && wave.checkpointCommit,
+    );
+    const confirming = confirmingWave === wave.index;
+    const busy = busyWave === wave.index;
+    const error = errorState?.waveIndex === wave.index ? errorState.code : "";
+    const showSingleMeta =
+      !isMultiWave &&
+      (wave.retries > 0 ||
+        Boolean(wave.checkpointRef || wave.checkpointCommit));
+
+    return (
+      <div className="epic-wave-body">
+        {isMultiWave && <WaveStageStrip wave={wave} slots={slots} run={run} />}
+
+        {isMultiWave && copyDetail && (
+          <p className="epic-milestone-detail">{copyDetail}</p>
+        )}
+
+        {isNonTerminalV2 &&
+          isMultiWave &&
+          client &&
+          wave.status === "pending" &&
+          wave.milestoneIds[0] && (
+            <div className="epic-wave-meta-bar">
+              <button
+                type="button"
+                className={`ghost epic-breakpoint-btn${breakpoints.includes(wave.milestoneIds[0]) ? " active" : ""}`}
+                disabled={bpBusy !== null || (canAct ? !canAct(run) : false)}
+                data-breakpoint-toggle={wave.milestoneIds[0]}
+                onClick={() => toggleBreakpoint(wave.milestoneIds[0])}
+              >
+                <FiBookmark aria-hidden="true" />
+                {breakpoints.includes(wave.milestoneIds[0])
+                  ? t("Remove breakpoint")
+                  : t("Pause before this wave")}
+              </button>
+            </div>
+          )}
+
+        {(showSingleMeta ||
+          (isMultiWave &&
+            (wave.retries > 0 ||
+              wave.checkpointRef ||
+              wave.checkpointCommit))) && (
+          <div className="epic-wave-meta-bar">
+            {wave.retries > 0 && (
+              <span className="epic-meta">
+                {t("Wave retry counter: {count}", { count: wave.retries })}
+              </span>
+            )}
+            {(wave.checkpointRef || wave.checkpointCommit) && (
+              <div className="epic-checkpoint">
+                <FiGitBranch aria-hidden="true" />
+                <span className="epic-field-label">
+                  {t("Wave checkpoint")}:
+                </span>
+                {wave.checkpointRef && <code>{wave.checkpointRef}</code>}
+                {wave.checkpointCommit && (
+                  <code>{wave.checkpointCommit.slice(0, 7)}</code>
+                )}
+                {canRollback && !confirming && (
+                  <button
+                    type="button"
+                    className="ghost epic-rollback-btn"
+                    disabled={busy || (canAct ? !canAct(run) : false)}
+                    onClick={() => {
+                      setErrorState(null);
+                      setConfirmingWave(wave.index);
+                    }}
+                  >
+                    <FiRotateCcw aria-hidden="true" />
+                    {t("Rollback to Wave {index}", {
+                      index: wave.index + 1,
+                    })}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {confirming && wave.checkpointRef && (
+          <div className="epic-confirm">
+            <p>
+              {t(
+                "Confirm rollback to Wave {index}? Target branch will be restored to {ref} and later waves reset to pending.",
+                { index: wave.index + 1, ref: wave.checkpointRef },
+              )}
+            </p>
+            <div className="epic-confirm-actions">
+              <button
+                type="button"
+                className="danger"
+                disabled={busy || (canAct ? !canAct(run) : false)}
+                onClick={() => confirmRollback(wave.index)}
+              >
+                {busy ? t("Rolling back…") : t("Confirm rollback")}
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmingWave(null);
+                  setErrorState(null);
+                }}
+              >
+                {t("Cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <p role="alert" className="epic-error">
+            {describeError(t, error)}
+          </p>
+        )}
+
+        {unifiedAgents.length > 0 && (
+          <ul className="wf-agent-list" aria-label={t("Subagents")}>
+            {unifiedAgents.map((item) => (
+              <UnifiedSubagentRow
+                key={item.key}
+                run={run}
+                wave={wave}
+                item={item}
+                reader={reader}
+                workbenchStream={workbenchStream}
+                now={now}
+                peeking={
+                  Boolean(item.entry) && peekStepId === item.entry?.stepId
+                }
+                onTogglePeek={togglePeek}
+                onOpenStep={onOpenStep}
+              />
+            ))}
+          </ul>
+        )}
+
+        {wave.verifierVerdict && (
+          <VerifierVerdictBlock verdict={wave.verifierVerdict} />
+        )}
+      </div>
+    );
+  };
+
   const renderWaveItem = (wave: WaveRecord) => {
     const isCurrent = wave.index === currentWaveIndex;
     const expanded = isWaveExpanded(wave);
@@ -1000,39 +1173,11 @@ export function EpicWavePanel({
       membersByStepId,
     );
     const slots = collapseWaveSlots(entries);
-    const taskEntryById = new Map<string, WaveSubagentEntry>();
-    for (const entry of entries) {
-      if (entry.taskId) taskEntryById.set(entry.taskId, entry);
-    }
-    const stages = STAGE_TITLES.map(([stage, label]) => ({
-      stage,
-      label,
-      tasks: wave.tasks.filter((task) => task.stage === stage),
-    })).filter((entry) => entry.tasks.length > 0);
-    const canRollback = Boolean(
-      client && wave.checkpointRef && wave.checkpointCommit,
-    );
-    const confirming = confirmingWave === wave.index;
-    const busy = busyWave === wave.index;
-    const error = errorState?.waveIndex === wave.index ? errorState.code : "";
     const activeSlots = slots.filter((s) => s.latest.isActive).length;
     const doneSlots = slots.filter(
       (s) => s.latest.status === "completed",
     ).length;
-    const end =
-      wave.settledAt ??
-      (run.status === "paused"
-        ? (epic.activePause?.createdAt ??
-          epic.activeBreaker?.createdAt ??
-          run.diagnostics?.settledAt)
-        : (now ?? Date.now()));
-    const waveElapsed =
-      wave.startedAt != null && end != null
-        ? formatElapsed(
-            Math.max(0, Math.round((end - wave.startedAt) / 1000)),
-            t,
-          )
-        : "";
+    const waveElapsed = computeWaveElapsed(wave);
     const statusForIcon = milestone?.status ?? wave.status;
 
     return (
@@ -1099,178 +1244,43 @@ export function EpicWavePanel({
           </div>
         </header>
 
-        {expanded && (
-          <div className="epic-wave-body">
-            {isMultiWave && (
-              <WaveStageStrip wave={wave} slots={slots} run={run} />
-            )}
-
-            {copy.detail && (
-              <p className="epic-milestone-detail">{copy.detail}</p>
-            )}
-
-            {isNonTerminalV2 &&
-              client &&
-              wave.status === "pending" &&
-              wave.milestoneIds[0] && (
-                <div className="epic-wave-meta-bar">
-                  <button
-                    type="button"
-                    className={`ghost epic-breakpoint-btn${breakpoints.includes(wave.milestoneIds[0]) ? " active" : ""}`}
-                    disabled={
-                      bpBusy !== null || (canAct ? !canAct(run) : false)
-                    }
-                    data-breakpoint-toggle={wave.milestoneIds[0]}
-                    onClick={() => toggleBreakpoint(wave.milestoneIds[0])}
-                  >
-                    <FiBookmark aria-hidden="true" />
-                    {breakpoints.includes(wave.milestoneIds[0])
-                      ? t("Remove breakpoint")
-                      : t("Pause before this wave")}
-                  </button>
-                </div>
-              )}
-
-            {(wave.retries > 0 ||
-              wave.checkpointRef ||
-              wave.checkpointCommit) && (
-              <div className="epic-wave-meta-bar">
-                {wave.retries > 0 && (
-                  <span className="epic-meta">
-                    {t("Wave retry counter: {count}", { count: wave.retries })}
-                  </span>
-                )}
-                {(wave.checkpointRef || wave.checkpointCommit) && (
-                  <div className="epic-checkpoint">
-                    <FiGitBranch aria-hidden="true" />
-                    <span className="epic-field-label">
-                      {t("Wave checkpoint")}:
-                    </span>
-                    {wave.checkpointRef && <code>{wave.checkpointRef}</code>}
-                    {wave.checkpointCommit && (
-                      <code>{wave.checkpointCommit.slice(0, 7)}</code>
-                    )}
-                    {canRollback && !confirming && (
-                      <button
-                        type="button"
-                        className="ghost epic-rollback-btn"
-                        disabled={busy || (canAct ? !canAct(run) : false)}
-                        onClick={() => {
-                          setErrorState(null);
-                          setConfirmingWave(wave.index);
-                        }}
-                      >
-                        <FiRotateCcw aria-hidden="true" />
-                        {t("Rollback to Wave {index}", {
-                          index: wave.index + 1,
-                        })}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {confirming && wave.checkpointRef && (
-              <div className="epic-confirm">
-                <p>
-                  {t(
-                    "Confirm rollback to Wave {index}? Target branch will be restored to {ref} and later waves reset to pending.",
-                    { index: wave.index + 1, ref: wave.checkpointRef },
-                  )}
-                </p>
-                <div className="epic-confirm-actions">
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={busy || (canAct ? !canAct(run) : false)}
-                    onClick={() => confirmRollback(wave.index)}
-                  >
-                    {busy ? t("Rolling back…") : t("Confirm rollback")}
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={busy}
-                    onClick={() => {
-                      setConfirmingWave(null);
-                      setErrorState(null);
-                    }}
-                  >
-                    {t("Cancel")}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {error && (
-              <p role="alert" className="epic-error">
-                {describeError(t, error)}
-              </p>
-            )}
-
-            {stages.length > 0 && (
-              <div className="epic-phases">
-                {stages.map(({ stage, label, tasks }) => (
-                  <div key={stage} className={`epic-phase stage-${stage}`}>
-                    <h5 className="epic-phase-head">{t(label)}</h5>
-                    <ul className="epic-task-list">
-                      {tasks.map((task) => {
-                        const matchedEntry =
-                          (task.stepId
-                            ? entries.find((e) => e.stepId === task.stepId)
-                            : undefined) ?? taskEntryById.get(task.id);
-                        return (
-                          <WaveTaskCard
-                            key={task.id}
-                            run={run}
-                            wave={wave}
-                            task={task}
-                            entry={matchedEntry}
-                            reader={reader}
-                            workbenchStream={workbenchStream}
-                            now={now}
-                            peeking={
-                              Boolean(matchedEntry) &&
-                              peekStepId === matchedEntry?.stepId
-                            }
-                            onTogglePeek={togglePeek}
-                            onOpenStep={onOpenStep}
-                          />
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <WaveAuxAgentsLane
-              run={run}
-              slots={slots}
-              reader={reader}
-              workbenchStream={workbenchStream}
-              now={now}
-              peekStepId={peekStepId}
-              onTogglePeek={togglePeek}
-              onOpenStep={onOpenStep}
-            />
-
-            {wave.verifierVerdict && (
-              <VerifierVerdictBlock verdict={wave.verifierVerdict} />
-            )}
-          </div>
-        )}
+        {expanded && renderWaveBody(wave, slots, copy.detail, waveElapsed)}
       </section>
     );
   };
 
-  // Single-wave 1-milestone degeneration: skip redundant milestone rail/accordion.
+  // Single-wave 1-milestone degeneration: flat unified Subagent list with zero
+  // redundant milestone accordion or phase boxes.
   if (!isMultiWave) {
     const onlyWave = epic.waves[0];
     if (!onlyWave) return null;
+    const entries = waveSubagentEntries(
+      onlyWave,
+      steps,
+      stepWaves,
+      issuesById,
+      membersByStepId,
+    );
+    const slots = collapseWaveSlots(entries);
+    const waveElapsed = computeWaveElapsed(onlyWave);
+    const hasAgents = slots.length > 0 || onlyWave.tasks.length > 0;
+    const hasSingleMeta =
+      onlyWave.retries > 0 ||
+      Boolean(onlyWave.checkpointRef || onlyWave.checkpointCommit);
+    const hasPendingError =
+      errorState?.waveIndex === onlyWave.index && Boolean(errorState.code);
+    if (
+      !hasAgents &&
+      !hasSingleMeta &&
+      !hasPendingError &&
+      confirmingWave !== onlyWave.index &&
+      !onlyWave.verifierVerdict
+    )
+      return null;
     return (
-      <div className="epic-panel single-wave">{renderWaveItem(onlyWave)}</div>
+      <div className="epic-panel single-wave">
+        {renderWaveBody(onlyWave, slots, "", waveElapsed)}
+      </div>
     );
   }
 
@@ -1320,7 +1330,7 @@ export function EpicWavePanel({
           <span className={`workflow-status ${epic.status}`}>
             {tx(epic.status)}
           </span>
-          {isRunningV2 && client && (
+          {!hidePauseControls && isRunningV2 && client && (
             <span className="epic-wave-controls">
               {epic.pauseRequest?.mode === "now" ? (
                 <button
