@@ -353,7 +353,10 @@ export function useFilePreview({
           (current.kind === "text" &&
             next.kind === "text" &&
             current.text !== next.text);
-        if (!changed) return;
+        if (!changed) {
+          setDiskChanged(false);
+          return;
+        }
         if (dirtyRef.current) {
           setDiskChanged(true);
         } else {

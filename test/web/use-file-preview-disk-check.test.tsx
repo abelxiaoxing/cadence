@@ -211,3 +211,39 @@ it("keeps dirty edits and diskChanged semantics when background checks run", asy
     vi.unstubAllGlobals();
   }
 });
+
+it("clears diskChanged when disk reverts to the loaded file while dirty", async () => {
+  let diskText = "v1";
+  const client = mockFilesClient({
+    read: vi.fn(async (_cwd, path) => textFile(path, diskText)),
+  });
+  const { root, preview } = await renderPreview(client);
+  try {
+    await act(async () => preview().openFilePreview("a.ts"));
+    await flush();
+    expect(previewText(preview())).toBe("v1");
+    expect(preview().dirty).toBe(false);
+    expect(preview().diskChanged).toBe(false);
+
+    await act(async () => preview().handleDirtyChange(true));
+    expect(preview().dirty).toBe(true);
+
+    diskText = "v2";
+    await act(async () => preview().checkDiskChanged());
+    await flush();
+    expect(preview().diskChanged).toBe(true);
+    expect(preview().dirty).toBe(true);
+    expect(previewText(preview())).toBe("v1");
+
+    diskText = "v1";
+    await act(async () => preview().checkDiskChanged());
+    await flush();
+    expect(preview().diskChanged).toBe(false);
+    expect(preview().dirty).toBe(true);
+    expect(previewText(preview())).toBe("v1");
+    expect(preview().error).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
