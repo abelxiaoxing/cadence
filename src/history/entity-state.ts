@@ -108,11 +108,20 @@ export function collectEntity(
       id = v.intent.createdTaskId ?? v.intent.identity.expected.task?.id;
     if (id !== s.id) return;
     if (action.kind === "create") {
+      if (s.first) bad();
       s.version = 1;
       save();
     }
     if (action.kind === "save-plan" && s.first) {
-      s.version = (v.intent.identity.expected.task?.revision ?? 0) + 1;
+      const task = v.intent.identity.expected.task;
+      if (
+        !task ||
+        task.id !== action.taskId ||
+        task.revision < 1 ||
+        task.revision + 1 < s.version
+      )
+        bad();
+      s.version = task.revision + 1;
       s.detailId = action.graph.plan.recordId;
       s.detail = null;
       save();
@@ -128,6 +137,7 @@ export function collectEntity(
     event.kind === "message-start" &&
     event.messageId === s.id
   ) {
+    if (s.first) bad();
     s.version = 1;
     save();
   }
@@ -136,7 +146,7 @@ export function collectEntity(
     event.kind === "message-end" &&
     event.messageId === s.id
   ) {
-    if (!s.first) bad();
+    if (!s.first || s.version !== 1) bad();
     s.version++;
     s.detailId = event.finalDetailId;
     save();
@@ -148,6 +158,11 @@ export function collectEntity(
       event.kind === "tool-end") &&
     event.callId === s.id
   ) {
+    if (s.result) bad();
+    if (event.kind === "call-declaration" && (s.started || s.stage === "final"))
+      bad();
+    if (event.kind === "tool-start" && s.started) bad();
+    if (event.kind === "tool-end" && event.startObserved !== s.started) bad();
     s.version++;
     s.stage =
       event.kind === "call-declaration"
