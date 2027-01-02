@@ -1623,7 +1623,7 @@ export class WorkflowStore {
         ...(live.run.scope ?? []),
         ...(live.knowledge.managed ? KNOWLEDGE_SCOPE : []),
       ]),
-    ];
+    ].sort();
   }
 
   stepPage(id: string, offset: number): WorkflowStep[] {

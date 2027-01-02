@@ -1929,4 +1929,359 @@ describe("Scenario 5: Red/Green acceptance, protectedTestPaths guard, spec_dispu
     expect(prepared.tests).toEqual([testRel]);
     expect(Object.keys(prepared.frozenFiles)).toEqual([testRel]);
   });
+
+  it("allows zero-source-change verifier repair after a route-planned task with unsorted writes and managed knowledge", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    writeRepoFile(repo.root, ".gitignore", "artifacts/\n");
+    writeRepoFile(repo.root, "README.md", "# Demo\n");
+    writeRepoFile(
+      repo.root,
+      "src/calc.mjs",
+      "export function add(a, b) { return 0; }\n",
+    );
+    writeRepoFile(repo.root, "z_dir/item.txt", "before\n");
+    writeRepoFile(
+      repo.root,
+      ".cadence/project.md",
+      "# Demo\n\n## Routes\n\n- `src/` -> `.cadence/knowledge/core.md` - core\n",
+    );
+    writeRepoFile(
+      repo.root,
+      ".cadence/knowledge/core.md",
+      "# Core\n\n## Rules\n\n### Sum\n\nAdd returns the sum.\n",
+    );
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed routed repo");
+
+    const externalArchive = join(repo.home, "main-artifacts");
+    let hostCheckRuns = 0;
+    const d = repo.delivery("Route-planned non-source verifier repair", {
+      checks: [{ name: "calc-evidence", command: "calc-evidence" }],
+    });
+    await d.create();
+    // Simulate cadence_deliver + route-plan: empty plan writes, unsorted task
+    // writes, and managed project knowledge appended by store.scope().
+    delete d.live.run.scope;
+    d.live.knowledge.managed = true;
+    d.live.epic = makeEpicLedger(d.id, d.base, 2);
+    d.live.routing.planned = {
+      action: "plan",
+      reason: "",
+      tasks: [
+        {
+          id: "single-routed",
+          title: "Single routed implementation",
+          instructions: "Update z_dir/item.txt, src/calc.mjs and README.md.",
+          writes: ["z_dir/item.txt", "src/calc.mjs", "README.md"],
+          after: [],
+          stage: 2,
+        },
+      ],
+    };
+
+    const origRun = d.engine.runner.run.bind(d.engine.runner);
+    d.engine.runner.run = async (targetLive, cwd, operation, runOptions) => {
+      if ("check" in operation) {
+        hostCheckRuns++;
+        mkdirSync(join(cwd, "artifacts"), { recursive: true });
+        writeFileSync(
+          join(cwd, "artifacts/host-run.txt"),
+          `host-run-${hostCheckRuns}`,
+        );
+        return {
+          outcome: "completed",
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: "OK",
+          truncated: false,
+        };
+      }
+      return origRun(targetLive, cwd, operation, runOptions);
+    };
+
+    let verifierAttempt = 0;
+    let repairCount = 0;
+    let candidateBeforeRepair = "";
+
+    d.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = d.engine.runner.step(
+        d.live,
+        kind === "review"
+          ? `independent-verifier: wave 0 (#${verifierAttempt + 1})`
+          : id,
+        kind,
+        randomUUID(),
+      );
+      if (kind === "review") {
+        expect(readonly).toBe(true);
+        verifierAttempt++;
+        const latest = readFileSync(
+          join(workCwd, "artifacts", "host-run.txt"),
+          "utf8",
+        );
+        const archived = join(externalArchive, "host-run.txt");
+        const matched =
+          existsSync(archived) && readFileSync(archived, "utf8") === latest;
+        const payload = matched
+          ? {
+              verdict: "approved",
+              summary: "Host integration evidence archived and verified.",
+              findings: [],
+            }
+          : {
+              verdict: "changes_requested",
+              summary: "Archive the latest host integration output.",
+              findings: [
+                {
+                  severity: "blocker",
+                  path: "artifacts/host-run.txt",
+                  detail:
+                    "Copy artifacts/host-run.txt to persistent archive without touching tracked files.",
+                },
+              ],
+            };
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: JSON.stringify(payload),
+          output: "",
+          truncated: false,
+        };
+        d.engine.runner.finishStep(d.live, step, result);
+        return { result, step, report: null };
+      }
+
+      expect(readonly).toBe(false);
+      if (verifierAttempt === 0) {
+        writeRepoFile(
+          workCwd,
+          "src/calc.mjs",
+          "export function add(a, b) { return a + b; }\n",
+        );
+        writeRepoFile(workCwd, "z_dir/item.txt", "after\n");
+        writeRepoFile(workCwd, "README.md", "# Demo\nUpdated.\n");
+      } else {
+        repairCount++;
+        candidateBeforeRepair = d.live.delivery?.view.candidate ?? "";
+        mkdirSync(externalArchive, { recursive: true });
+        writeFileSync(
+          join(externalArchive, "host-run.txt"),
+          readFileSync(join(workCwd, "artifacts", "host-run.txt"), "utf8"),
+        );
+      }
+
+      const report = {
+        status: "completed" as const,
+        summary: `turn-${verifierAttempt}-${repairCount}`,
+      };
+      const fb = await check!(JSON.stringify(report), []);
+      expect(fb).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      d.engine.runner.finishStep(d.live, step, result, undefined, report);
+      return { result, step, report };
+    };
+
+    await d.engine.planner.assignments(d.live, d.cwd, d.proposal);
+
+    expect(hostCheckRuns).toBe(1);
+    expect(repairCount).toBe(1);
+    expect(verifierAttempt).toBe(2);
+    expect(d.live.delivery?.view.candidate).toBe(candidateBeforeRepair);
+    expect(
+      (d.live.epic as EpicLedgerV1).waves[0].verifierVerdict?.verdict,
+    ).toBe("approved");
+    expect(
+      d.live.run.steps.some(
+        (s) =>
+          s.kind === "checkpoint" &&
+          s.text.includes("Candidate unchanged; verified acceptance retained"),
+      ),
+    ).toBe(true);
+
+    // Persisted verdict paths must use portable filenames (no Windows ':' ADS).
+    const verdictKeys = [...d.records.keys()].filter((key) =>
+      key.replaceAll("\\", "/").includes("/verdicts/"),
+    );
+    expect(verdictKeys.length).toBe(2);
+    for (const key of verdictKeys) {
+      const base = key.replaceAll("\\", "/").split("/").pop() ?? "";
+      expect(base).toMatch(/\.json$/);
+      expect(base).not.toContain(":");
+      const parsed = JSON.parse(d.records.get(key) ?? "{}");
+      expect(["changes_requested", "approved"]).toContain(parsed.verdict);
+    }
+  });
+
+  it("reports an explicit diagnostic when zero-source-change verifier reuse is refused", async () => {
+    const repo = repository("main");
+    homes.push(repo.home);
+    writeRepoFile(
+      repo.root,
+      "src/calc.mjs",
+      "export function add(a, b) { return 0; }\n",
+    );
+    repo.git("add", "-A");
+    repo.git("commit", "-qm", "seed repo");
+
+    const d = repo.delivery("Refused non-source reuse diagnostic", {
+      scope: ["src/calc.mjs"],
+      checks: [{ name: "present", command: "present" }],
+    });
+    await d.create();
+    d.live.epic = makeEpicLedger(d.id, d.base, 1);
+
+    const origRun = d.engine.runner.run.bind(d.engine.runner);
+    d.engine.runner.run = async (targetLive, cwd, operation, runOptions) =>
+      "check" in operation
+        ? {
+            outcome: "completed",
+            closed: true,
+            exitCode: 0,
+            signal: null,
+            durationMs: 1,
+            text: "",
+            output: "OK",
+            truncated: false,
+          }
+        : origRun(targetLive, cwd, operation, runOptions);
+
+    let reviews = 0;
+    let feedbackText = "";
+    d.engine.runner.worker = async (
+      _live,
+      workCwd,
+      id,
+      _prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind,
+      _label,
+      check,
+    ) => {
+      const step = d.engine.runner.step(d.live, id, kind, randomUUID());
+      if (kind === "review") {
+        reviews++;
+        const payload =
+          reviews === 1
+            ? {
+                verdict: "changes_requested",
+                summary: "Needs repair",
+                findings: [{ severity: "blocker", detail: "Fix it" }],
+              }
+            : {
+                verdict: "approved",
+                summary: "Approved after real edit",
+                findings: [],
+              };
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: JSON.stringify(payload),
+          output: "",
+          truncated: false,
+        };
+        d.engine.runner.finishStep(d.live, step, result);
+        return { result, step, report: null };
+      }
+
+      if (reviews === 0) {
+        writeRepoFile(
+          workCwd,
+          "src/calc.mjs",
+          "export function add(a, b) { return a + b; }\n",
+        );
+        const report = { status: "completed" as const, summary: "initial" };
+        expect(await check!(JSON.stringify(report), [])).toBeNull();
+        const result = {
+          outcome: "completed" as const,
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          text: "",
+          output: "",
+          truncated: false,
+        };
+        d.engine.runner.finishStep(d.live, step, result, undefined, report);
+        return { result, step, report };
+      }
+
+      // Invalidate reuse by recording a run deviation before a zero-change report.
+      d.live.run.deviations = [
+        {
+          revision: 1,
+          item: "manual override",
+          reason: "test reuse refusal",
+          delivered: "src/calc.mjs",
+          waives: [],
+        },
+      ];
+      const firstFb: OwnerFeedback = await check!(
+        JSON.stringify({ status: "completed", summary: "no-op" }),
+        [],
+      );
+      feedbackText =
+        typeof firstFb === "string" ? firstFb : (firstFb?.prompt ?? "");
+      expect(feedbackText).toContain(
+        "Cannot reuse verified acceptance without source edits (run recorded deviations)",
+      );
+
+      // Clearing the deviation and editing a tracked file lets full re-verification pass.
+      delete d.live.run.deviations;
+      writeRepoFile(
+        workCwd,
+        "src/calc.mjs",
+        "export function add(a, b) { return Number(a) + Number(b); }\n",
+      );
+      const report = { status: "completed" as const, summary: "edited" };
+      expect(await check!(JSON.stringify(report), [])).toBeNull();
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+      d.engine.runner.finishStep(d.live, step, result, undefined, report);
+      return { result, step, report };
+    };
+
+    await d.engine.planner.assignments(d.live, d.cwd, d.proposal);
+    expect(reviews).toBe(2);
+    expect(feedbackText).toContain("run recorded deviations");
+  });
 });

@@ -108,7 +108,7 @@ function scopeWithAmendments(
 
 function extendRunScope(live: Live, paths: readonly string[]): void {
   if (!paths.length || !live.run.scope) return;
-  const merged = [...new Set([...live.run.scope, ...paths])];
+  const merged = [...new Set([...live.run.scope, ...paths])].sort();
   const mergedBytes = scopeEncodedBytes(merged);
   if (
     merged.length > WORKFLOW_LIMITS.scope ||
@@ -531,7 +531,7 @@ export class WorkflowPlanner {
     const runner = observeRunner(this.store, live, live, cwd, p);
     const plannedScope = [
       ...new Set(tasks.flatMap((t) => concreteAllowPrefixes(t))),
-    ];
+    ].sort();
     const plannedScopeBytes = scopeEncodedBytes(plannedScope);
     if (
       plannedScope.length > WORKFLOW_LIMITS.scope ||

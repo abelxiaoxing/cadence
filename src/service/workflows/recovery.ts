@@ -475,9 +475,12 @@ export async function runEngineer(
         "Restore changes outside the assignment: " + outside.join(", "),
       );
     for (const file of files) changed.add(file);
-    const scope =
-      currentWrites && currentWrites.length
-        ? currentWrites
+    const zeroChangeVerifierRepair =
+      Boolean(verifiedReuse) && !scopedTask && !files.length && !conflict;
+    const scope = zeroChangeVerifierRepair
+      ? [...new Set(live.run.scope ?? [])].sort()
+      : currentWrites?.length
+        ? [...new Set(currentWrites)].sort()
         : [...new Set([...(live.run.scope ?? []), ...changed])].sort();
     const scopeBytes = scopeEncodedBytes(scope);
     if (
@@ -488,7 +491,6 @@ export async function runEngineer(
         "invalid",
         `Observed change scope (${scope.length} files, ${scopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes); actual edits are preserved without declaring completion.`,
       );
-    if (!scopedTask) live.run.scope = scope;
     const source = await sourceIdentityAsync(cwd, scope, dispatchSignal(live));
     const identity = canonicalJson([
       source,
@@ -509,30 +511,32 @@ export async function runEngineer(
     saveBaseline(
       recordBaseline(p.digest, inputs, candidate.tests, candidate.frozenFiles),
     );
-    attempted.add(identity);
     const tryReuseVerifiedCandidate = async (): Promise<
-      { scope: string[]; source: string; head: string | null } | undefined
+      | { ok: true; scope: string[]; source: string; head: string | null }
+      | { ok: false; reason: string }
     > => {
-      if (
-        !verifiedReuse ||
-        files.length ||
-        conflict ||
-        live.run.deviations?.length
-      )
-        return undefined;
+      if (!verifiedReuse)
+        return { ok: false, reason: "no prior verified acceptance" };
+      if (files.length)
+        return { ok: false, reason: "tracked working-tree changes exist" };
+      if (conflict)
+        return { ok: false, reason: "conflict reconciliation requires edits" };
+      if (live.run.deviations?.length)
+        return { ok: false, reason: "run recorded deviations" };
       if (live.run.verification?.id !== verifiedReuse.verification.id)
-        return undefined;
-      if (fixed.digest !== verifiedReuse.baseline.digest) return undefined;
+        return { ok: false, reason: "verification receipt changed" };
+      if (fixed.digest !== verifiedReuse.baseline.digest)
+        return { ok: false, reason: "acceptance baseline digest changed" };
       const verifiedScope = store.scope(live, p);
       if (canonicalJson(verifiedScope) !== canonicalJson(verifiedReuse.scope))
-        return undefined;
+        return { ok: false, reason: "delivery scope changed" };
       const verifiedSource = await sourceIdentityAsync(
         cwd,
         verifiedScope,
         dispatchSignal(live),
       );
       if (verifiedSource !== verifiedReuse.verification.source)
-        return undefined;
+        return { ok: false, reason: "source content identity changed" };
       validateInputs(fixed);
       if (live.delivery) {
         const accepted = verifiedReuse.accepted;
@@ -547,29 +551,48 @@ export async function runEngineer(
           accepted.record.planDigest !== p.digest ||
           accepted.record.contextDigest !== hash(canonicalJson(live.execution))
         )
-          return undefined;
+          return {
+            ok: false,
+            reason: "sealed delivery acceptance no longer matches HEAD",
+          };
         await assertCandidate(cwd, head, store.confirmedLinks(live, cwd));
         await assertCommittedScope(cwd, accepted.base, head, verifiedScope);
         const tree = (
           await gitText(cwd, ["rev-parse", `${head}^{tree}`])
         ).trim();
-        if (tree !== accepted.record.tree) return undefined;
+        if (tree !== accepted.record.tree)
+          return {
+            ok: false,
+            reason: "HEAD tree OID differs from accepted candidate",
+          };
       }
       return {
+        ok: true,
         scope: verifiedScope,
         source: verifiedSource,
         head: head || null,
       };
     };
-    const reused = await tryReuseVerifiedCandidate();
+    const reuseResult = zeroChangeVerifierRepair
+      ? await tryReuseVerifiedCandidate()
+      : undefined;
+    const reused = reuseResult?.ok ? reuseResult : undefined;
+    if (!scopedTask && !reused) live.run.scope = scope;
+    attempted.add(identity);
     if (
       job.failure &&
       !files.length &&
       !conflict &&
       !(job.failure instanceof ConflictRepair) &&
       !reused
-    )
+    ) {
+      if (reuseResult && !reuseResult.ok)
+        throw new AttemptFailure(
+          `Cannot reuse verified acceptance without source edits (${reuseResult.reason}). ${job.failure.message}`,
+          job.failure instanceof AttemptFailure ? job.failure.steps : [],
+        );
       throw job.failure;
+    }
     for (const path of changed) live.delivered.add(path);
     runner.checkpoint(live, `${taskId}-submitted`, report.summary);
     try {
