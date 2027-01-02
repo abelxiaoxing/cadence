@@ -189,7 +189,7 @@ it("groups the selected project's associated work on first discovery, before his
     work(html)?.match(/<button[^>]*title="[^"]*"/g);
   expect(targets(next)).toEqual(targets(list));
   const disconnected = draw(local, "unavailable");
-  expect(disconnected).toContain("Activity list may be incomplete");
+  expect(disconnected).not.toContain("Activity list may be incomplete");
   expect(primary(disconnected)).toContain('aria-label="Status out of date"');
   const details = list.match(
     /<details class="history-unlinked">(.*?)<\/details>/s,
@@ -338,7 +338,7 @@ it("keeps same-session terminals with unshared history in exact, read-only detai
   expect(onOpen).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
 });
-it("partial empty observation never claims everything finished; Chinese text and unattributed rows stay explicit", () => {
+it("partial observation keeps rows and stale marking without a completeness notice; an empty partial observation renders nothing", () => {
   const value = {
     ...discovery([activity({ sessionId: null, freshness: "unknown" })]),
     completeness: "partial" as const,
@@ -348,7 +348,7 @@ it("partial empty observation never claims everything finished; Chinese text and
       <ActivityList value={value} error="" opening={false} onOpen={() => {}} />
     </LocaleProvider>,
   );
-  expect(html).toContain("活动列表可能不完整。");
+  expect(html).not.toContain("活动列表可能不完整。");
   expect(html).toContain("无法归属的工作");
   expect(html).toContain("disabled");
   const empty = renderToStaticMarkup(
@@ -361,7 +361,7 @@ it("partial empty observation never claims everything finished; Chinese text and
       />
     </LocaleProvider>,
   );
-  expect(empty).toContain("Activity list may be incomplete");
+  expect(empty).toBe("");
 });
 it("leaves no sidebar block while loading, when empty or when every row is represented in history", () => {
   const flow = activity({ source: "workflow", epoch, instance: null });

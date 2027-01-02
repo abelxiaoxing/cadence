@@ -18,7 +18,6 @@ export function useSidebarProjection({
   signInRequired,
   awaitingHistory,
   executionStopped,
-  historyReadError,
   listedChats,
   archivedEntries,
   archivedError,
@@ -42,7 +41,6 @@ export function useSidebarProjection({
   signInRequired: boolean;
   awaitingHistory: boolean;
   executionStopped: boolean;
-  historyReadError?: string;
   listedChats?: ChatSummary[];
   archivedEntries?: ChatSummary[];
   archivedError?: string;
@@ -233,13 +231,9 @@ export function useSidebarProjection({
     !signInRequired &&
     !awaitingHistory &&
     (pinned.size > 0 || pastChats.length > 0 || legacy.historyCount > 0);
-  const degradedReasons = signInRequired
+  const degradedReasons = signInRequired || awaitingHistory
     ? []
-    : awaitingHistory
-      ? !executionStopped && historyReadError
-        ? [t("Activity list may be incomplete.")]
-        : []
-      : [
+    : [
           !executionStopped &&
             !activeRunsLoading &&
             activeRuns?.status !== "complete" &&

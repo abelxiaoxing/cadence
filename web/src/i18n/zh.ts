@@ -1251,7 +1251,6 @@ export const zh = {
   "Archive unconfirmed.": "归档未确认。",
   "Unarchive unconfirmed.": "取消归档未确认。",
   "Archived.": "已归档。",
-  "Activity list may be incomplete.": "活动列表可能不完整。",
   "Active runs unavailable.": "活动运行读取失败。",
   "Workflow status unavailable.": "工作流状态读取失败。",
   "Read-only": "只读",

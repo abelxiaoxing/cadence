@@ -572,7 +572,7 @@ it("joins shared terminal reports to their project's history without consuming u
   expect(outside).toContain("Read-only");
   expect(outside).toContain("Unattributed work");
   const stale = draw([{ ...second, freshness: "unknown" }], false, [], true);
-  expect(stale).toContain("Activity list may be incomplete");
+  expect(stale).not.toContain("Activity list may be incomplete");
   expect(stale).toContain(
     `class="session-item stale-running" title="${listed.title}"`,
   );

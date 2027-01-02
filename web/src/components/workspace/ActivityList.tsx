@@ -314,7 +314,7 @@ export function ActivityList({
         Number(isCurrentProject(b.path)) - Number(isCurrentProject(a.path)),
     );
   const partial = !!error || value?.completeness === "partial";
-  if (!visible?.length && !partial) return null;
+  if (!visible?.length) return null;
 
   const allPaths = [
     ...(knownPaths ?? []),
@@ -392,16 +392,6 @@ export function ActivityList({
         </button>
       </header>
       <div className="lp-section-body activity-dock-body" hidden={!open}>
-        {partial && (
-          <p
-            role="status"
-            className="activity-dock-warning"
-            title={error || undefined}
-          >
-            <span className="status-dot busy" aria-hidden="true" />
-            <span>{t("Activity list may be incomplete.")}</span>
-          </p>
-        )}
         {visible?.map(({ path, rows, sessions, unlinked }) => {
           const label = shortestUniqueFolderLabel(path, allPaths);
           const singleCard =

@@ -227,7 +227,6 @@ export function TaskSidebar({
     signInRequired,
     awaitingHistory,
     executionStopped,
-    historyReadError,
     listedChats,
     archivedEntries: archived.entries,
     archivedError: archived.error,

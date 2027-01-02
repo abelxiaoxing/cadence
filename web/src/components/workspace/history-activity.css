@@ -266,23 +266,6 @@
 .activity-dock-body[hidden] {
   display: none;
 }
-.activity-dock-warning {
-  margin: 0 0 2px;
-  padding: 5px 8px;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  border: 1px solid color-mix(in srgb, var(--amber) 24%, var(--border-soft));
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--amber) 6%, transparent);
-  color: var(--amber-text);
-  font-size: var(--workspace-meta-size);
-  line-height: 1.4;
-}
-.activity-dock-warning > .status-dot {
-  margin-top: 5px;
-  flex: none;
-}
 .activity-project-single,
 .activity-project-group {
   display: flex;
