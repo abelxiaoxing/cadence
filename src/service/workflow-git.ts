@@ -385,7 +385,7 @@ export async function sourceIdentityAsync(
   signal?: AbortSignal,
 ): Promise<string> {
   const rows = [];
-  for (const p of paths)
+  for (const p of [...new Set(paths)].sort())
     rows.push([p, await pathIdentityAsync(cwd, p, true, signal)]);
   return hash(JSON.stringify(rows));
 }

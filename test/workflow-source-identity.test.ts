@@ -38,3 +38,17 @@ it("source hashing honors cancellation without treating it as a valid observatio
   abort.abort();
   await expect(observation).rejects.toMatchObject({ code: "stale" });
 });
+
+it("source hashing is canonical regardless of path order or duplicates", async () => {
+  const root = mkdtempSync(join(tmpdir(), "workflow-source-order-"));
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "README.md"), "# Demo\n");
+  writeFileSync(join(root, "src/index.ts"), "export const ok = true;\n");
+  const forward = await sourceIdentityAsync(root, ["src", "README.md"]);
+  const reversed = await sourceIdentityAsync(root, [
+    "README.md",
+    "src",
+    "README.md",
+  ]);
+  expect(reversed).toBe(forward);
+});
