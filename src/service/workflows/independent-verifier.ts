@@ -558,7 +558,11 @@ export async function runIndependentVerifier(params: {
     1024,
     store.secrets(),
   );
-  store.write(store.path(live.run.id, `verdicts/${step.id}.json`), fullVerdict);
+  const verdictFile = step.id.replace(/[^A-Za-z0-9._-]+/gu, "-");
+  store.write(
+    store.path(live.run.id, `verdicts/${verdictFile}.json`),
+    fullVerdict,
+  );
   if (live.epic) {
     if (isEpicLedgerV2(live.epic)) {
       const activeSummary = live.epic.waves[live.epic.currentWave];
